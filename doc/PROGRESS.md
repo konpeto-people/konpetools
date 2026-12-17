@@ -1,0 +1,26 @@
+# KonpeTools 進捗
+
+macOS 常駐の自前ユーティリティ・スイーツアプリ（メニューバー 1 個・権限 1 セット）。
+当面のモジュールはクリップボード履歴とウィンドウタイル。
+設計と選定判断（`D-*`）は `doc/DESIGN.md`。
+
+## 関連ドキュメント
+
+- `doc/DESIGN.md` — 設計・選定記録（D-1〜D-9）・iPadOS の現実
+- `doc/feasibility-window-tiling.md` — ウィンドウタイルの実現可能性調査（macOS / iPadOS）
+- `doc/plan-m0-foundation.md` — M0 足場の計画
+- `doc/kb-xcodeproj.md` — 手書き pbxproj / xcodebuild 運用の知見（scheme 必須・产物パス・リンク構造）
+
+## 進捗サマリ
+
+| フェーズ | 計画 md | 状態 |
+|---|---|---|
+| M0 足場（リポジトリ + KonpeToolsCore + メニューバー skeleton） | `doc/plan-m0-foundation.md` | ✅（2026-12-17 ユーザー実機確認 OK。ビルド / swift test / メニューバー表示と終了すべて通過。`-target` 不可で scheme 必須になった件は `doc/kb-xcodeproj.md`） |
+| M1 クリップボード: 履歴記録（`HistoryStore` + changeCount ポーリング） | 未作成 | ⬜ |
+| M2 クリップボード: ⌘⇧V 履歴パネルとペースト送出（HotKeyCenter / HistoryPanel / PasteEngine） | 未作成 | ⬜ |
+| M3 設定（ショートカット変更・LaunchAgent 常駐化・件数上限） | 未作成 | ⬜ |
+| M4 仕上げ（正式署名・初回権限誘導・常駐リソース実測） | 未作成 | ⬜ |
+| M5 ウィンドウタイル（3 分割以上・ディスプレイ間・循環。ネイティブタイルの穴を厚く） | 未作成（調査済: `doc/feasibility-window-tiling.md`） | ⬜ |
+| iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
+
+> ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
