@@ -48,6 +48,17 @@ final class HotKeyCenter: @unchecked Sendable {
         return true
     }
 
+    /// id を指定して登録解除（ショートカット変更時の old 除去用）。
+    func unregister(id: String) {
+        guard let numericID = handlers.first(where: { $0.value.id == id })?.key else { return }
+        if let ref = hotKeyRefs[numericID] {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs[numericID] = nil
+        handlers[numericID] = nil
+        failedIDs.removeAll { $0 == id }
+    }
+
     /// 全登録の状態を 1 行で（メニュー表示用）。
     var statusSummary: String {
         if failedIDs.isEmpty {

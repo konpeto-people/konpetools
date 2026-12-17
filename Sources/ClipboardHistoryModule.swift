@@ -20,10 +20,14 @@ final class ClipboardHistoryModule: Utility, @unchecked Sendable {
     private var lastChangeCount = 0
     private var timer: Timer?
 
-    init(bridge: any PasteboardBridge = MacPasteboard(), store: HistoryStore = HistoryStore()) {
+    init(
+        bridge: any PasteboardBridge = MacPasteboard(),
+        store: HistoryStore = HistoryStore(),
+        interval: TimeInterval = AppSettings.defaultPollInterval
+    ) {
         self.bridge = bridge
         self.store = store
-        self.interval = AppSettings.defaultPollInterval
+        self.interval = interval
     }
 
     /// 保存ずみの履歴を読み込み、ポーリングを開始する。

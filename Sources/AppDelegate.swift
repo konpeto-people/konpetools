@@ -2,45 +2,56 @@ import AppKit
 import Carbon.HIToolbox
 import KonpeToolsCore
 
-/// 履歴パネル開閉ショートカットの唯一の定義置き（既定 **⌘⌥V**。2026-12-17 ユーザー希望で ⌘⇧V から変更）。
-/// ユーザー上書き（AppSettings 経由）は M3。Carbon 側とメニュー側で値がズレないよう 1 箇所に寄せる。
+/// 履歴パネル開閉ショートカットの**シェル既定**（⌘⌥V。ユーザー上書きは AppSettings — D-11）。
+/// Carbon 数値の解釈はシェル責任。ここだけに置き、散在させない。
 private enum HistoryToggleShortcut {
     static let keyCode = UInt32(kVK_ANSI_V)
-    /// Carbon 修飾キー（⌘⌥）。
     static let carbonModifiers = UInt32(cmdKey | optionKey)
-    /// AppKit メニュー表示用の修飾キー（同じ ⌘⌥ を別表現で）。
-    static let menuMask: NSEvent.ModifierFlags = [.command, .option]
+    static let display = "⌥⌘V"
 }
 
-/// KonpeTools のシェル本体。NSStatusItem・モジュール登録・ホットキー結線を持つ。
+/// KonpeTools のシェル本体。NSStatusItem・モジュール登録・ホットキー・設定結線を持つ。
 ///
-/// M2: ⌘⌥V で履歴パネル（nonactivating）を開き、選べば貼付板に戻る。
-/// ⌘V の自動送出は D-10 により M4（正式署名之后）。ホットキーは `HotKeyCenter` 1 個で一元管理（D-6）。
+/// M3: 設定（件数上限・ショートカット・ログイン時起動）と単一インスタンスガード。
+/// ⌘V の自動送出は D-10 により M4（正式署名之后）。ホットキーは `HotKeyCenter` 1 個（D-6）。
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューバーアイコン。
     private var statusItem: NSStatusItem!
 
-    /// メニューのライブ表示用項目（履歴件数・ホットキー状態）。
+    /// メニューのライブ表示用項目。
     private var historyCountItem: NSMenuItem!
     private var hotKeyStatusItem: NSMenuItem!
+    private var showHistoryItem: NSMenuItem!
 
-    // 共有リソースは 1 instance を回す（store をまたいだ順序のズレを防ぐ）。
-    /// 貼付板への唯一の穴の実装。記録（module）と戻し（engine）で同一 instance。
+    // 共有リソースは 1 instance を回す。
     private let pasteboard = MacPasteboard()
-
-    private lazy var store = HistoryStore()
-    private lazy var historyModule = ClipboardHistoryModule(bridge: pasteboard, store: store)
+    private let settings = AppSettings()
+    private lazy var store = HistoryStore(maxCount: settings.maxHistoryCount)
+    private lazy var historyModule = ClipboardHistoryModule(
+        bridge: pasteboard, store: store, interval: settings.pollInterval
+    )
     private lazy var engine = PasteEngine(bridge: pasteboard, store: store)
     private lazy var panel = HistoryPanel()
-
-    /// ホットキーはシェル内に 1 個。モジュールはここ経由で登録する（AGENTS.md）。
+    private lazy var settingsWindow = SettingsWindow(settings: settings)
     private let hotKeys = HotKeyCenter.shared
+
+    /// 現在登録中のホットキー表示（ホットキー衝突時にもそのまま見せる）。
+    private var hotkeyDisplay = HistoryToggleShortcut.display
 
     /// 登録済みモジュール。`Utility` として出稿された機能をここに積む。
     private var utilities: [any Utility] { [historyModule] }
 
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 単一インスタンスガード（D-12）: LaunchAgent と手動起動の二重起動を止める。
+        let mine = Bundle.main.bundleIdentifier ?? "app.konpeto.konpetools"
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: mine)
+            .filter { $0.processIdentifier != getpid() }
+        guard others.isEmpty else {
+            NSApp.terminate(nil)
+            return
+        }
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
         // ツール系アイコン（sf symbol）。画像リソースを持たない方針（軽量）。
@@ -48,50 +59,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: "KonpeTools")
         }
 
-        // メニュー: バージョン・モジュール数・履歴件数・ホットキー状態・履歴表示・終了。
+        // メニュー: バージョン・モジュール数・履歴件数・ホットキー・履歴表示・設定・終了。
         let menu = NSMenu()
-        menu.delegate = self // openMenu でライブ項目を更新するため
+        menu.delegate = self
         menu.addItem(withTitle: "KonpeTools v\(appVersion)", action: nil, keyEquivalent: "")
         menu.addItem(withTitle: "モジュール: \(utilities.count)", action: nil, keyEquivalent: "")
         historyCountItem = menu.addItem(
             withTitle: "履歴: \(store.count) 件", action: nil, keyEquivalent: ""
         )
-        hotKeyStatusItem = menu.addItem(
-            withTitle: hotKeys.statusSummary, action: nil, keyEquivalent: ""
-        )
+        hotKeyStatusItem = menu.addItem(withTitle: hotkeyStatusText(), action: nil, keyEquivalent: "")
         menu.addItem(.separator())
-        // ローカルショートカット。アプリ前面時だけの表示用で、実運用は Carbon ホットキーが使われる。
-        let showHistoryItem = menu.addItem(withTitle: "履歴を表示…", action: #selector(showHistory), keyEquivalent: "v")
-        showHistoryItem.keyEquivalentModifierMask = HistoryToggleShortcut.menuMask
+        // ローカルショートカットの表示。実運用の全局キーは Carbon 側（这里是同一値に同期する）。
+        showHistoryItem = menu.addItem(
+            withTitle: "履歴を表示…", action: #selector(showHistory), keyEquivalent: "v"
+        )
+        showHistoryItem.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(withTitle: "設定…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
 
         historyModule.start()
+        applyInitialHotkey()
+    }
 
-        // ⌘⌥V = 履歴パネル開閉。Carbon なので権限不要（D-6）。
-        // 戻り値（成否）は破棄してよい — 失敗は hotKeys.failedIDs に残りメニューに出る。
-        _ = hotKeys.register(
-            id: "history-toggle",
-            keyCode: HistoryToggleShortcut.keyCode,
-            modifiers: HistoryToggleShortcut.carbonModifiers
-        ) { [weak self] in
+    /// メニューを開く直前。ライブ項目を更新する。
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        historyCountItem.title = "履歴: \(store.count) 件"
+        hotKeyStatusItem.title = hotkeyStatusText()
+    }
+
+    // MARK: - ホットキー
+
+    /// ⌘⌥V（既定）またはユーザー設定キーでパネル開閉を登録。
+    private func applyInitialHotkey() {
+        let keyCode = settings.shortcutKeyCode ?? HistoryToggleShortcut.keyCode
+        let modifiers = settings.shortcutModifiers ?? HistoryToggleShortcut.carbonModifiers
+        hotkeyDisplay = settings.shortcutDisplay ?? HistoryToggleShortcut.display
+        syncMenuShortcutDisplay()
+        _ = hotKeys.register(id: "history-toggle", keyCode: keyCode, modifiers: modifiers) { [weak self] in
             self?.toggleHistoryPanel()
         }
     }
 
-    /// メニューを開く直前。履歴件数とホットキー状態を最新にしておく。
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        historyCountItem.title = "履歴: \(store.count) 件"
-        hotKeyStatusItem.title = hotKeys.statusSummary
+    /// ショートカット変更の適用（設定ウインドウから）。失敗時は旧キーへロールバック。
+    /// - Returns: 新キーで登録できたか。
+    private func changeHotkey(keyCode: UInt32, modifiers: UInt32, display: String) -> Bool {
+        let oldKeyCode = settings.shortcutKeyCode ?? HistoryToggleShortcut.keyCode
+        let oldModifiers = settings.shortcutModifiers ?? HistoryToggleShortcut.carbonModifiers
+        let oldDisplay = hotkeyDisplay
+
+        hotKeys.unregister(id: "history-toggle")
+        let ok = hotKeys.register(id: "history-toggle", keyCode: keyCode, modifiers: modifiers) { [weak self] in
+            self?.toggleHistoryPanel()
+        }
+        if ok {
+            settings.shortcutKeyCode = keyCode
+            settings.shortcutModifiers = modifiers
+            settings.shortcutDisplay = display
+            hotkeyDisplay = display
+            syncMenuShortcutDisplay()
+            return true
+        }
+        // ロールバック: 旧キーを戻す。
+        _ = hotKeys.register(id: "history-toggle", keyCode: oldKeyCode, modifiers: oldModifiers) { [weak self] in
+            self?.toggleHistoryPanel()
+        }
+        hotkeyDisplay = oldDisplay
+        return false
     }
 
-    /// ⌘⌥V（Carbon）とメニュー項目の共用入口。パネル開閉。
+    /// 保存済み表示（"⌥⌘V"）からメニュー項目の keyEquivalent / 修飾キーを同期する。
+    /// 全局キーは Carbon が持つので、メニューのそれは「同じ値に見せるため」の表示同期。
+    private func syncMenuShortcutDisplay() {
+        let symbols: [(String, NSEvent.ModifierFlags)] = [
+            ("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command),
+        ]
+        var mask: NSEvent.ModifierFlags = []
+        var keyChar = ""
+        for ch in hotkeyDisplay {
+            if let match = symbols.first(where: { $0.0 == String(ch) }) {
+                mask.insert(match.1)
+            } else {
+                keyChar = String(ch).lowercased()
+            }
+        }
+        guard !keyChar.isEmpty else { return }
+        showHistoryItem.keyEquivalent = keyChar
+        showHistoryItem.keyEquivalentModifierMask = mask
+    }
+
+    private func hotkeyStatusText() -> String {
+        if hotKeys.failedIDs.contains("history-toggle") {
+            return "ホットキー衝突: \(hotkeyDisplay)"
+        }
+        return "ホットキー: \(hotkeyDisplay)"
+    }
+
+    // MARK: - メニューアクション
+
     @objc private func showHistory() {
         toggleHistoryPanel()
     }
 
     private func toggleHistoryPanel() {
         panel.toggle(store: store, engine: engine)
+    }
+
+    @objc private func openSettings() {
+        let window = settingsWindow
+        window.onMaxCountChange = { [weak self] value in
+            self?.store.updateMaxCount(value)
+        }
+        window.onShortcutChange = { [weak self] keyCode, modifiers, display in
+            self?.changeHotkey(keyCode: keyCode, modifiers: modifiers, display: display) ?? false
+        }
+        window.onAutostartChange = { wantOn in
+            wantOn ? LaunchAgent.install() : LaunchAgent.uninstall()
+        }
+        window.show()
     }
 
     /// Info.plist の MARKETING_VERSION。無ければ development と出す。

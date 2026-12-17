@@ -11,8 +11,8 @@ public final class HistoryStore {
     /// JSON 1 ファイルの置き場所（親ディレクトリ）。
     private let directory: URL
 
-    /// 件数上限。超過で古い尾を落とす。
-    private let maxCount: Int
+    /// 件数上限。超過で古い尾を落とす。M3 で後から変更可（`updateMaxCount`）。
+    public private(set) var maxCount: Int
 
     /// 保存ファイルの完全パス。
     public var fileURL: URL { directory.appendingPathComponent(AppSettings.historyFileName) }
@@ -68,6 +68,15 @@ public final class HistoryStore {
         }
         save()
         return true
+    }
+
+    /// 上限を変更する（設定 UI からのその場反映用）。縮小時は超過分を落として save。
+    public func updateMaxCount(_ newMax: Int) {
+        maxCount = max(1, newMax)
+        if items.count > maxCount {
+            items.removeLast(items.count - maxCount)
+            save()
+        }
     }
 
     /// 全件を JSON に書き出す。書き込み失敗（権限・ディスク）は握りつぶす

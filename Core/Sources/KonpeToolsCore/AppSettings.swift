@@ -1,8 +1,108 @@
 import Foundation
 
-/// 保存場所・件数上限・ポーリング間隔などの既定値。散在リテラルにしないための集約置き
-/// （AGENTS.md 設計規則）。UserDefaults によるユーザー上書きは M3（設定 UI）で拡張予定。
-public enum AppSettings {
+/// 保存場所・件数上限・ポーリング間隔などの設定。**UserDefaults ベースのユーザー上書き対応**（M3）。
+///
+/// 生整数のショートカット値もここに持つが、その数値が何を意味するか（Carbon 等）は
+/// シェルの解釈に委ねる（D-11 — Core に OS 固有の型・定数を漏らさない）。
+/// 壊れた値が読み込まれても clamp で救い、落ちない（常駐アプリは起動が最優先）。
+/// 値の読み書きは即 UserDefaults に反映される（OK ボタン方式にしない）。
+///
+/// `UserDefaults` は実態スレッドセーフだが型としては Sendable でないため、unchecked で宣言する。
+public struct AppSettings: @unchecked Sendable {
+    /// UserDefaults のキー（bundle ID スコープ内の素朴なキー。プレフィックスは付けず素で）。
+    private enum Key {
+        static let maxHistoryCount = "maxHistoryCount"
+        static let pollInterval = "pollInterval"
+        static let shortcutKeyCode = "shortcutKeyCode"
+        static let shortcutModifiers = "shortcutModifiers"
+        static let shortcutDisplay = "shortcutDisplay"
+    }
+
+    private let defaults: UserDefaults
+
+    /// - Parameter defaults: 注入可能な UserDefaults。テストでは suiteName 注入で実設定を汚さない。
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    // MARK: - 件数上限
+
+    /// 履歴件数上限。既定 `defaultMaxHistoryCount`。1...2000 に clamp。
+    /// （下限 1 — M3 実機で「5 に変えても反映されない」となった原因は旧下限 10 のクランプ。
+    /// 検証で触りやすいよう小さい値を許す。実害ある値でもない）
+    ///
+    /// 以下すべて `nonmutating set` — 実体は参照型 UserDefaults への書込で、
+    /// struct 自身は不変（`let settings` からでも上書きできるようにするため）。
+    public var maxHistoryCount: Int {
+        get {
+            let raw = defaults.object(forKey: Key.maxHistoryCount) as? Int
+            return clamp(raw ?? Self.defaultMaxHistoryCount, 1, 2000)
+        }
+        nonmutating set { defaults.set(clamp(newValue, 1, 2000), forKey: Key.maxHistoryCount) }
+    }
+
+    // MARK: - ポーリング間隔
+
+    /// ペーストボードポーリング間隔（秒）。既定 `defaultPollInterval`。0.2...5 に clamp。
+    public var pollInterval: TimeInterval {
+        get {
+            let raw = defaults.object(forKey: Key.pollInterval) as? Double
+            return clamp(raw ?? Self.defaultPollInterval, 0.2, 5.0)
+        }
+        nonmutating set { defaults.set(clamp(newValue, 0.2, 5.0), forKey: Key.pollInterval) }
+    }
+
+    // MARK: - ショートカット（生整数。解釈はシェル — D-11）
+
+    /// ショートカットの key code（プラットフォーム側の生値）。未設定なら nil（シェルが既定を使う）。
+    public var shortcutKeyCode: UInt32? {
+        get { uint32(forKey: Key.shortcutKeyCode) }
+        nonmutating set { setUint32(newValue, forKey: Key.shortcutKeyCode) }
+    }
+
+    /// ショートカットの修飾キー（プラットフォーム側の生値）。未設定なら nil。
+    public var shortcutModifiers: UInt32? {
+        get { uint32(forKey: Key.shortcutModifiers) }
+        nonmutating set { setUint32(newValue, forKey: Key.shortcutModifiers) }
+    }
+
+    /// ショートカットの表示文字列（例 "⌥⌘V"）。菜单や録音 control の再表示用で、意味は持たせない。
+    public var shortcutDisplay: String? {
+        get { defaults.string(forKey: Key.shortcutDisplay) }
+        nonmutating set { defaults.set(newValue, forKey: Key.shortcutDisplay) }
+    }
+
+    /// ショートカットのユーザー設定を消して「未設定（= シェルの既定）」に戻す。
+    public func clearShortcut() {
+        defaults.removeObject(forKey: Key.shortcutKeyCode)
+        defaults.removeObject(forKey: Key.shortcutModifiers)
+        defaults.removeObject(forKey: Key.shortcutDisplay)
+    }
+
+    // MARK: - 補助
+
+    private func clamp<T: Comparable>(_ value: T, _ low: T, _ high: T) -> T {
+        min(max(value, low), high)
+    }
+
+    /// 負数・型壊れ・範囲外は nil（= 未設定扱い）として救う。
+    private func uint32(forKey key: String) -> UInt32? {
+        guard let raw = defaults.object(forKey: key) as? Int, raw >= 0 else { return nil }
+        return UInt32(exactly: raw)
+    }
+
+    private func setUint32(_ value: UInt32?, forKey key: String) {
+        if let value {
+            defaults.set(Int(value), forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+}
+
+// MARK: - 既定値（プラットフォーム中立のもの。集約置き — AGENTS.md）
+
+extension AppSettings {
     /// 履歴件数上限の既定値。JSON 全書き換え（D-4）が苦しくならない程度の余裕。
     public static let defaultMaxHistoryCount = 200
 

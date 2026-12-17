@@ -13,6 +13,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-crash-triage.md` — クラッシュログ（.ips）の読み方と IUO 初回表示クラッシュの落とし穴
 - `doc/plan-m1-clipboard-history.md` — M1 クリップボード履歴記録の計画
 - `doc/plan-m2-history-panel.md` — M2 ⌘⌥V 履歴パネルの計画（⌘V 送出は D-10 により M4）
+- `doc/plan-m3-settings-launchagent.md` — M3 設定と LaunchAgent 常駐化の計画（D-11 / D-12）
 
 ## 進捗サマリ
 
@@ -21,7 +22,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M0 足場（リポジトリ + KonpeToolsCore + メニューバー skeleton） | `doc/plan-m0-foundation.md` | ✅（2026-12-17 ユーザー実機確認 OK。ビルド / swift test / メニューバー表示と終了すべて通過。`-target` 不可で scheme 必須になった件は `doc/kb-xcodeproj.md`） |
 | M1 クリップボード: 履歴記録（`HistoryStore` + changeCount ポーリング） | `doc/plan-m1-clipboard-history.md` | ✅（2026-12-17 ユーザー実機確認 OK。コピー→記録・件数表示・重複スキップ・シークレット非記録すべて通過） |
 | M2 クリップボード: ⌘⌥V 履歴パネルとペースト送出（HotKeyCenter / HistoryPanel / PasteEngine） | `doc/plan-m2-history-panel.md` | ✅（2026-12-17 ユーザー実機確認 OK。⌘⌥V 開閉・数字選択→⌘V・LRU 順序（B,A,C）確認。⌘V 自動送出は D-10 により M4。既定キー ⌘⇧V→⌘⌥V はユーザー希望。初回押下 IUO クラッシュ修正済: kb-crash-triage） |
-| M3 設定（ショートカット変更・LaunchAgent 常駐化・件数上限） | 未作成 | ⬜ |
+| M3 設定（ショートカット変更・LaunchAgent 常駐化・件数上限） | `doc/plan-m3-settings-launchagent.md` | ✅（2026-12-17 ユーザー実機確認 OK。件数即反映・ショートカット変更/ロールバック・ログイン時起動・二重起動防止。下限クランプ 10→1 と外クリック閉じは実機指摘の修正） |
 | M4 仕上げ（正式署名・初回権限誘導・常駐リソース実測） | 未作成 | ⬜ |
 | M5 ウィンドウタイル（3 分割以上・ディスプレイ間・循環。ネイティブタイルの穴を厚く） | 未作成（調査済: `doc/feasibility-window-tiling.md`） | ⬜ |
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |

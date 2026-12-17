@@ -3,7 +3,8 @@ import KonpeToolsCore
 
 /// `PasteboardBridge` の macOS 実装。NSPasteboard 一般ペーストボードを見る（D-5）。
 ///
-/// 不変参照（NSPasteboard.general）だけを持つので Sendable にしてよい。
+/// システム共有の `NSPasteboard.general` はゲッタで毎回引く（stored property に持つと
+/// 非 Sendable 型として Swift 6 でエラーになるため）。実質同じオブジェクト。
 final class MacPasteboard: PasteboardBridge {
     /// nspasteboard.org 規約の型。このどちらかを持つ項目は履歴に残さない。
     /// - ConcealedType: パスワード等（パスワードマネージャが貼るもの）
@@ -17,7 +18,7 @@ final class MacPasteboard: PasteboardBridge {
     /// これを持つ項目は記録スキップ — 自分の戻しを履歴へ再登録しないため（M2 のループ防止）。
     private static let selfWriteType = NSPasteboard.PasteboardType("app.konpeto.konpetools.self")
 
-    private let pasteboard = NSPasteboard.general
+    private var pasteboard: NSPasteboard { .general }
 
     var changeCount: Int { pasteboard.changeCount }
 

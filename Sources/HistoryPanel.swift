@@ -6,7 +6,8 @@ import KonpeToolsCore
 ///
 /// アプリを activate しないのでフォーカスが元の入力欄に残る —
 /// 「選べば貼付板に戻る → ユーザーが自分で ⌘V」の UX の前提（D-10）。
-/// 操作: ↑↓ / ダブルクリック / Enter / 先頭 9 件は数字キー 1〜9 で選択、Esc で閉じる。
+/// 操作: ↑↓ / ダブルクリック / Enter / 先頭 9 件は数字キー 1〜9 で選択。
+/// Esc・再⌘⌥V・**パネル外クリック**（resignKey）で閉じる。
 /// メインスレッドからのみ触る（`@unchecked Sendable` 不要のため触らない設計のまま）。
 final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
     /// 初回は nil。表示直前に `buildPanel()` で作る（nil のあいだに参照しないよう Optionals のまま扱う）。
@@ -17,6 +18,9 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
     private weak var engine: PasteEngine?
     /// パネル表示中のローカルキー監視（数字キー選択・Esc・Enter）。閉じたら必ず外す。
     private var keyMonitor: Any?
+    /// 「他所をクリック → パネルがキーを失う（didResignKey）」で閉じるための観察者。
+    /// Spotlight 系の定石。グローバルイベント監視と違い権限は不要。
+    private var resignKeyObserver: NSObjectProtocol?
 
     /// 列 1 本だけのシンプルな構成。画像・ソート・複数列を持たない（軽量）。
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("text"))
@@ -98,7 +102,7 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         // ヘッダ: 左にタイトル、右に操作ヒント。列表のじゃまをしない小さな行。
         let header = NSTextField(labelWithString: "履歴")
         header.font = .systemFont(ofSize: 13, weight: .semibold)
-        let hint = NSTextField(labelWithString: "数字で選択・Enter・Esc で閉じる")
+        let hint = NSTextField(labelWithString: "数字で選択・Enter・Esc / 外クリックで閉じる")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         for view in [header, hint] as [NSView] {
@@ -149,6 +153,15 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         ])
         panel.contentView = glass
         self.panel = panel
+
+        // 他アプリ・他のウィンドウをクリックするとパネルは key を失う。
+        // その瞬間を捉えて閉じる（Esc だけでなく「パネル外クリックで消える」の実装）。
+        // close() は冪等なので、閉じる処理中の resignKey 再入でも安全。
+        resignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            self?.close()
+        }
     }
 
     // MARK: - 選択
