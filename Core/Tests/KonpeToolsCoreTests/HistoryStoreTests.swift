@@ -27,13 +27,21 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(store.items.map(\.text), ["two", "one"])
     }
 
-    func testAddSkipsSameAsLatest() {
+    func testAddMovesExistingToFront() {
         let store = makeStore()
-        XCTAssertTrue(store.add("same"))
-        XCTAssertFalse(store.add("same"), "直前と同じテキストは追加しない（重複寄せ）")
-        XCTAssertTrue(store.add("other"))
-        XCTAssertTrue(store.add("same"), "間に別テキストが入れば再追加される")
-        XCTAssertEqual(store.items.map(\.text), ["same", "other", "same"])
+        XCTAssertTrue(store.add("a"))
+        XCTAssertTrue(store.add("b"))
+        XCTAssertTrue(store.add("c"))
+        XCTAssertEqual(store.items.map(\.text), ["c", "b", "a"])
+
+        // b を再選択 → [b, c, a]（重複を作らず先頭へ移動。ユーザー要望の LRU 挙動）
+        XCTAssertTrue(store.add("b"))
+        XCTAssertEqual(store.items.map(\.text), ["b", "c", "a"])
+
+        // 先頭がそのまま再選択 → 変化なし（false）。直後重複のノイズもこれで消える
+        XCTAssertFalse(store.add("b"))
+        XCTAssertEqual(store.items.map(\.text), ["b", "c", "a"])
+        XCTAssertEqual(store.count, 3, "一意性が保たれ件数が増えない")
     }
 
     func testAddSkipsBlankText() {
@@ -87,5 +95,21 @@ final class HistoryStoreTests: XCTestCase {
         let store = makeStore()
         store.load() // ファイル無しで落ちないこと
         XCTAssertEqual(store.count, 0)
+    }
+
+    func testLoadDedupesKeepingMostRecent() throws {
+        // 重複込みの旧ファイル [a, b, b, z]（新しい順）→ 最初の出現だけ残して [a, b, z]
+        let store = makeStore()
+        let base = Date()
+        let legacy = ["a", "b", "b", "z"].enumerated()
+            .map { HistoryItem(text: $0.element, date: base - Double($0.offset)) }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601 // 保存フォーマットに合わせる
+        try FileManager.default.createDirectory(at: store.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try encoder.encode(legacy).write(to: store.fileURL)
+
+        let reloaded = makeStore()
+        reloaded.load()
+        XCTAssertEqual(reloaded.items.map(\.text), ["a", "b", "z"], "重複は出现位置が新しい方だけ残す")
     }
 }

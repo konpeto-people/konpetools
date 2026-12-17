@@ -10,4 +10,9 @@ public protocol PasteboardBridge: Sendable {
 
     /// 履歴に残すテキスト。記録すべきでない内容（シークレット等）なら nil。
     func stringForRecord() -> String?
+
+    /// 履歴からペーストボードへ書き戻す（M2。選んだ項目を貼るための口）。
+    /// 実装側は「自分の書き込み」であることを示す目印も一緒に載せること —
+    /// 記録ポーリングが自分の書き込みを履歴に再登録するループを防ぐ。
+    func writeForPaste(_ text: String)
 }

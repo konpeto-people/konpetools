@@ -4,7 +4,7 @@ macOS 常駐の**自前ユーティリティ・スイーツアプリ**。これ�
 個別ツールでやっていたことを、メニューバーアイコン 1 個・権限 1 セット・
 LaunchAgent 1 本の单一アプリにモジュールとして集約する。
 
-**当面のモジュール: クリップボード履歴（⌘⇧V で履歴を辿って入力）と
+**当面のモジュール: クリップボード履歴（⌘⌥V で履歴を辿って入力）と
 ウィンドウタイル（M5・Rectangle 的）。以降「次も自作する」前提でモジュール登録制。**
 
 **方針: 外部依存ゼロ・ネイティブ API だけで軽く安定に。履歴モデル等は
@@ -24,6 +24,7 @@ LaunchAgent 1 本の单一アプリにモジュールとして集約する。
 | D-7 | コード構成 | **共有コア + プラットフォームシェル**（`Core/` は AppKit/UIKit を import しない静的ライブラリ。OS 差分は protocol で shells 側実装） | 単一 Target 全入れは iPad 乗せ時に物理分離のコスト。境界を import で機械的に担保する。iPadOS は裏監視・グローバルホットキー・他アプリ注入が全て不可のためキーボード拡張という別シェルになる |
 | D-8 | ウィンドウタイル | **macOS のみ M5**。アクセシビリティ API（AX position/size）+ D-6 のホットキー。iPadOS は実装不可で非ゴール | 調査 `doc/feasibility-window-tiling.md`。macOS 15+ ネイティブタイルが半/4 分割を already covered → 自前の価値は 3 分割以上・ディスプレイ間・連打循環・統一ショートカット系に絞る。iPadOS はウィンドウ操作 API 非公開（iPadOS 26 でも）。権限が⌘V と同一 1 個で済むので同載コスト低 |
 | D-9 | アプリ集約 | **1 アプリ・モジュール登録制**（`Utility` protocol）。アプリ名 **KonpeTools**、bundle ID `app.konpeto.konpetools`（初回権限許可前に確定） | ツールごとに別アプリは TCC 権限・LaunchAgent plist・常駐プロセス・メニューバーアイコンが倍数になり「軽量」要件に反する。欠点（1 クラッシュで全体）はモジュール間は純粋なデータ経由に抑えて緩和。名前を先に決めたのは bundle ID が TCC 紐付で後から安く改名できないため |
+| D-10 | ⌘V 自動送出の時期 | **M4（正式署名之后）に实施**。M2 は「⌘⌥V でパネル・選べば貼付板に戻る」まで（無権限で完結） | CGEvent ⌘V 送出はアクセシビリティ権限が要るが、AGENTS.md により ad-hoc 署名で権限を取らない（正式署名へ切替時に許可が消えるため）。M2 で先に取ると必ず 1 回やり直しになるので、M4 で正式署名→権限→送出の順にまとめる。M2 の UX「選んでから自分で ⌘V」は panel を nonactivating にすればフォーカスが元のアプリに残り成立する |
 
 ## 構成
 
@@ -35,11 +36,11 @@ Sources/         ← macOS シェル（AppKit。Xcode プロジェクトの同�
 | モジュール | 置き | 役割 |
 |---|---|---|
 | `Utility` protocol | Core | スイーツ機能の登録単位（id・表示名）。AppDelegate（シェル）がリストに登録 |
-| `HistoryItem` / `HistoryStore` | Core | 履歴の型・JSON 保存・件数頭打ち・重複寄せる |
+| `HistoryItem` / `HistoryStore` | Core | 履歴の型・JSON 保存・件数頭打ち・**文面グローバル一意**（再選択・再コピーは重複せず先頭へ移動 = LRU。2026-12-17 ユーザー要望） |
 | `AppSettings` | Core | 件数上限・ホットキー設定等の既定値（UserDefaults ベース。macOS/iPadOS 共通） |
 | `PasteboardBridge` protocol | Core | ペーストボード読取／書込の抽象。**OS 差分の唯一の穴** |
 | `AppDelegate` | シェル | NSStatusItem・モジュール登録・ライフサイクル |
-| `HotKeyCenter` | シェル | Carbon ホットキー登録を全モジュール分一元管理（既定 ⌘⇧V） |
+| `HotKeyCenter` | シェル | Carbon ホットキー登録を全モジュール分一元管理（既定 ⌘⌥V。2026-12-17 ユーザー希望で ⌘⇧V から変更。ユーザー設定化は M3） |
 | `MacPasteboard` | シェル | NSPasteboard + changeCount ポーリング（D-5） |
 | `HistoryPanel` | シェル | 履歴一覧ポップオーバー（番号選択 / クリックでペースト） |
 | `PasteEngine` | シェル | 選択履歴をペーストボードへ戻し CGEvent で ⌘V |
@@ -69,5 +70,6 @@ Sources/         ← macOS シェル（AppKit。Xcode プロジェクトの同�
 
 ## 権限
 
-- **アクセシビリティ**（⌘V 送出 CGEvent ＋ M5 の AX ウィンドウ操作）。初回起動時に誘導する。
+- **アクセシビリティ**（⌘V 送出 CGEvent ＋ M5 の AX ウィンドウ操作）。**正式署名（M4）之后に
+  初回起動時に誘導して取る**（D-10。ad-hoc で取ると署名切替で消えるため取らない）。
   権限は bundle ID `app.konpeto.konpetools` + 署名 ID 紐付 → 署名 ID を変えないこと（D-2）

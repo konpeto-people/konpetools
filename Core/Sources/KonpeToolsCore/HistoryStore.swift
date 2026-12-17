@@ -39,22 +39,29 @@ public final class HistoryStore {
             items = []
             return
         }
-        items = Array(decoded.prefix(maxCount))
+        // 過去に重複込みで保存していたファイルも、読込時に最初の出現（= 最新）だけ残して整える。
+        var seen = Set<String>()
+        items = decoded.filter { seen.insert($0.text).inserted }.prefix(maxCount).map { $0 }
     }
 
-    /// テキストを履歴に追加する。追加したら即 save。
+    /// テキストを履歴に追加する（**グローバル一意・move-to-front**）。追加したら即 save。
     ///
-    /// 除外ルール（追加せず false）:
-    /// - 空 / 空白のみ
-    /// - 直前（最新）と同じテキスト — 重複寄せ。編集を繰り返して同じ物が戻るノイズを防ぐ
+    /// 挙動（2026-12-17 ユーザー要望。選んだ項目が重複して並ぶのが不快だった）:
+    /// - 空 / 空白のみ → 追加しない（false）
+    /// - すでに先頭に同じテキスト → 何もしない（false）— 直後重複のノイズもこれで消える
+    /// - リスト中に同じテキスト → 古い位置を消して先頭に移動（true）
+    /// - どちらもでない → 先頭に挿入（true）
     ///
-    /// - Returns: 実際に追加されたら true。
+    /// - Returns: リストが実際に変わったとき true。
     @discardableResult
     public func add(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        if items.first?.text == trimmed { return false }
 
+        if let existing = items.firstIndex(where: { $0.text == trimmed }) {
+            if existing == 0 { return false }
+            items.remove(at: existing)
+        }
         items.insert(HistoryItem(text: trimmed), at: 0)
         if items.count > maxCount {
             items.removeLast(items.count - maxCount)

@@ -10,7 +10,9 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/feasibility-window-tiling.md` — ウィンドウタイルの実現可能性調査（macOS / iPadOS）
 - `doc/plan-m0-foundation.md` — M0 足場の計画
 - `doc/kb-xcodeproj.md` — 手書き pbxproj / xcodebuild 運用の知見（scheme 必須・产物パス・リンク構造）
+- `doc/kb-crash-triage.md` — クラッシュログ（.ips）の読み方と IUO 初回表示クラッシュの落とし穴
 - `doc/plan-m1-clipboard-history.md` — M1 クリップボード履歴記録の計画
+- `doc/plan-m2-history-panel.md` — M2 ⌘⌥V 履歴パネルの計画（⌘V 送出は D-10 により M4）
 
 ## 進捗サマリ
 
@@ -18,7 +20,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 |---|---|---|
 | M0 足場（リポジトリ + KonpeToolsCore + メニューバー skeleton） | `doc/plan-m0-foundation.md` | ✅（2026-12-17 ユーザー実機確認 OK。ビルド / swift test / メニューバー表示と終了すべて通過。`-target` 不可で scheme 必須になった件は `doc/kb-xcodeproj.md`） |
 | M1 クリップボード: 履歴記録（`HistoryStore` + changeCount ポーリング） | `doc/plan-m1-clipboard-history.md` | ✅（2026-12-17 ユーザー実機確認 OK。コピー→記録・件数表示・重複スキップ・シークレット非記録すべて通過） |
-| M2 クリップボード: ⌘⇧V 履歴パネルとペースト送出（HotKeyCenter / HistoryPanel / PasteEngine） | 未作成 | ⬜ |
+| M2 クリップボード: ⌘⌥V 履歴パネルとペースト送出（HotKeyCenter / HistoryPanel / PasteEngine） | `doc/plan-m2-history-panel.md` | ✅（2026-12-17 ユーザー実機確認 OK。⌘⌥V 開閉・数字選択→⌘V・LRU 順序（B,A,C）確認。⌘V 自動送出は D-10 により M4。既定キー ⌘⇧V→⌘⌥V はユーザー希望。初回押下 IUO クラッシュ修正済: kb-crash-triage） |
 | M3 設定（ショートカット変更・LaunchAgent 常駐化・件数上限） | 未作成 | ⬜ |
 | M4 仕上げ（正式署名・初回権限誘導・常駐リソース実測） | 未作成 | ⬜ |
 | M5 ウィンドウタイル（3 分割以上・ディスプレイ間・循環。ネイティブタイルの穴を厚く） | 未作成（調査済: `doc/feasibility-window-tiling.md`） | ⬜ |
