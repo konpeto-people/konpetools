@@ -10,13 +10,14 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/feasibility-window-tiling.md` — ウィンドウタイルの実現可能性調査（macOS / iPadOS）
 - `doc/plan-m0-foundation.md` — M0 足場の計画
 - `doc/kb-xcodeproj.md` — 手書き pbxproj / xcodebuild 運用の知見（scheme 必須・产物パス・リンク構造）
+- `doc/plan-m1-clipboard-history.md` — M1 クリップボード履歴記録の計画
 
 ## 進捗サマリ
 
 | フェーズ | 計画 md | 状態 |
 |---|---|---|
 | M0 足場（リポジトリ + KonpeToolsCore + メニューバー skeleton） | `doc/plan-m0-foundation.md` | ✅（2026-12-17 ユーザー実機確認 OK。ビルド / swift test / メニューバー表示と終了すべて通過。`-target` 不可で scheme 必須になった件は `doc/kb-xcodeproj.md`） |
-| M1 クリップボード: 履歴記録（`HistoryStore` + changeCount ポーリング） | 未作成 | ⬜ |
+| M1 クリップボード: 履歴記録（`HistoryStore` + changeCount ポーリング） | `doc/plan-m1-clipboard-history.md` | ✅（2026-12-17 ユーザー実機確認 OK。コピー→記録・件数表示・重複スキップ・シークレット非記録すべて通過） |
 | M2 クリップボード: ⌘⇧V 履歴パネルとペースト送出（HotKeyCenter / HistoryPanel / PasteEngine） | 未作成 | ⬜ |
 | M3 設定（ショートカット変更・LaunchAgent 常駐化・件数上限） | 未作成 | ⬜ |
 | M4 仕上げ（正式署名・初回権限誘導・常駐リソース実測） | 未作成 | ⬜ |

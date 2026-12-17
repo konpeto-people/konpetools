@@ -22,13 +22,19 @@ M0 足場で実測した制約と落とし穴。コマンドの正は README と
 - `-target` 失敗後の残骸が `build/Debug/` に残り二重の .app になる。
   パスで紛らわしいので検証前に `rm -rf build` してクリーンで回すこと
 
-## 初回 `open` が launchd error 125 で落ちることがある
+## GUI アプリはこのシェルから起動できない（launchd System domain の壁）
 
-- 初回 `open build/.../KonpeTools.app` が `RBSRequestErrorDomain Code=5 /
-  OSLaunchdErrorDomain Code=125 "Domain does not support specified action"` で失敗した
-- `.app` を直接実行（`Contents/MacOS/KonpeTools`）すると正常起動するので**バンドルの問題はなし**。
-  未登録アプリに対する LaunchServices 側の挙動とみられる。
-  `lsregister -f <app>` の登録で回避できる見込み（恒久確認は M3 の LaunchAgent 運用ときに行う）
+- この開発シェルは launchd の **System domain**（`launchctl managername` = `System`）。
+  ユーザーの Aqua セッションとは別ドメインで、**ペーストボードにアクセスできない**
+  （`pbcopy` 自体が exit=1、`NSPasteboard.general` は `changeCount=0 / types=nil`）
+- 結果、シェルから直接 exec した KonpeTools はメニューバーには出ても
+  クリップボード履歴が一切記録されない（コードのバグではない。セッションの问题）
+- `open` 時の `RBSRequestErrorDomain Code=5 / launchd 125` もこれが原因
+  （System domain から Aqua ドメインへの起動は拒否される）。
+  `launchctl asuser` は root 必須でこのシェルでは不可
+- **正しい起動**: GUI セッション側（Terminal.app / Finder）から `open build/Build/Products/Debug/KonpeTools.app`
+- M3 の LaunchAgent はユーザーの Aqua domain に置く（`~/Library/LaunchAgents`）ので
+  ペーストボードアクセスは問題ない見込み。実機で再確認すること
 
 ## Debug ビルドのリンク構造（KonpeToolsCore は静的リンク）
 

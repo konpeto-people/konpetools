@@ -1,0 +1,26 @@
+import AppKit
+import KonpeToolsCore
+
+/// `PasteboardBridge` の macOS 実装。NSPasteboard 一般ペーストボードを見る（D-5）。
+///
+/// 不変参照（NSPasteboard.general）だけを持つので Sendable にしてよい。
+final class MacPasteboard: PasteboardBridge {
+    /// nspasteboard.org 規約の型。このどちらかを持つ項目は履歴に残さない。
+    /// - ConcealedType: パスワード等（パスワードマネージャが貼るもの）
+    /// - TransientType: 「这次限り」の使い捨て（アプリが意図的に短期化するもの）
+    private static let skipTypes: [NSPasteboard.PasteboardType] = [
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
+    ]
+
+    private let pasteboard = NSPasteboard.general
+
+    var changeCount: Int { pasteboard.changeCount }
+
+    /// 履歴に残すテキスト。シークレット・使い捨て・テキスト無しは nil。
+    func stringForRecord() -> String? {
+        guard let types = pasteboard.types else { return nil }
+        if types.contains(where: { Self.skipTypes.contains($0) }) { return nil }
+        return pasteboard.string(forType: .string)
+    }
+}
