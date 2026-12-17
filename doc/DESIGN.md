@@ -42,7 +42,7 @@ Sources/         ← macOS シェル（AppKit。Xcode プロジェクトの同�
 | `AppDelegate` | シェル | NSStatusItem・モジュール登録・ライフサイクル |
 | `HotKeyCenter` | シェル | Carbon ホットキー登録を全モジュール分一元管理（既定 ⌘⌥V。2026-12-17 ユーザー希望で ⌘⇧V から変更。ユーザー設定化は M3） |
 | `MacPasteboard` | シェル | NSPasteboard + changeCount ポーリング（D-5） |
-| `HistoryPanel` | シェル | 履歴一覧ポップオーバー（番号選択 / クリックでペースト） |
+| `HistoryPanel` | シェル | 履歴一覧オーバーレイ（数字選択 / クリックで貼付板へ）。ベースレス nonactivating + `NSVisualEffectView(hudWindow)` の半透明ガラス。行は centerY 固定でマージン対称（2026-12-17 見た目改善） |
 | `PasteEngine` | シェル | 選択履歴をペーストボードへ戻し CGEvent で ⌘V |
 | `TilingCenter` | シェル | （M5）AX position/size でタイル。レイアウト表・循環・ディスプレイ間 |
 | `LaunchAgent` | シェル | `~/Library/LaunchAgents/app.konpeto.konpetools.plist` の install/uninstall |

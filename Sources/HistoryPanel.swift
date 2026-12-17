@@ -67,13 +67,17 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
     /// panel / scroll / table / 空欄ラベルを組む（1 回だけ）。完成品を最後に `self.panel` へ。
     private func buildPanel() {
         // .titled + .nonactivatingPanel: タイトルバーはあるがアプリを全面に持ってこない。
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 360),
-            styleMask: [.titled, .closable, .nonactivatingPanel],
+        // ベースレス + nonactivating: Spotlight のようなオーバーレイ感。
+        // 赤閉じボタンは持たない — 閉じるのは Esc / ⌘⌥V（選択で閉じる含む）。
+        let panel = OverlayPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 380),
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        panel.title = "KonpeTools 履歴"
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
@@ -82,39 +86,68 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         panel.delegate = self
         panel.isReleasedWhenClosed = false
 
-        // テーブル: 単一 column。行の高さは固定（200 件でも軽い前提・plan 参照）。
+        // 半透明ガラスの下地（HUD 系マテリアル）。レイヤー切り抜きで角を丸める。
+        let glass = NSVisualEffectView()
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 14
+        glass.layer?.masksToBounds = true
+
+        // ヘッダ: 左にタイトル、右に操作ヒント。列表のじゃまをしない小さな行。
+        let header = NSTextField(labelWithString: "履歴")
+        header.font = .systemFont(ofSize: 13, weight: .semibold)
+        let hint = NSTextField(labelWithString: "数字で選択・Enter・Esc で閉じる")
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        for view in [header, hint] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            glass.addSubview(view)
+        }
+
+        // テーブル: 単一 column。行の高さは固定 26（上下マージンは row view 側で対称にする）。
+        // ガラスの上に敷くので自前の背景・交互行色は全部消して透過させる。
         column.title = ""
         tableView.addTableColumn(column)
         tableView.headerView = nil
-        tableView.rowHeight = 28
+        tableView.rowHeight = 26
         tableView.dataSource = self
         tableView.delegate = self
         tableView.doubleAction = #selector(doubleClicked)
         tableView.target = self
-        tableView.usesAlternatingRowBackgroundColors = true
+        tableView.backgroundColor = .clear
+        tableView.usesAlternatingRowBackgroundColors = false
+        tableView.gridStyleMask = []
+        tableView.selectionHighlightStyle = .regular
 
         let scrollView = NSScrollView()
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.backgroundColor = .clear
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
         emptyLabel.isHidden = true
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let content = NSView()
-        content.addSubview(scrollView)
-        content.addSubview(emptyLabel)
+        glass.addSubview(scrollView)
+        glass.addSubview(emptyLabel)
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: content.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            emptyLabel.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            header.topAnchor.constraint(equalTo: glass.topAnchor, constant: 12),
+            header.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 16),
+            hint.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            hint.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -16),
+            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            scrollView.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -6),
+            emptyLabel.centerXAnchor.constraint(equalTo: glass.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
         ])
-        panel.contentView = content
+        panel.contentView = glass
         self.panel = panel
     }
 
@@ -161,19 +194,60 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
     /// 1 行 = 「番号. 最初の行だけ」。全文は載せない（一覧は目星用、全文は貼付板で）。
+    /// セルは `HistoryRowView`（高さが行いっぱいに伸びても文字は垂直中央）。
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let id = NSUserInterfaceItemIdentifier("HistoryCell")
-        let field: NSTextField
-        if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField {
-            field = reused
-        } else {
-            field = NSTextField(labelWithString: "")
-            field.identifier = id
-            field.lineBreakMode = .byTruncatingTail
-            field.cell?.truncatesLastVisibleLine = true
-        }
+        let cell = (tableView.makeView(withIdentifier: HistoryRowView.id, owner: nil) as? HistoryRowView)
+            ?? HistoryRowView()
         let firstLine = items[row].text.split(separator: "\n").first.map(String.init) ?? ""
-        field.stringValue = "\(row + 1). \(firstLine)"
-        return field
+        cell.configure(index: row + 1, text: firstLine)
+        return cell
+    }
+}
+
+// MARK: - 補助クラス
+
+/// ベースレスでもキーウィンドウになれる panel。
+/// ベースレス NSPanel はこの override がないと makeKey でキーを取れず、
+/// 数字キー選択が効かない（Esc も同じ経路）。
+private final class OverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+/// 履歴 1 行のセル。`NSTextField` 単体を行に直接入れると行いっぱいに伸びて
+/// 文字が上ずり、上下マージンが偏って見えた（2026-12-17 ユーザー指摘）。
+/// コンテナ側で ** centerY 固定・左右インセット統一** にし、どの行でも同じ間隔にする。
+private final class HistoryRowView: NSTableCellView {
+    static let id = NSUserInterfaceItemIdentifier("HistoryRowView")
+
+    private let label = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.id
+        label.font = .systemFont(ofSize: 13)
+        label.lineBreakMode = .byTruncatingTail
+        label.cell?.truncatesLastVisibleLine = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    /// 選択行では文字を強調（ガラス背景でも選んだ行が読みやすいように）。
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            label.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .labelColor
+        }
+    }
+
+    func configure(index: Int, text: String) {
+        label.stringValue = "\(index). \(text)"
     }
 }
