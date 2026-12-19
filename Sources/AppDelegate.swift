@@ -10,6 +10,14 @@ private enum HistoryToggleShortcut {
     static let display = "⌥⌘V"
 }
 
+/// ウィンドウタイルのホットキー既定（M5）。**ここだけに置く**（履歴キーと同様の作法）。
+/// ⌘⌥ 矢印は Finder の戻る/進むと衝突するため ⌃⌥ 系（Rectangle も同じ選択。plan 参照）。
+/// 当面は固定で設定 UI なし — 実運用で使ってみて必要になったら M 次で設定化。
+private enum TilingShortcuts {
+    static let baseModifiers = UInt32(controlKey | optionKey)
+    static let displayModifiers = UInt32(controlKey | optionKey | shiftKey)
+}
+
 /// KonpeTools のシェル本体。NSStatusItem・モジュール登録・ホットキー・設定結線を持つ。
 ///
 /// M3: 設定（件数上限・ショートカット・ログイン時起動）と単一インスタンスガード。
@@ -34,13 +42,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var engine = PasteEngine(bridge: pasteboard, store: store)
     private lazy var panel = HistoryPanel()
     private lazy var settingsWindow = SettingsWindow(settings: settings)
+    private lazy var tiling = TilingCenter()
     private let hotKeys = HotKeyCenter.shared
 
     /// 現在登録中のホットキー表示（ホットキー衝突時にもそのまま見せる）。
     private var hotkeyDisplay = HistoryToggleShortcut.display
 
     /// 登録済みモジュール。`Utility` として出稿された機能をここに積む。
-    private var utilities: [any Utility] { [historyModule] }
+    private var utilities: [any Utility] { [historyModule, tiling] }
 
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -82,12 +91,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             withTitle: PasteEngine.isTrustedForPaste ? "貼付権限: 許可済" : "貼付権限: 未許可（クリックで設定）",
             action: #selector(openPastePermissionSettings), keyEquivalent: ""
         )
+        // ウィンドウタイル（M5）の使い方表示。静的（権限は⌘Vと同一なので項目は兼ねる）。
+        menu.addItem(withTitle: "タイル: ⌃⌥←/→ 列 / ⌃⌥↑ 最大化 / ⌃⌥⇧←/→ 画面移動",
+                     action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
 
         historyModule.start()
         applyInitialHotkey()
+        applyTilingHotkeys()
     }
 
     /// メニューを開く直前。ライブ項目を更新する。
@@ -109,6 +122,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncMenuShortcutDisplay()
         _ = hotKeys.register(id: "history-toggle", keyCode: keyCode, modifiers: modifiers) { [weak self] in
             self?.toggleHistoryPanel()
+        }
+    }
+
+    /// ウィンドウタイルのホットキー 5 本（既定固定）。衝突した id は failedIDs に出る。
+    private func applyTilingHotkeys() {
+        _ = hotKeys.register(id: "tile-left", keyCode: UInt32(kVK_LeftArrow), modifiers: TilingShortcuts.baseModifiers) { [weak self] in
+            self?.tiling.cycle(Tiling.leftCycle)
+        }
+        _ = hotKeys.register(id: "tile-right", keyCode: UInt32(kVK_RightArrow), modifiers: TilingShortcuts.baseModifiers) { [weak self] in
+            self?.tiling.cycle(Tiling.rightCycle)
+        }
+        _ = hotKeys.register(id: "tile-max", keyCode: UInt32(kVK_UpArrow), modifiers: TilingShortcuts.baseModifiers) { [weak self] in
+            self?.tiling.toggleMaximize()
+        }
+        _ = hotKeys.register(id: "tile-next-display", keyCode: UInt32(kVK_RightArrow), modifiers: TilingShortcuts.displayModifiers) { [weak self] in
+            self?.tiling.sendToDisplay(offset: 1)
+        }
+        _ = hotKeys.register(id: "tile-prev-display", keyCode: UInt32(kVK_LeftArrow), modifiers: TilingShortcuts.displayModifiers) { [weak self] in
+            self?.tiling.sendToDisplay(offset: -1)
         }
     }
 

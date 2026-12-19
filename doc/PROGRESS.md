@@ -18,6 +18,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/plan-m3-settings-launchagent.md` — M3 設定と LaunchAgent 常駐化の計画（D-11 / D-12）
 - `doc/plan-m4-signing-paste-send.md` — M4 正式署名・⌘V 自動送出・権限誘導・常駐実測の計画
 - `doc/plan-r1-release-portable.md` — R1 Release ビルドと他所の Mac へ配布する計画（公証なし運用）
+- `doc/plan-m5-window-tiling.md` — M5 ウィンドウタイルの計画（列循環・最大化復元・ディスプレイ間。⌃⌥ 系キー）
 
 ## 進捗サマリ
 
@@ -29,7 +30,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M3 設定（ショートカット変更・LaunchAgent 常駐化・件数上限） | `doc/plan-m3-settings-launchagent.md` | ✅（2026-12-17 ユーザー実機確認 OK。件数即反映・ショートカット変更/ロールバック・ログイン時起動・二重起動防止。下限クランプ 10→1 と外クリック閉じは実機指摘の修正） |
 | M4 仕上げ（正式署名・初回権限誘導・常駐リソース実測） | `doc/plan-m4-signing-paste-send.md` | ✅（2026-12-19 ユーザー実機確認 OK。正式署名 TeamID=5VYPKFVQYU。⌘V 自動送出が動くことを確認。常駐実測 kb-residency。署名・鍵束の制約は kb-signing-tcc） |
 | R1 Release ビルドと他所の Mac へ配布（M5 の前に挟んだ小タスク） | `doc/plan-r1-release-portable.md` | ✅（2026-12-19 ユーザー実機確認 OK。dist zip 解凍後も署名保住を機械確認。未公証なので配布経路は quarantine の付かない AirDrop/scp 限定） |
-| M5 ウィンドウタイル（3 分割以上・ディスプレイ間・循環。ネイティブタイルの穴を厚く） | 未作成（調査済: `doc/feasibility-window-tiling.md`） | ⬜ |
+| M5 ウィンドウタイル（3 分割以上・ディスプレイ間・循環。ネイティブタイルの穴を厚く） | `doc/plan-m5-window-tiling.md` | 🚧（実装中。⌃⌥←/→ 列循環・⌃⌥↑ 最大化↔復元・⌃⌥⇧←/→ 画面移動。実機確認待ち） |
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
