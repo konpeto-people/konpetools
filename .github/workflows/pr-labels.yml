@@ -86,3 +86,4 @@ jobs:
           else
             echo "::error::採番根拠のラベルが無い。ブランチ名を fix/… feature/… docs/… 等にするか、人が semver:major|minor|patch か skip-changelog を付けてください"
             exit 1
+          fi
