@@ -10,6 +10,9 @@ final class ShortcutRecorder: NSButton {
     /// 録音成功時: (keyCode, Carbon 修飾キー, 表示文字列 "⌥⌘V")。
     var onChange: ((UInt32, UInt32, String) -> Void)?
 
+    /// Esc で中止したとき（onChange は通らない）。状態行のメッセージ戻しなど用。
+    var onCancel: (() -> Void)?
+
     /// 失敗ロールバック後に元の表示へ戻すための直近表示。
     private(set) var display: String = "" {
         didSet { title = display }
@@ -58,6 +61,7 @@ final class ShortcutRecorder: NSButton {
             guard let self else { return event }
             if event.keyCode == UInt16(kVK_Escape) {
                 self.stopRecording()
+                self.onCancel?()  // 中止連絡（状態行の復元用）。onChange は発火しない
                 return nil
             }
             let carbon = Self.carbonModifiers(from: event.modifierFlags)

@@ -145,6 +145,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                 self.statusLabel.stringValue = ""
             }
         }
+        // Esc 中止は状態行の録音中メッセージを消すだけ。
+        recorder.onCancel = { [weak self] in self?.statusLabel.stringValue = "" }
 
         // ログイン時起動（LaunchAgent install/uninstall）。
         autostartCheck.target = self
@@ -168,9 +170,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// タブ 2「タイルショートカット」。行はキー表（単一のデータ源）から生成する。
     /// 1 行 = 間取りミニ図 + ラベル + 録音 + 「既定」/「解除」（既定キーなし行は解除）。
-    /// 14 行は枠に収まりきらないためスクロールペインに入れる（4 巡目・ユーザー指示）。
+    /// 列幅固定の表組みで録音・ボタンの x を全行そろえ、14 行はスクロールペインに入れる
+    /// （4・5 巡目・ユーザー指示 2026-12-19）。
     private func tilingContent() -> NSView {
-        var rows: [NSView] = []
+        var rows: [[NSView]] = []
         for binding in TilingShortcuts.bindings {
             let recorder = ShortcutRecorder()
             recorder.target = self
@@ -189,6 +192,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                     self.statusLabel.stringValue = ""
                 }
             }
+            // Esc 中止は onChange を通らないので、状態行の録音中メッセージをここで消す。
+            recorder.onCancel = { [weak self] in self?.statusLabel.stringValue = "" }
             tilingRecorders[binding.id] = recorder
 
             // 既定キーなし（D-15）の行は「解除」（録音済みなら外して未設定へ）。それ以外は「既定」。
@@ -204,42 +209,49 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             iconView.image = AppDelegate.tileIcon(for: binding.kind)
             iconView.contentTintColor = .secondaryLabelColor  // template 画の塗り色（適応色）
             iconView.imageScaling = .scaleProportionallyDown
-            let leading = NSStackView(views: [iconView, NSTextField(labelWithString: binding.label + ":")])
-            leading.orientation = .horizontal
-            leading.spacing = 6
 
-            rows.append(row(leading: leading, trailing: NSStackView(views: [recorder, reset])))
+            rows.append([iconView, NSTextField(labelWithString: binding.label + ":"), recorder, reset])
         }
-        let stack = NSStackView(views: rows)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        return scrollable(stack: stack)
+        // 4 列固定の表組み（アイコン / ラベル / 録音 / 既定・解除）。
+        // 録音・ボタンの x 位置が全行でそろう（行ごとの幅ぶれが列全体をずらすため
+        // 列幅を固定・ユーザー指示 2026-12-19）。録音列は固定幅なので録音中の長い
+        // メッセージは途中までしか入らない — 全文は statusLabel（recorderClicked）に出す。
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 8
+        grid.columnSpacing = 6
+        // 列幅は可視幅（tab 内側 − 常時表示スクロールバーぶん）に収まる保守値。実機で余れば広げる。
+        grid.column(at: 1).width = 115
+        grid.column(at: 2).width = 105
+        grid.column(at: 3).width = 76
+        for i in 0..<grid.numberOfColumns { grid.column(at: i).xPlacement = .leading }
+        for i in 0..<grid.numberOfRows { grid.row(at: i).yPlacement = .center }
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        return scrollable(document: grid)
     }
 
-    /// 縦スタックを NSScrollView の documentView に包んで返す（タイルタブ専用）。
-    /// documentView は isFlipped（左上起点）で上から表示、幅は可視幅に固定し
-    /// 高さはスタック内容から決まる → 収まる分はスクロールなしで見え、
-    /// はみ出してもスクロールで到達できる。
-    private func scrollable(stack: NSStackView) -> NSScrollView {
+    /// スクロールペイン化（タイルタブ専用）。documentView は isFlipped（左上起点）で
+    /// 上詰め表示、幅は可視幅に固定し高さは中身から決まる → 収まる分はそのまま見え、
+    /// はみ出してもスクロールで到達できる。スクロールバーはシステムの
+    /// 「スクロールバーを表示」設定に抗って legacy スタイルで常時見せる（ユーザー指示）。
+    private func scrollable(document content: NSView) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
+        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .legacy  // オーバーレイ（自動で隠れる）ではなく常時表示のレガシーバー
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
         let document = FlippedDocumentView()
         document.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
+        document.addSubview(content)
         scroll.documentView = document
 
         NSLayoutConstraint.activate([
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -12),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 8),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -8),
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -8),
         ])
         return scroll
     }
@@ -318,10 +330,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         countFieldChanged()
     }
 
-    /// 録音クリック共通（履歴・タイル兼用）。status 行を消して sender の録音を開始する
-    /// （sender は押された ShortcutRecorder そのもの）。
+    /// 録音クリック共通（履歴・タイル兼用）。録音中メッセージは状態行に出す
+    /// （録音コントロールは列幅固定で全文が収まらないため・sender が録音中状態になる）。
     @objc private func recorderClicked(_ sender: ShortcutRecorder) {
-        statusLabel.stringValue = ""
+        statusLabel.stringValue = "キーを押してください…（Esc で中止）"
         sender.startRecording()
     }
 
