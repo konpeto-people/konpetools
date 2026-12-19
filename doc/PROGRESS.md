@@ -19,6 +19,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-release-drafter.md` — release-drafter 採番の落とし穴（**main 直 push も外部変更で数えられる**・run ブロックは bash -n）
 - `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14）
 - `doc/plan-duplicate-code-cleanup.md` — ソース重複の調査と解消（duplicate-code-cleanup）
+- `doc/plan-japanese-text-fix.md` — UI・コメント・ドキュメントの日本語修正（language-rules-jp）
 
 > 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
 
@@ -37,6 +38,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M6 設定画面タブ化・タイルショートカット変更可能化 | kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。タブ 2 枚・9 キー変更可・既定戻し・衝突ロールバック・再起動維持。録音中は全局キー退避。? 表示/レイアウト指摘は修正済） |
 | R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` / kb-release-drafter | 🚧（GitHub 側実測緑: ラベル自動付与・check・bump commit・ドラフト v0.1.1 まで確認。残は Publish→ビルド→zip 添付のクローズ。ユーザー判断でリファクタリング後の v0.1.1 出時に実施） |
 | R3 ソース重複の調査と解消（duplicate-code-cleanup） | `doc/plan-duplicate-code-cleanup.md` | ✅（2026-12-19 ユーザー実機確認 OK。一覧表 14 件中 11 件（#1〜3・5〜12）を修正、#4・13・14 は対象外指定。1 番号 1 コミット・各コミット build-check 緑・swift test 22 件緑。実機: メニュー・履歴パネル・録音・タイル変更/既定戻しまで確認） |
+| R4 UI・コメント・doc の日本語修正（language-rules-jp） | `doc/plan-japanese-text-fix.md` | 🚧（簡体字混入と不自然表記のスキャン→修正中） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る
