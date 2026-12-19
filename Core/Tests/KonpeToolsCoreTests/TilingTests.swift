@@ -14,6 +14,24 @@ final class TilingTests: XCTestCase {
         XCTAssertEqual(Tile.leftHalf.unit.h, 1, accuracy: 0.000001)
     }
 
+    func test三分と三分の二の矩形は全高で画面を隙間なく敷く() {
+        // 1/3 左・中央・右で幅 1 を隙間なく敷く（D-15）。
+        XCTAssertEqual(
+            Tile.leftThird.unit.w + Tile.centerThird.unit.w + Tile.rightThird.unit.w,
+            1, accuracy: 0.000001
+        )
+        XCTAssertEqual(Tile.leftThird.unit.x + Tile.leftThird.unit.w, Tile.centerThird.unit.x, accuracy: 0.000001)
+        XCTAssertEqual(Tile.centerThird.unit.x + Tile.centerThird.unit.w, Tile.rightThird.unit.x, accuracy: 0.000001)
+        XCTAssertEqual(Tile.rightThird.unit.x + Tile.rightThird.unit.w, 1, accuracy: 0.000001)
+        // 2/3 は 1/3 の位置から幅 2/3（左寄り・右寄り）。すべて全高。
+        XCTAssertEqual(Tile.leftTwoThirds.unit.x + Tile.leftTwoThirds.unit.w, 2.0 / 3.0, accuracy: 0.000001)
+        XCTAssertEqual(Tile.rightTwoThirds.unit.x + Tile.rightTwoThirds.unit.w, 1, accuracy: 0.000001)
+        for tile in [Tile.leftThird, Tile.centerThird, Tile.rightThird, Tile.leftTwoThirds, Tile.rightTwoThirds] {
+            XCTAssertEqual(tile.unit.h, 1, accuracy: 0.000001)
+            XCTAssertTrue(Tiling.isTiled(tile.unit))
+        }
+    }
+
     func test許容内なら一致_外れたら不一致() {
         let nudged = UnitRect(x: 0, y: 0, w: 0.5 + Tiling.tolerance / 2, h: 1)
         XCTAssertTrue(Tiling.matches(nudged, .leftHalf))

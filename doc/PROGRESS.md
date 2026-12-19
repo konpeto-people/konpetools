@@ -40,6 +40,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` / kb-release-drafter | 🚧（GitHub 側実測緑: ラベル自動付与・check・bump commit・ドラフト v0.1.1 まで確認。残は Publish→ビルド→zip 添付のクローズ。ユーザー判断でリファクタリング後の v0.1.1 出時に実施） |
 | R3 ソース重複の調査と解消（duplicate-code-cleanup） | `doc/plan-duplicate-code-cleanup.md` | ✅（2026-12-19 ユーザー実機確認 OK。一覧表 14 件中 11 件（#1〜3・5〜12）を修正、#4・13・14 は対象外指定。1 番号 1 コミット・各コミット build-check 緑・swift test 22 件緑。実機: メニュー・履歴パネル・録音・タイル変更/既定戻しまで確認） |
 | R4 UI・コメント・doc の日本語修正（language-rules-jp） | `doc/plan-japanese-text-fix.md` / kb-text-lang | ✅（2026-12-19 ユーザー確認 OK。混入をコード側 12 箇所・doc 側 7 箇所修正、再スキャン 0 件・検証緑。UI 文字列の変更はゼロ） |
+| M7 タイル 1/3・2/3 とメニューバー グラフィカルタイルサブメニュー | `doc/plan-tile-thirds-menu.md` / D-15 | 🚧（2026-12-19 起工。新 5 タイルは既定キーなし・メニュークリックで即使える形。ユーザー実機確認待ち） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

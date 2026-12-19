@@ -4,7 +4,7 @@ import KonpeToolsCore
 /// 設定ウインドウ（M3 で新設 → M6 で機能別タブ化）。
 ///
 /// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）と
-/// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 9 行）。
+/// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 14 行）。
 /// 値は変更即保存・即反映（OK ボタン方式にしない — 甜品は軽く）。
 /// 反映の口は AppDelegate がクロージャで渡す（モジュール同士 direct 結線を避ける）。
 /// 設定はフォーカスして打ち込むものなので、履歴パネルと違い通常 titled window。
@@ -62,7 +62,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func build() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 550),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -96,10 +96,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            // タブ高さはタイル 9 行ぶん＋下の余白（行 22pt×9 + spacing 8×8 + 内側の余白 + タブバー）。
-            // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（実測）。
+            // タブ高さはタイル 14 行ぶん＋下の余白（行 22pt×14 + spacing 8×13 + 内側の余白 + タブバー）。
+            // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（9 行時代に実測）。
             tabView.widthAnchor.constraint(equalToConstant: 388),
-            tabView.heightAnchor.constraint(equalToConstant: 340),
+            tabView.heightAnchor.constraint(equalToConstant: 470),
         ])
         window.contentView = content
         self.window = window
@@ -157,7 +157,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     /// タブ 2「タイルショートカット」。行はキー表（単一のデータ源）から生成する。
-    /// 1 行 = ラベル + 録音 + 「既定」（ユーザー上書きを消してシェルの既定へ）。
+    /// 1 行 = ラベル + 録音 + 「既定」/「解除」（既定キーなし行は解除。ユーザー上書きを消す）。
     private func tilingContent() -> NSView {
         var rows: [NSView] = []
         for binding in TilingShortcuts.bindings {
@@ -170,7 +170,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                 let ok = self.onTilingShortcutChange?(id, keyCode, modifiers, display) ?? false
                 if !ok {
                     // 失敗（衝突・他機能のキーと同一）は有効中の表示へ戻す。
-                    let back = self.tilingDisplaysProvider?()[id] ?? binding.display
+                    // 既定キーなし（D-15）で未録音なら「未設定」へ戻る。
+                    let back = self.tilingDisplaysProvider?()[id] ?? binding.display ?? "未設定"
                     recorder.setDisplay(back)
                     self.statusLabel.stringValue = "そのキーは登録できませんでした（衝突・他機能割当済み）。元に戻しました"
                 } else {
@@ -179,7 +180,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             }
             tilingRecorders[binding.id] = recorder
 
-            let reset = NSButton(title: "既定", target: self, action: #selector(tilingResetClicked(_:)))
+            // 既定キーなし（D-15）の行は「解除」（録音済みなら外して未設定へ）。それ以外は「既定」。
+            let reset = NSButton(
+                title: binding.keyCode == nil ? "解除" : "既定",
+                target: self, action: #selector(tilingResetClicked(_:))
+            )
             reset.bezelStyle = .rounded
             reset.identifier = NSUserInterfaceItemIdentifier(binding.id)
 
@@ -223,7 +228,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         recorder.setDisplay(settings.shortcutDisplay ?? "")
         let displays = tilingDisplaysProvider?() ?? [:]
         for binding in TilingShortcuts.bindings {
-            tilingRecorders[binding.id]?.setDisplay(displays[binding.id] ?? binding.display)
+            // 未登録（既定なし・未録音）は「未設定」を出す（空表示だと録音ボタンと区別がつかない）。
+            tilingRecorders[binding.id]?.setDisplay(displays[binding.id] ?? binding.display ?? "未設定")
         }
     }
 
@@ -262,9 +268,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     @objc private func tilingResetClicked(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue else { return }
         let ok = onTilingShortcutReset?(id) ?? false
-        if ok {
-            let label = TilingShortcuts.bindings.first { $0.id == id }?.label ?? id
-            statusLabel.stringValue = "「\(label)」を既定のキーに戻しました"
+        let binding = TilingShortcuts.bindings.first { $0.id == id }
+        if ok, binding?.keyCode == nil {
+            // 既定キーなし（D-15）の行の「解除」は再登録なしで未設定へ戻る。
+            statusLabel.stringValue = "「\(binding?.label ?? id)」のキーを解除しました（未設定）"
+        } else if ok {
+            statusLabel.stringValue = "「\(binding?.label ?? id)」を既定のキーに戻しました"
         } else {
             statusLabel.stringValue = "既定に戻せませんでした（既定キーが他機能に割当済みの可能性）"
         }
