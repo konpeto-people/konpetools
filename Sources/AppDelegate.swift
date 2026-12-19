@@ -24,13 +24,15 @@ enum TilingShortcuts {
     }
 
     /// 1 キー分。id は保存・HotKeyCenter 共通の安定識別子（表示名が変わっても変えない）。
+    /// keyCode/mods/display が nil = **既定キーなし**（D-15。メニューからは使えて、
+    /// キーが欲しい人だけ設定タブで録音する。グローバルホットキーの奪取を増やさないため）。
     struct Binding {
         let id: String
         /// 設定 window での行ラベル。
         let label: String
-        let keyCode: UInt32
-        let mods: UInt32
-        let display: String
+        let keyCode: UInt32?
+        let mods: UInt32?
+        let display: String?
         let kind: Kind
     }
 
@@ -50,6 +52,17 @@ enum TilingShortcuts {
                 keyCode: UInt32(kVK_LeftArrow), mods: UInt32(cmdKey | shiftKey), display: "⌘⇧←", kind: .tile(.bottomLeft)),
         Binding(id: "tile-bottom-right", label: "右下 1/4",
                 keyCode: UInt32(kVK_RightArrow), mods: UInt32(cmdKey | shiftKey), display: "⌘⇧→", kind: .tile(.bottomRight)),
+        // 縦 1/3・2/3（D-15）。既定キーなし = メニュー（グラフィカルサブメニュー）で即使える。
+        Binding(id: "tile-left-third", label: "左 1/3",
+                keyCode: nil, mods: nil, display: nil, kind: .tile(.leftThird)),
+        Binding(id: "tile-center-third", label: "中央 1/3",
+                keyCode: nil, mods: nil, display: nil, kind: .tile(.centerThird)),
+        Binding(id: "tile-right-third", label: "右 1/3",
+                keyCode: nil, mods: nil, display: nil, kind: .tile(.rightThird)),
+        Binding(id: "tile-left-two-thirds", label: "左 2/3",
+                keyCode: nil, mods: nil, display: nil, kind: .tile(.leftTwoThirds)),
+        Binding(id: "tile-right-two-thirds", label: "右 2/3",
+                keyCode: nil, mods: nil, display: nil, kind: .tile(.rightTwoThirds)),
         Binding(id: "tile-prev-display", label: "前のディスプレイへ",
                 keyCode: UInt32(kVK_LeftArrow), mods: UInt32(controlKey | optionKey | shiftKey), display: "⌃⌥⇧←", kind: .prevDisplay),
         Binding(id: "tile-next-display", label: "次のディスプレイへ",
@@ -60,14 +73,12 @@ enum TilingShortcuts {
 /// KonpeTools のシェル本体。NSStatusItem・モジュール登録・ホットキー・設定結線を持つ。
 ///
 /// M3: 設定（件数上限・ショートカット・ログイン時起動）と単一インスタンスガード。
-/// ⌘V の自動送出は D-10 により M4（正式署名之后）。ホットキーは `HotKeyCenter` 1 個（D-6）。
+/// ⌘V の自動送出は D-10 により M4（正式署名後）。ホットキーは `HotKeyCenter` 1 個（D-6）。
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューバーアイコン。
     private var statusItem: NSStatusItem!
 
-    /// メニューのライブ表示用項目。
-    private var historyCountItem: NSMenuItem!
-    private var hotKeyStatusItem: NSMenuItem!
+    /// メニューのライブ表示用項目（デバッグ表示は Help タブへ移り、貼付権行のみ残った）。
     private var showHistoryItem: NSMenuItem!
     private var pastePermissionItem: NSMenuItem!
 
@@ -108,15 +119,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: "KonpeTools")
         }
 
-        // メニュー: バージョン・モジュール数・履歴件数・ホットキー・履歴表示・設定・終了。
+        // メニュー: タイル（1/3・2/3 は最上位直置き）→ ウィンドウタイル submenu →
+        // 履歴表示 → 設定 → 貼付権限 → 終了。バージョン・モジュール数・履歴件数・
+        // ホットキーのデバッグ表示は設定の「ヘルプ」タブへ移した（ユーザー指示 2026-12-19）。
         let menu = NSMenu()
         menu.delegate = self
-        menu.addItem(withTitle: "KonpeTools v\(appVersion)", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "モジュール: \(utilities.count)", action: nil, keyEquivalent: "")
-        historyCountItem = menu.addItem(
-            withTitle: "履歴: \(store.count) 件", action: nil, keyEquivalent: ""
-        )
-        hotKeyStatusItem = menu.addItem(withTitle: hotkeyStatusText(), action: nil, keyEquivalent: "")
+        // 縦 1/3・2/3 系は既定キーなしでもクリック 1 回で行き着けるよう最上位に置く。
+        for binding in TilingShortcuts.bindings where Self.isTopLevel(binding) {
+            menu.addItem(makeTileItem(binding))
+        }
+        // 残りのタイル操作は「その他…」サブメニュー（D-15。名称変更・区切り線なしは
+        // ユーザー指示 2026-12-19）。項目 = 間取りミニ図 + ラベル。ステータスメニューは
+        // フォーカスを奪わないので、クリックすると作業中の frontmost ウィンドウにそのまま効く。
+        let tileMenuItem = menu.addItem(withTitle: "その他…", action: nil, keyEquivalent: "")
+        let tileMenu = NSMenu()
+        for binding in TilingShortcuts.bindings where !Self.isTopLevel(binding) {
+            tileMenu.addItem(makeTileItem(binding))
+        }
+        tileMenuItem.submenu = tileMenu
         menu.addItem(.separator())
         // ローカルショートカットの表示。実運用のグローバルホットキーは Carbon 側（ここは同一値に同期する）。
         showHistoryItem = menu.addItem(
@@ -139,10 +159,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyTilingHotkeys()
     }
 
-    /// メニューを開く直前。ライブ項目を更新する。
+    /// メニューを開く直前。タイル項目は静的（実効キー表示をやめた）なので、
+    /// ライブ更新は貼付権限の状態行だけ。
     func menuNeedsUpdate(_ menu: NSMenu) {
-        historyCountItem.title = "履歴: \(store.count) 件"
-        hotKeyStatusItem.title = hotkeyStatusText()
         pastePermissionItem.title = pastePermissionTitle
     }
 
@@ -167,12 +186,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// ウィンドウタイルのホットキー登録（キー表駆動・ユーザー上書き ?? 既定）。
     /// 衝突した id は failedIDs に出る。有効中の値は `tilingActive` に持つ（変更/ロールバック用）。
+    /// 実効キーが nil（既定なし・未録音）の id は登録しない — メニューからのみ使える（D-15）。
     private func applyTilingHotkeys() {
         for binding in TilingShortcuts.bindings {
             let user = settings.userShortcut(id: binding.id)
-            let keyCode = user?.keyCode ?? binding.keyCode
-            let mods = user?.modifiers ?? binding.mods
-            let display = user?.display ?? binding.display
+            guard let keyCode = user?.keyCode ?? binding.keyCode,
+                  let mods = user?.modifiers ?? binding.mods else { continue }
+            let display = user?.display ?? binding.display ?? ""
             let ok = hotKeys.register(id: binding.id, keyCode: keyCode, modifiers: mods) { [weak self] in
                 self?.fireTiling(binding.kind)
             }
@@ -184,6 +204,119 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 有効中のタイルホットキー（id → 実効値）。変更時の衝突セルフチェックとロールバックに使う。
     private var tilingActive: [String: (keyCode: UInt32, mods: UInt32, display: String)] = [:]
+
+    /// タイルメニュー項目の作成（最上位・サブメニュー共通）。間取りミニ図 + ラベルのみで、
+    /// 実効キーの文字表示は添えない（ユーザー指示 2026-12-19）。
+    /// クリックは representedObject の id からキー表を引いて発火する
+    /// （ホットキー未登録の項目でも同じ口で通る）。
+    private func makeTileItem(_ binding: TilingShortcuts.Binding) -> NSMenuItem {
+        let item = NSMenuItem(title: binding.label, action: #selector(tileMenuClicked(_:)), keyEquivalent: "")
+        item.target = self
+        item.image = Self.tileIcon(for: binding.kind)
+        // macOS 27 SDK ビルドではメニュー項目画像が既定で全部隠される（Apple 公式変更・
+        // Settings 等の標準項目だけ免除）。ミニ図が命の項目なので常時表示を明示する
+        // （2026-12-19 実機で空白確認 → API 追加で解消見込み・kb-menu-icons）。
+        if #available(macOS 27.0, *) {
+            item.preferredImageVisibility = .visible
+        }
+        item.representedObject = binding.id  // 発火時にキー表の Kind を引くための id
+        return item
+    }
+
+    /// メニュー最上位に置くか。縦 1/3・2/3 系は既定キーなしでメニューが唯一の導線なので
+    /// 直置き、それ以外は「その他…」サブメニューへ（ユーザー指示 2026-12-19）。
+    private static func isTopLevel(_ binding: TilingShortcuts.Binding) -> Bool {
+        switch binding.kind {
+        case .tile(let tile):
+            return [Tile.leftThird, .centerThird, .rightThird, .leftTwoThirds, .rightTwoThirds].contains(tile)
+        default:
+            return false
+        }
+    }
+
+    @objc private func tileMenuClicked(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return }
+        fireTiling(binding.kind)
+    }
+
+    // MARK: - タイルの間取りミニ図（メニュー項目アイコン・D-15）
+
+    /// 間取りミニ図。画面枠を家族単位のセルに仕切り、対象領域=塗り・残り=薄色で描く
+    /// （ユーザー提供の参考画像風）。ディスプレイ移動は配置の意味が無いので SF Symbols の矢印。
+    /// template 画像にしておくとメニューハイライト（青背景）で自動反転する。
+    /// 設定タブの行アイコンからも使うため internal（ AppDelegate 専有でない描画ヘルパ ）。
+    static func tileIcon(for kind: TilingShortcuts.Kind) -> NSImage? {
+        switch kind {
+        case .tile(let tile):
+            let grid = tileGrid(tile)
+            return tileDiagram(tile.unit, cols: grid.cols, rows: grid.rows)
+        case .toggleMaximize:
+            return tileDiagram(Tile.maximized.unit, cols: 1, rows: 1)
+        case .prevDisplay:
+            return NSImage(systemSymbolName: "arrow.left.to.line", accessibilityDescription: "前のディスプレイへ")
+        case .nextDisplay:
+            return NSImage(systemSymbolName: "arrow.right.to.line", accessibilityDescription: "次のディスプレイへ")
+        }
+    }
+
+    /// アイコンの格子割り = タイルの属する家族（半分=2 列・4 隅=2×2・1/3 と 2/3=3 列）。
+    /// どのセルが塗られるかは `unit` の矩形から決まるので、2/3 は 3 列中 2 セル塗りに見える。
+    private static func tileGrid(_ tile: Tile) -> (cols: Int, rows: Int) {
+        switch tile {
+        case .leftHalf, .rightHalf: return (2, 1)
+        case .topLeft, .topRight, .bottomLeft, .bottomRight: return (2, 2)
+        case .maximized: return (1, 1)
+        case .leftThird, .centerThird, .rightThird, .leftTwoThirds, .rightTwoThirds: return (3, 1)
+        }
+    }
+
+    /// 22×15 の枠に cols×rows の仕切りセルを描く。`UnitRect` は y=上起点、
+    /// 描画コンテキストは左下原点なのでセル行だけ反転して置く。
+    /// lazy な drawingHandler 版（表示時に必要スケールで再ラスタライズ。この規模で
+    /// 省エネ差は計測不能）。以前の空白表示は bitmap/drawingHandler の問題ではなく
+    /// macOS 27 の既定画像抑制が真因で、`preferredImageVisibility = .visible` を入れて
+    /// から bitmap 版・drawingHandler 版とも実機表示を確認（2026-12-19・kb-menu-icons）。
+    private static func tileDiagram(_ unit: UnitRect, cols: Int, rows: Int) -> NSImage {
+        let image = NSImage(size: NSSize(width: 22, height: 15), flipped: false) { _ in
+            Self.drawTileDiagram(unit, cols: cols, rows: rows)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    /// 現グラフィックコンテキスト（左下原点）への描画本体。
+    private static func drawTileDiagram(_ unit: UnitRect, cols: Int, rows: Int) {
+        let outer = CGRect(x: 1, y: 1, width: 20, height: 13)
+        let border = NSBezierPath(roundedRect: outer, xRadius: 2, yRadius: 2)
+        border.lineWidth = 1.3
+        NSColor.black.withAlphaComponent(0.8).setStroke()
+        border.stroke()
+        let field = outer.insetBy(dx: 2.2, dy: 2.2)
+        let gap: CGFloat = 1.3
+        let cw = (field.width - gap * CGFloat(cols - 1)) / CGFloat(cols)
+        let ch = (field.height - gap * CGFloat(rows - 1)) / CGFloat(rows)
+        // unit が覆うセル範囲（端数浮動小数は丸めてセル番号へ。式を分解しないと
+        // コンパイラの型推論が詰まるので段階を分ける）。
+        let c0 = Int((unit.x * Double(cols)).rounded(.down))
+        let c1 = max(c0 + 1, Int(((unit.x + unit.w) * Double(cols)).rounded()))
+        let r0 = Int((unit.y * Double(rows)).rounded(.down))
+        let r1 = max(r0 + 1, Int(((unit.y + unit.h) * Double(rows)).rounded()))
+        for col in 0..<cols {
+            for row in 0..<rows {
+                let cell = CGRect(
+                    x: field.minX + CGFloat(col) * (cw + gap),
+                    y: field.maxY - CGFloat(row) * (ch + gap) - ch,  // row 0 = 上段
+                    width: cw, height: ch
+                )
+                let active = col >= c0 && col < c1 && row >= r0 && row < r1
+                // 活性=黒塗り / 非活性=薄色。薄色は薄すぎるとメニューでinvisibleになるので下限を確保。
+                NSColor.black.withAlphaComponent(active ? 0.95 : 0.28).setFill()
+                NSBezierPath(roundedRect: cell, xRadius: 1, yRadius: 1).fill()
+            }
+        }
+    }
 
     /// タイルホットキー発火の dispatch（動作はキー表の Kind が持つ）。
     private func fireTiling(_ kind: TilingShortcuts.Kind) {
@@ -205,11 +338,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 「既定に戻す」: 既定キーで再登録し、成功したらユーザー上書きを消す。
     /// 失敗時は実効値をそのまま残す（設定も消さない）。
+    /// 既定キーなし（D-15）の id は「解除」: 登録を外して未設定へ戻す（再登録先が無いので常成功）。
     private func resetTilingShortcut(id: String) -> Bool {
         guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
-        guard applyTilingKey(
-            id: id, keyCode: binding.keyCode, mods: binding.mods, display: binding.display
-        ) else { return false }
+        guard let keyCode = binding.keyCode, let mods = binding.mods, let display = binding.display else {
+            hotKeys.unregister(id: id)
+            tilingActive.removeValue(forKey: id)
+            settings.clearUserShortcut(id: id)
+            return true
+        }
+        guard applyTilingKey(id: id, keyCode: keyCode, mods: mods, display: display) else { return false }
         settings.clearUserShortcut(id: id)
         return true
     }
@@ -243,11 +381,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 登録失敗時の復旧: 直前の実効値（無ければ既定）で再登録。
+    /// 直前実効値も既定キーもない（D-15 の未設定行）は何も復元しない — 未登録のまま。
     private func restoreTilingHotkey(
         id: String, binding: TilingShortcuts.Binding,
         to previous: (keyCode: UInt32, mods: UInt32, display: String)?
     ) {
-        let back = previous ?? (binding.keyCode, binding.mods, binding.display)
+        let back: (keyCode: UInt32, mods: UInt32, display: String)?
+        if let previous {
+            back = previous
+        } else if let keyCode = binding.keyCode, let mods = binding.mods {
+            back = (keyCode, mods, binding.display ?? "")
+        } else {
+            back = nil
+        }
+        guard let back else { return }
         let ok = hotKeys.register(id: id, keyCode: back.keyCode, modifiers: back.mods) { [weak self] in
             self?.fireTiling(binding.kind)
         }
@@ -301,11 +448,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showHistoryItem.keyEquivalentModifierMask = mask
     }
 
-    private func hotkeyStatusText() -> String {
-        if hotKeys.failedIDs.contains("history-toggle") {
-            return "ホットキー衝突: \(hotkeyDisplay)"
-        }
-        return "ホットキー: \(hotkeyDisplay)"
+    /// ヘルプタブ用の表示行（設定 window から開くたび取得）。ステータスメニューから
+    /// 移設したデバッグ表示（バージョン・モジュール・履歴件数・ホットキー）。
+    private var helpLines: [String] {
+        let conflict = hotKeys.failedIDs.contains("history-toggle") ? "（衝突）" : ""
+        return [
+            "KonpeTools v\(appVersion)",
+            "モジュール: \(utilities.count)",
+            "履歴: \(store.count) 件",
+            "ホットキー: \(hotkeyDisplay)\(conflict)",
+        ]
     }
 
     // MARK: - メニューアクション
@@ -349,6 +501,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return [:] }
             return self.tilingActive.mapValues { $0.display }
         }
+        // ヘルプタブ（バージョン・モジュール・履歴件数・ホットキー）。開くたびに取得する。
+        window.helpLinesProvider = { [weak self] in self?.helpLines ?? [] }
         window.show()
     }
 

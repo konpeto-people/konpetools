@@ -17,10 +17,11 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-window-tiling.md` — ウィンドウタイルの落とし穴（**AX 座標は左上原点**で NSScreen と逆 等）
 - `doc/kb-hotkey-recorder.md` — Carbon ホットキーとショートカット録音（録音中の退避・? 表示・clamp）
 - `doc/kb-release-drafter.md` — release-drafter 採番の落とし穴（**main 直 push も外部変更で数えられる**・run ブロックは bash -n）
-- `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14）
-- `doc/plan-duplicate-code-cleanup.md` — ソース重複の調査と解消（duplicate-code-cleanup）
-- `doc/plan-japanese-text-fix.md` — UI・コメント・ドキュメントの日本語修正（language-rules-jp）
+- `doc/kb-menu-icons.md` — メニュー項目アイコン（**macOS 27 SDK ビルドで既定で全隠し・preferredImageVisibility で出す**）
+- `doc/kb-settings-ui.md` — 設定 window の UI（スクロールペインの形・レガシーバー常時表示・NSGridView 列ぞろえ）
+- `doc/kb-refactoring.md` — ソース重複の調査と解消の運用（調査/修正分離・1 番号 1 コミット）
 - `doc/kb-text-lang.md` — 文章への中国語混入の実態と修正技法（Unicode エスケープ置換・語彙スキャン）
+- `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14・進行中）
 
 > 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
 
@@ -38,8 +39,9 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
 | M6 設定画面タブ化・タイルショートカット変更可能化 | kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。タブ 2 枚・9 キー変更可・既定戻し・衝突ロールバック・再起動維持。録音中はグローバルホットキー退避。? 表示/レイアウト指摘は修正済） |
 | R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` / kb-release-drafter | 🚧（GitHub 側実測緑: ラベル自動付与・check・bump commit・ドラフト v0.1.1 まで確認。残は Publish→ビルド→zip 添付のクローズ。ユーザー判断でリファクタリング後の v0.1.1 出時に実施） |
-| R3 ソース重複の調査と解消（duplicate-code-cleanup） | `doc/plan-duplicate-code-cleanup.md` | ✅（2026-12-19 ユーザー実機確認 OK。一覧表 14 件中 11 件（#1〜3・5〜12）を修正、#4・13・14 は対象外指定。1 番号 1 コミット・各コミット build-check 緑・swift test 22 件緑。実機: メニュー・履歴パネル・録音・タイル変更/既定戻しまで確認） |
-| R4 UI・コメント・doc の日本語修正（language-rules-jp） | `doc/plan-japanese-text-fix.md` / kb-text-lang | ✅（2026-12-19 ユーザー確認 OK。混入をコード側 12 箇所・doc 側 7 箇所修正、再スキャン 0 件・検証緑。UI 文字列の変更はゼロ） |
+| R3 ソース重複の調査と解消（duplicate-code-cleanup） | kb-refactoring | ✅（2026-12-19 ユーザー実機確認 OK。一覧表 14 件中 11 件（#1〜3・5〜12）を修正、#4・13・14 は対象外指定。1 番号 1 コミット・各コミット build-check 緑・swift test 22 件緑。実機: メニュー・履歴パネル・録音・タイル変更/既定戻しまで確認） |
+| R4 UI・コメント・doc の日本語修正（language-rules-jp） | kb-text-lang | ✅（2026-12-19 ユーザー確認 OK。混入をコード側 12 箇所・doc 側 7 箇所修正、再スキャン 0 件・検証緑。UI 文字列の変更はゼロ） |
+| M7 タイル 1/3・2/3 とメニューバー グラフィカルタイルサブメニュー | D-15 / kb-menu-icons / kb-settings-ui / kb-window-tiling / kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。1/3・2/3 の 5 タイル（既定キーなし）、メニュー最上位＋「その他…」の間取りミニ図、設定ヘルプタブ、タイルタブの GridView ぞろえ・スクロールバー常時表示まで。アイコン空白の真因は macOS 27 SDK の既定隠し＝kb-menu-icons） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

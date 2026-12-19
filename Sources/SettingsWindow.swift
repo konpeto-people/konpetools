@@ -3,8 +3,9 @@ import KonpeToolsCore
 
 /// 設定ウインドウ（M3 で新設 → M6 で機能別タブ化）。
 ///
-/// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）と
-/// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 9 行）。
+/// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）、
+/// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 14 行）、
+/// 「ヘルプ」（メニューバーから移設した情報表示・ユーザー指示 2026-12-19）。
 /// 値は変更即保存・即反映（OK ボタン方式にしない — 甜品は軽く）。
 /// 反映の口は AppDelegate がクロージャで渡す（モジュール同士 direct 結線を避ける）。
 /// 設定はフォーカスして打ち込むものなので、履歴パネルと違い通常 titled window。
@@ -23,6 +24,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     var onTilingShortcutReset: ((String) -> Bool)?
     /// 有効中のタイルキー表示マップ（id → "⌘←"）。再表示とロールバック用に AppDelegate が渡す。
     var tilingDisplaysProvider: (() -> [String: String])?
+    /// ヘルプタブの表示行（バージョン・モジュール・履歴件数・ホットキー）。開くたびに取得。
+    var helpLinesProvider: (() -> [String])?
 
     // MARK: - 部品
 
@@ -34,6 +37,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let statusLabel = NSTextField(labelWithString: "")
     /// タブ「タイル」の録音コントロール（id → recorder）。
     private var tilingRecorders: [String: ShortcutRecorder] = [:]
+    /// タブ「ヘルプ」の表示行（AppDelegate の helpLines を改行連結して写す）。
+    private let helpLabel = NSTextField(wrappingLabelWithString: "")
     private let settings: AppSettings
 
     init(settings: AppSettings) {
@@ -62,7 +67,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func build() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 550),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -79,8 +84,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let tilingTab = NSTabViewItem(identifier: "tiling")
         tilingTab.label = "タイルショートカット"
         tilingTab.view = tilingContent()
+        // 「ヘルプ」タブ: メニューバーから移設した情報表示（読み取り専用・開くたび更新）。
+        let helpTab = NSTabViewItem(identifier: "help")
+        helpTab.label = "ヘルプ"
+        helpTab.view = helpContent()
         tabView.addTabViewItem(historyTab)
         tabView.addTabViewItem(tilingTab)
+        tabView.addTabViewItem(helpTab)
 
         // 警告・報告はタブ共通の最下行ラベルに出す（どちらのタブからでも見える）。
         statusLabel.font = .systemFont(ofSize: 11)
@@ -96,10 +106,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            // タブ高さはタイル 9 行ぶん＋下の余白（行 22pt×9 + spacing 8×8 + 内側の余白 + タブバー）。
-            // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（実測）。
+            // タブ高さはタイル 14 行ぶん＋下の余白（行 22pt×14 + spacing 8×13 + 内側の余白 + タブバー）。
+            // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（9 行時代に実測）。
             tabView.widthAnchor.constraint(equalToConstant: 388),
-            tabView.heightAnchor.constraint(equalToConstant: 340),
+            tabView.heightAnchor.constraint(equalToConstant: 470),
         ])
         window.contentView = content
         self.window = window
@@ -135,6 +145,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                 self.statusLabel.stringValue = ""
             }
         }
+        // Esc 中止は状態行の録音中メッセージを消すだけ。
+        recorder.onCancel = { [weak self] in self?.statusLabel.stringValue = "" }
 
         // ログイン時起動（LaunchAgent install/uninstall）。
         autostartCheck.target = self
@@ -157,9 +169,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     /// タブ 2「タイルショートカット」。行はキー表（単一のデータ源）から生成する。
-    /// 1 行 = ラベル + 録音 + 「既定」（ユーザー上書きを消してシェルの既定へ）。
+    /// 1 行 = 間取りミニ図 + ラベル + 録音 + 「既定」/「解除」（既定キーなし行は解除）。
+    /// 列幅固定の表組みで録音・ボタンの x を全行そろえ、14 行はスクロールペインに入れる
+    /// （4・5 巡目・ユーザー指示 2026-12-19）。
     private func tilingContent() -> NSView {
-        var rows: [NSView] = []
+        var rows: [[NSView]] = []
         for binding in TilingShortcuts.bindings {
             let recorder = ShortcutRecorder()
             recorder.target = self
@@ -170,27 +184,89 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                 let ok = self.onTilingShortcutChange?(id, keyCode, modifiers, display) ?? false
                 if !ok {
                     // 失敗（衝突・他機能のキーと同一）は有効中の表示へ戻す。
-                    let back = self.tilingDisplaysProvider?()[id] ?? binding.display
+                    // 既定キーなし（D-15）で未録音なら「未設定」へ戻る。
+                    let back = self.tilingDisplaysProvider?()[id] ?? binding.display ?? "未設定"
                     recorder.setDisplay(back)
                     self.statusLabel.stringValue = "そのキーは登録できませんでした（衝突・他機能割当済み）。元に戻しました"
                 } else {
                     self.statusLabel.stringValue = ""
                 }
             }
+            // Esc 中止は onChange を通らないので、状態行の録音中メッセージをここで消す。
+            recorder.onCancel = { [weak self] in self?.statusLabel.stringValue = "" }
             tilingRecorders[binding.id] = recorder
 
-            let reset = NSButton(title: "既定", target: self, action: #selector(tilingResetClicked(_:)))
+            // 既定キーなし（D-15）の行は「解除」（録音済みなら外して未設定へ）。それ以外は「既定」。
+            let reset = NSButton(
+                title: binding.keyCode == nil ? "解除" : "既定",
+                target: self, action: #selector(tilingResetClicked(_:))
+            )
             reset.bezelStyle = .rounded
             reset.identifier = NSUserInterfaceItemIdentifier(binding.id)
 
-            rows.append(row(leading: NSTextField(labelWithString: binding.label + ":"),
-                            trailing: NSStackView(views: [recorder, reset])))
+            // 行頭の間取りミニ図 = メニュー項目と同じアイコン（単一の描画・AppDelegate.tileIcon）。
+            let iconView = NSImageView()
+            iconView.image = AppDelegate.tileIcon(for: binding.kind)
+            iconView.contentTintColor = .secondaryLabelColor  // template 画の塗り色（適応色）
+            iconView.imageScaling = .scaleProportionallyDown
+
+            rows.append([iconView, NSTextField(labelWithString: binding.label + ":"), recorder, reset])
         }
-        let stack = NSStackView(views: rows)
+        // 4 列固定の表組み（アイコン / ラベル / 録音 / 既定・解除）。
+        // 録音・ボタンの x 位置が全行でそろう（行ごとの幅ぶれが列全体をずらすため
+        // 列幅を固定・ユーザー指示 2026-12-19）。録音列は固定幅なので録音中の長い
+        // メッセージは途中までしか入らない — 全文は statusLabel（recorderClicked）に出す。
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 8
+        grid.columnSpacing = 6
+        // 列幅は可視幅（tab 内側 − 常時表示スクロールバーぶん）に収まる保守値。実機で余れば広げる。
+        grid.column(at: 1).width = 115
+        grid.column(at: 2).width = 105
+        grid.column(at: 3).width = 76
+        for i in 0..<grid.numberOfColumns { grid.column(at: i).xPlacement = .leading }
+        for i in 0..<grid.numberOfRows { grid.row(at: i).yPlacement = .center }
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        return scrollable(document: grid)
+    }
+
+    /// スクロールペイン化（タイルタブ専用）。documentView は isFlipped（左上起点）で
+    /// 上詰め表示、幅は可視幅に固定し高さは中身から決まる → 収まる分はそのまま見え、
+    /// はみ出してもスクロールで到達できる。スクロールバーはシステムの
+    /// 「スクロールバーを表示」設定に抗って legacy スタイルで常時見せる（ユーザー指示）。
+    private func scrollable(document content: NSView) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .legacy  // オーバーレイ（自動で隠れる）ではなく常時表示のレガシーバー
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+
+        let document = FlippedDocumentView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(content)
+        scroll.documentView = document
+
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 8),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -8),
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -8),
+        ])
+        return scroll
+    }
+
+    /// タブ 3「ヘルプ」。ステータスメニューから移設したデバッグ表示（バージョン・モジュール・
+    /// 履歴件数・ホットキー）。操作は無く、`refreshFromSettings`（開くたび）で内容を更新する。
+    private func helpContent() -> NSView {
+        helpLabel.font = .systemFont(ofSize: 12)
+        helpLabel.textColor = .secondaryLabelColor
+        helpLabel.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        let stack = NSStackView(views: [helpLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
+        helpLabel.widthAnchor.constraint(equalToConstant: 340).isActive = true  // wrapping に幅が必要
         return container(with: stack)
     }
 
@@ -223,8 +299,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         recorder.setDisplay(settings.shortcutDisplay ?? "")
         let displays = tilingDisplaysProvider?() ?? [:]
         for binding in TilingShortcuts.bindings {
-            tilingRecorders[binding.id]?.setDisplay(displays[binding.id] ?? binding.display)
+            // 未登録（既定なし・未録音）は「未設定」を出す（空表示だと録音ボタンと区別がつかない）。
+            tilingRecorders[binding.id]?.setDisplay(displays[binding.id] ?? binding.display ?? "未設定")
         }
+        helpLabel.stringValue = (helpLinesProvider?() ?? []).joined(separator: "\n")
     }
 
     // MARK: - アクション（変更即反映）
@@ -252,19 +330,22 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         countFieldChanged()
     }
 
-    /// 録音クリック共通（履歴・タイル兼用）。status 行を消して sender の録音を開始する
-    /// （sender は押された ShortcutRecorder そのもの）。
+    /// 録音クリック共通（履歴・タイル兼用）。録音中メッセージは状態行に出す
+    /// （録音コントロールは列幅固定で全文が収まらないため・sender が録音中状態になる）。
     @objc private func recorderClicked(_ sender: ShortcutRecorder) {
-        statusLabel.stringValue = ""
+        statusLabel.stringValue = "キーを押してください…（Esc で中止）"
         sender.startRecording()
     }
 
     @objc private func tilingResetClicked(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue else { return }
         let ok = onTilingShortcutReset?(id) ?? false
-        if ok {
-            let label = TilingShortcuts.bindings.first { $0.id == id }?.label ?? id
-            statusLabel.stringValue = "「\(label)」を既定のキーに戻しました"
+        let binding = TilingShortcuts.bindings.first { $0.id == id }
+        if ok, binding?.keyCode == nil {
+            // 既定キーなし（D-15）の行の「解除」は再登録なしで未設定へ戻る。
+            statusLabel.stringValue = "「\(binding?.label ?? id)」のキーを解除しました（未設定）"
+        } else if ok {
+            statusLabel.stringValue = "「\(binding?.label ?? id)」を既定のキーに戻しました"
         } else {
             statusLabel.stringValue = "既定に戻せませんでした（既定キーが他機能に割当済みの可能性）"
         }
@@ -284,4 +365,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                 : "ログイン時起動を解除しました"
         }
     }
+}
+
+/// タイルタブのスクロール documentView 入れ物。isFlipped=true でスクロール位置が
+/// 上（0）から始まり、行が上詰め表示になる（NSView の既定は左下原点で下から伸びる）。
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
