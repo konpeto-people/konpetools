@@ -123,7 +123,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         // 履歴ショートカット: 録音コントロール。既定表示は結線側（AppDelegate）が持つ。
         let shortcutLabel = NSTextField(labelWithString: "履歴のショートカット:")
         recorder.target = self
-        recorder.action = #selector(recorderClicked)
+        recorder.action = #selector(recorderClicked(_:))
         recorder.onChange = { [weak self] keyCode, modifiers, display in
             guard let self else { return }
             let ok = self.onShortcutChange?(keyCode, modifiers, display) ?? false
@@ -163,7 +163,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         for binding in TilingShortcuts.bindings {
             let recorder = ShortcutRecorder()
             recorder.target = self
-            recorder.action = #selector(tilingRecorderClicked(_:))
+            recorder.action = #selector(recorderClicked(_:))
             let id = binding.id
             recorder.onChange = { [weak self] keyCode, modifiers, display in
                 guard let self else { return }
@@ -251,12 +251,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         countFieldChanged()
     }
 
-    @objc private func recorderClicked() {
-        statusLabel.stringValue = ""
-        recorder.startRecording()
-    }
-
-    @objc private func tilingRecorderClicked(_ sender: ShortcutRecorder) {
+    /// 録音クリック共通（履歴・タイル兼用）。status 行を消して sender の録音を開始する
+    /// （sender は押された ShortcutRecorder そのもの）。
+    @objc private func recorderClicked(_ sender: ShortcutRecorder) {
         statusLabel.stringValue = ""
         sender.startRecording()
     }
