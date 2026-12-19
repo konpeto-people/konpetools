@@ -78,9 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューバーアイコン。
     private var statusItem: NSStatusItem!
 
-    /// メニューのライブ表示用項目。
-    private var historyCountItem: NSMenuItem!
-    private var hotKeyStatusItem: NSMenuItem!
+    /// メニューのライブ表示用項目（デバッグ表示は Help タブへ移り、貼付権行のみ残った）。
     private var showHistoryItem: NSMenuItem!
     private var pastePermissionItem: NSMenuItem!
 
@@ -121,35 +119,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = NSImage(systemSymbolName: "wrench.and.screwdriver", accessibilityDescription: "KonpeTools")
         }
 
-        // メニュー: バージョン・モジュール数・履歴件数・ホットキー・履歴表示・設定・終了。
+        // メニュー: タイル（1/3・2/3 は最上位直置き）→ ウィンドウタイル submenu →
+        // 履歴表示 → 設定 → 貼付権限 → 終了。バージョン・モジュール数・履歴件数・
+        // ホットキーのデバッグ表示は設定の「ヘルプ」タブへ移した（ユーザー指示 2026-12-19）。
         let menu = NSMenu()
         menu.delegate = self
-        menu.addItem(withTitle: "KonpeTools v\(appVersion)", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: "モジュール: \(utilities.count)", action: nil, keyEquivalent: "")
-        historyCountItem = menu.addItem(
-            withTitle: "履歴: \(store.count) 件", action: nil, keyEquivalent: ""
-        )
-        hotKeyStatusItem = menu.addItem(withTitle: hotkeyStatusText(), action: nil, keyEquivalent: "")
+        // 縦 1/3・2/3 系は既定キーなしでもクリック 1 回で行き着けるよう最上位に置く。
+        for binding in TilingShortcuts.bindings where Self.isTopLevel(binding) {
+            menu.addItem(makeTileItem(binding))
+        }
+        menu.addItem(.separator())
+        // 「ウィンドウタイル」サブメニュー（D-15）: 残りのタイル操作。項目 = 間取りミニ図 +
+        // ラベル（実効キーの追記表示は廃止・ユーザー指示 2026-12-19）。ステータスメニューは
+        // フォーカスを奪わないので、クリックすると作業中の frontmost ウィンドウにそのまま効く。
+        let tileMenuItem = menu.addItem(withTitle: "ウィンドウタイル", action: nil, keyEquivalent: "")
+        let tileMenu = NSMenu()
+        for binding in TilingShortcuts.bindings where !Self.isTopLevel(binding) {
+            tileMenu.addItem(makeTileItem(binding))
+        }
+        tileMenuItem.submenu = tileMenu
         menu.addItem(.separator())
         // ローカルショートカットの表示。実運用のグローバルホットキーは Carbon 側（ここは同一値に同期する）。
         showHistoryItem = menu.addItem(
             withTitle: "履歴を表示…", action: #selector(showHistory), keyEquivalent: "v"
         )
         showHistoryItem.keyEquivalentModifierMask = [.command, .option]
-        // 「ウィンドウタイル」サブメニュー（D-15）: キー表から生成的に組むグラフィカル出稿。
-        // 各項目 = 配置ミニ図 + ラベル + 実効キー表示。ステータスメニューはフォーカスを
-        // 奪わないので、クリックすると作業中の frontmost ウィンドウにそのまま効く。
-        let tileMenuItem = menu.addItem(withTitle: "ウィンドウタイル", action: nil, keyEquivalent: "")
-        let tileMenu = NSMenu()
-        for binding in TilingShortcuts.bindings {
-            let item = NSMenuItem(title: binding.label, action: #selector(tileMenuClicked(_:)), keyEquivalent: "")
-            item.target = self
-            item.image = Self.tileIcon(for: binding.kind)
-            item.representedObject = binding.id  // 発火時にキー表の Kind を引くための id
-            tileMenu.addItem(item)
-            tilingMenuItems[binding.id] = item
-        }
-        tileMenuItem.submenu = tileMenu
         menu.addItem(withTitle: "設定…", action: #selector(openSettings), keyEquivalent: ",")
         // 貼付権限（アクセシビリティ）の状態表示と誘導。未許可クリックでシステム設定へ。
         // 初回構築時にも実態を見ておく（menuNeedsUpdate でも毎回更新）。
@@ -166,29 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         applyTilingHotkeys()
     }
 
-    /// メニューを開く直前。ライブ項目を更新する。
+    /// メニューを開く直前。タイル項目は静的（実効キー表示をやめた）なので、
+    /// ライブ更新は貼付権限の状態行だけ。
     func menuNeedsUpdate(_ menu: NSMenu) {
-        historyCountItem.title = "履歴: \(store.count) 件"
-        hotKeyStatusItem.title = hotkeyStatusText()
         pastePermissionItem.title = pastePermissionTitle
-        refreshTilingMenuTitles()
-    }
-
-    /// タイルサブメニューの項目名を「ラベル + 実効キー表示」で更新する（開くたびに）。
-    /// 実効キーは録音・既定戻しで変わりうるので毎回 `tilingActive` から引き、
-    /// 未登録（既定なし・未録音）は「未設定」と出す。
-    private func refreshTilingMenuTitles() {
-        for binding in TilingShortcuts.bindings {
-            guard let item = tilingMenuItems[binding.id] else { continue }
-            let display = tilingActive[binding.id]?.display ?? binding.display ?? "未設定"
-            let text = NSMutableAttributedString(
-                string: binding.label, attributes: [.foregroundColor: NSColor.labelColor]
-            )
-            text.append(NSAttributedString(
-                string: "  \(display)", attributes: [.foregroundColor: NSColor.secondaryLabelColor]
-            ))
-            item.attributedTitle = text
-        }
     }
 
     /// 貼付権限メニュー項目のタイトル。初回構築と `menuNeedsUpdate` で共有する
@@ -231,26 +206,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 有効中のタイルホットキー（id → 実効値）。変更時の衝突セルフチェックとロールバックに使う。
     private var tilingActive: [String: (keyCode: UInt32, mods: UInt32, display: String)] = [:]
 
-    /// タイルサブメニューの項目（id → item）。表示更新（実効キー文言）用。
-    private var tilingMenuItems: [String: NSMenuItem] = [:]
-
-    /// タイルサブメニュー項目クリック。representedObject の id からキー表を引いて発火する
+    /// タイルメニュー項目の作成（最上位・サブメニュー共通）。間取りミニ図 + ラベルのみで、
+    /// 実効キーの文字表示は添えない（ユーザー指示 2026-12-19）。
+    /// クリックは representedObject の id からキー表を引いて発火する
     /// （ホットキー未登録の項目でも同じ口で通る）。
+    private func makeTileItem(_ binding: TilingShortcuts.Binding) -> NSMenuItem {
+        let item = NSMenuItem(title: binding.label, action: #selector(tileMenuClicked(_:)), keyEquivalent: "")
+        item.target = self
+        item.image = Self.tileIcon(for: binding.kind)
+        item.representedObject = binding.id  // 発火時にキー表の Kind を引くための id
+        return item
+    }
+
+    /// メニュー最上位に置くか。縦 1/3・2/3 系は既定キーなしでメニューが唯一の導線なので
+    /// 直置き、それ以外は「ウィンドウタイル」サブメニューへ（ユーザー指示 2026-12-19）。
+    private static func isTopLevel(_ binding: TilingShortcuts.Binding) -> Bool {
+        switch binding.kind {
+        case .tile(let tile):
+            return [Tile.leftThird, .centerThird, .rightThird, .leftTwoThirds, .rightTwoThirds].contains(tile)
+        default:
+            return false
+        }
+    }
+
     @objc private func tileMenuClicked(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
               let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return }
         fireTiling(binding.kind)
     }
 
-    // MARK: - タイルのミニ図（メニュー項目アイコン・D-15）
+    // MARK: - タイルの間取りミニ図（メニュー項目アイコン・D-15）
 
-    /// 配置ミニ図画像。タイル・最大化は `UnitRect`（Core の純矩形）からプログラミック描画、
-    /// ディスプレイ移動は配置の意味が無いので SF Symbols の矢印。
+    /// 間取りミニ図。画面枠を家族単位のセルに仕切り、対象領域=塗り・残り=薄色で描く
+    /// （ユーザー提供の参考画像風）。ディスプレイ移動は配置の意味が無いので SF Symbols の矢印。
     /// template 画像にしておくとメニューハイライト（青背景）で自動反転する。
     private static func tileIcon(for kind: TilingShortcuts.Kind) -> NSImage? {
         switch kind {
-        case .tile(let tile): return tileDiagram(tile.unit)
-        case .toggleMaximize: return tileDiagram(Tile.maximized.unit)
+        case .tile(let tile):
+            let grid = tileGrid(tile)
+            return tileDiagram(tile.unit, cols: grid.cols, rows: grid.rows)
+        case .toggleMaximize:
+            return tileDiagram(Tile.maximized.unit, cols: 1, rows: 1)
         case .prevDisplay:
             return NSImage(systemSymbolName: "arrow.left.to.line", accessibilityDescription: "前のディスプレイへ")
         case .nextDisplay:
@@ -258,23 +254,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 画面枠＋塗りの対象領域を描いた 20×14 の mini ダイアグラム。
-    /// `UnitRect` は y=上起点、描画コンテキストは左下原点なので y だけ反転して置く。
-    private static func tileDiagram(_ unit: UnitRect) -> NSImage {
-        let image = NSImage(size: NSSize(width: 20, height: 14), flipped: false) { _ in
-            let outer = CGRect(x: 1, y: 1, width: 18, height: 12)
-            let border = NSBezierPath(rect: outer)
-            border.lineWidth = 1.5
-            NSColor.black.withAlphaComponent(0.5).setStroke()
+    /// アイコンの格子割り = タイルの属する家族（半分=2 列・4 隅=2×2・1/3 と 2/3=3 列）。
+    /// どのセルが塗られるかは `unit` の矩形から決まるので、2/3 は 3 列中 2 セル塗りに見える。
+    private static func tileGrid(_ tile: Tile) -> (cols: Int, rows: Int) {
+        switch tile {
+        case .leftHalf, .rightHalf: return (2, 1)
+        case .topLeft, .topRight, .bottomLeft, .bottomRight: return (2, 2)
+        case .maximized: return (1, 1)
+        case .leftThird, .centerThird, .rightThird, .leftTwoThirds, .rightTwoThirds: return (3, 1)
+        }
+    }
+
+    /// 22×15 の枠に cols×rows の仕切りセルを描く。`UnitRect` は y=上起点、
+    /// 描画コンテキストは左下原点なのでセル行だけ反転して置く。
+    private static func tileDiagram(_ unit: UnitRect, cols: Int, rows: Int) -> NSImage {
+        let image = NSImage(size: NSSize(width: 22, height: 15), flipped: false) { _ in
+            let outer = CGRect(x: 1, y: 1, width: 20, height: 13)
+            let border = NSBezierPath(roundedRect: outer, xRadius: 2, yRadius: 2)
+            border.lineWidth = 1.3
+            NSColor.black.withAlphaComponent(0.6).setStroke()
             border.stroke()
-            let fill = CGRect(
-                x: outer.minX + unit.x * outer.width,
-                y: outer.minY + (1 - unit.y - unit.h) * outer.height,
-                width: unit.w * outer.width,
-                height: unit.h * outer.height
-            ).insetBy(dx: 1.2, dy: 1.2)
-            NSColor.black.setFill()
-            NSBezierPath(rect: fill).fill()
+            let field = outer.insetBy(dx: 2.2, dy: 2.2)
+            let gap: CGFloat = 1.3
+            let cw = (field.width - gap * CGFloat(cols - 1)) / CGFloat(cols)
+            let ch = (field.height - gap * CGFloat(rows - 1)) / CGFloat(rows)
+            // unit が覆うセル範囲（端数浮動小数は丸めてセル番号へ。式を分解しないと
+            // コンパイラの型推論が詰まるので段階を分ける）。
+            let c0 = Int((unit.x * Double(cols)).rounded(.down))
+            let c1 = max(c0 + 1, Int(((unit.x + unit.w) * Double(cols)).rounded()))
+            let r0 = Int((unit.y * Double(rows)).rounded(.down))
+            let r1 = max(r0 + 1, Int(((unit.y + unit.h) * Double(rows)).rounded()))
+            for col in 0..<cols {
+                for row in 0..<rows {
+                    let cell = CGRect(
+                        x: field.minX + CGFloat(col) * (cw + gap),
+                        y: field.maxY - CGFloat(row) * (ch + gap) - ch,  // row 0 = 上段
+                        width: cw, height: ch
+                    )
+                    let active = col >= c0 && col < c1 && row >= r0 && row < r1
+                    NSColor.black.withAlphaComponent(active ? 0.95 : 0.18).setFill()
+                    NSBezierPath(roundedRect: cell, xRadius: 1, yRadius: 1).fill()
+                }
+            }
             return true
         }
         image.isTemplate = true
@@ -411,11 +432,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showHistoryItem.keyEquivalentModifierMask = mask
     }
 
-    private func hotkeyStatusText() -> String {
-        if hotKeys.failedIDs.contains("history-toggle") {
-            return "ホットキー衝突: \(hotkeyDisplay)"
-        }
-        return "ホットキー: \(hotkeyDisplay)"
+    /// ヘルプタブ用の表示行（設定 window から開くたび取得）。ステータスメニューから
+    /// 移設したデバッグ表示（バージョン・モジュール・履歴件数・ホットキー）。
+    private var helpLines: [String] {
+        let conflict = hotKeys.failedIDs.contains("history-toggle") ? "（衝突）" : ""
+        return [
+            "KonpeTools v\(appVersion)",
+            "モジュール: \(utilities.count)",
+            "履歴: \(store.count) 件",
+            "ホットキー: \(hotkeyDisplay)\(conflict)",
+        ]
     }
 
     // MARK: - メニューアクション
@@ -459,6 +485,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return [:] }
             return self.tilingActive.mapValues { $0.display }
         }
+        // ヘルプタブ（バージョン・モジュール・履歴件数・ホットキー）。開くたびに取得する。
+        window.helpLinesProvider = { [weak self] in self?.helpLines ?? [] }
         window.show()
     }
 

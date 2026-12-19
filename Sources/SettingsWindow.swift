@@ -3,8 +3,9 @@ import KonpeToolsCore
 
 /// 設定ウインドウ（M3 で新設 → M6 で機能別タブ化）。
 ///
-/// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）と
-/// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 14 行）。
+/// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）、
+/// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 14 行）、
+/// 「ヘルプ」（メニューバーから移設した情報表示・ユーザー指示 2026-12-19）。
 /// 値は変更即保存・即反映（OK ボタン方式にしない — 甜品は軽く）。
 /// 反映の口は AppDelegate がクロージャで渡す（モジュール同士 direct 結線を避ける）。
 /// 設定はフォーカスして打ち込むものなので、履歴パネルと違い通常 titled window。
@@ -23,6 +24,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     var onTilingShortcutReset: ((String) -> Bool)?
     /// 有効中のタイルキー表示マップ（id → "⌘←"）。再表示とロールバック用に AppDelegate が渡す。
     var tilingDisplaysProvider: (() -> [String: String])?
+    /// ヘルプタブの表示行（バージョン・モジュール・履歴件数・ホットキー）。開くたびに取得。
+    var helpLinesProvider: (() -> [String])?
 
     // MARK: - 部品
 
@@ -34,6 +37,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let statusLabel = NSTextField(labelWithString: "")
     /// タブ「タイル」の録音コントロール（id → recorder）。
     private var tilingRecorders: [String: ShortcutRecorder] = [:]
+    /// タブ「ヘルプ」の表示行（AppDelegate の helpLines を改行連結して写す）。
+    private let helpLabel = NSTextField(wrappingLabelWithString: "")
     private let settings: AppSettings
 
     init(settings: AppSettings) {
@@ -79,8 +84,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let tilingTab = NSTabViewItem(identifier: "tiling")
         tilingTab.label = "タイルショートカット"
         tilingTab.view = tilingContent()
+        // 「ヘルプ」タブ: メニューバーから移設した情報表示（読み取り専用・開くたび更新）。
+        let helpTab = NSTabViewItem(identifier: "help")
+        helpTab.label = "ヘルプ"
+        helpTab.view = helpContent()
         tabView.addTabViewItem(historyTab)
         tabView.addTabViewItem(tilingTab)
+        tabView.addTabViewItem(helpTab)
 
         // 警告・報告はタブ共通の最下行ラベルに出す（どちらのタブからでも見える）。
         statusLabel.font = .systemFont(ofSize: 11)
@@ -199,6 +209,20 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return container(with: stack)
     }
 
+    /// タブ 3「ヘルプ」。ステータスメニューから移設したデバッグ表示（バージョン・モジュール・
+    /// 履歴件数・ホットキー）。操作は無く、`refreshFromSettings`（開くたび）で内容を更新する。
+    private func helpContent() -> NSView {
+        helpLabel.font = .systemFont(ofSize: 12)
+        helpLabel.textColor = .secondaryLabelColor
+        helpLabel.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        let stack = NSStackView(views: [helpLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        helpLabel.widthAnchor.constraint(equalToConstant: 340).isActive = true  // wrapping に幅が必要
+        return container(with: stack)
+    }
+
     /// 「ラベル: ── コントロール」の横 1 行。コントロール列は均等に伸びる。
     private func row(leading: NSView, trailing: NSView) -> NSView {
         let stack = NSStackView(views: [leading, trailing])
@@ -231,6 +255,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             // 未登録（既定なし・未録音）は「未設定」を出す（空表示だと録音ボタンと区別がつかない）。
             tilingRecorders[binding.id]?.setDisplay(displays[binding.id] ?? binding.display ?? "未設定")
         }
+        helpLabel.stringValue = (helpLinesProvider?() ?? []).joined(separator: "\n")
     }
 
     // MARK: - アクション（変更即反映）
