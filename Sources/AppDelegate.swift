@@ -213,6 +213,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSMenuItem(title: binding.label, action: #selector(tileMenuClicked(_:)), keyEquivalent: "")
         item.target = self
         item.image = Self.tileIcon(for: binding.kind)
+        // macOS 27 SDK ビルドではメニュー項目画像が既定で全部隠される（Apple 公式変更・
+        // Settings 等の標準項目だけ免除）。ミニ図が命の項目なので常時表示を明示する
+        // （2026-12-19 実機で空白確認 → API 追加で解消見込み・kb-menu-icons）。
+        if #available(macOS 27.0, *) {
+            item.preferredImageVisibility = .visible
+        }
         item.representedObject = binding.id  // 発火時にキー表の Kind を引くための id
         return item
     }
