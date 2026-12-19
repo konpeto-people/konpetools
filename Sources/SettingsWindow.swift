@@ -167,7 +167,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     /// タブ 2「タイルショートカット」。行はキー表（単一のデータ源）から生成する。
-    /// 1 行 = ラベル + 録音 + 「既定」/「解除」（既定キーなし行は解除。ユーザー上書きを消す）。
+    /// 1 行 = 間取りミニ図 + ラベル + 録音 + 「既定」/「解除」（既定キーなし行は解除）。
+    /// 14 行は枠に収まりきらないためスクロールペインに入れる（4 巡目・ユーザー指示）。
     private func tilingContent() -> NSView {
         var rows: [NSView] = []
         for binding in TilingShortcuts.bindings {
@@ -198,15 +199,49 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             reset.bezelStyle = .rounded
             reset.identifier = NSUserInterfaceItemIdentifier(binding.id)
 
-            rows.append(row(leading: NSTextField(labelWithString: binding.label + ":"),
-                            trailing: NSStackView(views: [recorder, reset])))
+            // 行頭の間取りミニ図 = メニュー項目と同じアイコン（単一の描画・AppDelegate.tileIcon）。
+            let iconView = NSImageView()
+            iconView.image = AppDelegate.tileIcon(for: binding.kind)
+            iconView.contentTintColor = .secondaryLabelColor  // template 画の塗り色（適応色）
+            iconView.imageScaling = .scaleProportionallyDown
+            let leading = NSStackView(views: [iconView, NSTextField(labelWithString: binding.label + ":")])
+            leading.orientation = .horizontal
+            leading.spacing = 6
+
+            rows.append(row(leading: leading, trailing: NSStackView(views: [recorder, reset])))
         }
         let stack = NSStackView(views: rows)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
-        return container(with: stack)
+        return scrollable(stack: stack)
+    }
+
+    /// 縦スタックを NSScrollView の documentView に包んで返す（タイルタブ専用）。
+    /// documentView は isFlipped（左上起点）で上から表示、幅は可視幅に固定し
+    /// 高さはスタック内容から決まる → 収まる分はスクロールなしで見え、
+    /// はみ出してもスクロールで到達できる。
+    private func scrollable(stack: NSStackView) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+
+        let document = FlippedDocumentView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        scroll.documentView = document
+
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -12),
+        ])
+        return scroll
     }
 
     /// タブ 3「ヘルプ」。ステータスメニューから移設したデバッグ表示（バージョン・モジュール・
@@ -318,4 +353,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
                 : "ログイン時起動を解除しました"
         }
     }
+}
+
+/// タイルタブのスクロール documentView 入れ物。isFlipped=true でスクロール位置が
+/// 上（0）から始まり、行が上詰め表示になる（NSView の既定は左下原点で下から伸びる）。
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }

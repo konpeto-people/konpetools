@@ -245,7 +245,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 間取りミニ図。画面枠を家族単位のセルに仕切り、対象領域=塗り・残り=薄色で描く
     /// （ユーザー提供の参考画像風）。ディスプレイ移動は配置の意味が無いので SF Symbols の矢印。
     /// template 画像にしておくとメニューハイライト（青背景）で自動反転する。
-    private static func tileIcon(for kind: TilingShortcuts.Kind) -> NSImage? {
+    /// 設定タブの行アイコンからも使うため internal（ AppDelegate 専有でない描画ヘルパ ）。
+    static func tileIcon(for kind: TilingShortcuts.Kind) -> NSImage? {
         switch kind {
         case .tile(let tile):
             let grid = tileGrid(tile)

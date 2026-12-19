@@ -91,4 +91,13 @@
   symbol/非 symbol 問わず既定で全隠し。Settings 等の標準項目だけ免除 = 「ギアだけ出る」の正体）。
   `item.preferredImageVisibility = .visible`（macOS 27 API・target 15 なので #available ガード）で
   常時表示を明示。詳細・出典は `doc/kb-menu-icons.md`
-- 2 巡目の bitmap 化はピクセル実測で描画自体は正常と確認済み（無駄ではないが本原因ではなかった）
+- 2 巡目の bitmap 化はピクセル実測で描画自体は正常と確認済み（無駄ではないが本原因ではなかった）。
+  真因確定後、bitmap → drawingHandler へ戻し実機表示 OK を確認（c981fba）
+
+### 4 巡目（2026-12-19 ユーザー指示・設定タブ）
+
+- 「タイルショートカット」タブの各行にも間取りミニ図アイコンを付与
+  （`AppDelegate.tileIcon` を internal 化して再利用。描画の二番煎じは作らない）
+- タブ枠からの行のはみ出し修正: 行スタックを **NSScrollView**（documentView は
+  isFlipped の入れ物。HistoryPanel のスクロール設定にならう）へ入れ、
+  はみ出してもスクロールで到達できる形に。tabView/window の固定高さはそのまま
