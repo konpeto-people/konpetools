@@ -14,9 +14,10 @@ import KonpeToolsCore
 /// NSScreen から受けるときだけ `axVisibleFrame` で反転する。Core の `UnitRect`（y=上起点）と
 /// 同じ向きなので規格化・逆変換は素直に書ける。
 ///
-/// 付録機能: タイル済みウィンドウを**ドラッグで動かすと、置いた位置でタイル前のサイズに戻す**
-/// （ユーザー要望 2026-12-19）。タイル実行時に 1 枠だけ「タイル前の枠」を覚え、
-/// 位置だけ動いてサイズがタイルのままの状態が安定したところでサイズだけ戻す。
+/// 付録機能: タイル済みウィンドウを**ドラッグし始めた瞬間から、サイズがタイル前のサイズへ
+/// 戻る**（ユーザー要望 2026-12-19・即時復帰版）。タイル実行時に 1 枠だけ「タイル前の枠」を覚え、
+/// 動かされた検出のたびにサイズだけ set する（位置はドラッグ側に譲る）。
+/// ドラッグ中の set を無視するアプリには、据わった時点（ドロップ）のフル復元でフォールバック。
 /// メインスレッドからのみ触る前提（`@unchecked Sendable`）。
 final class TilingCenter: Utility, @unchecked Sendable {
     let id = "window-tiling"
@@ -38,9 +39,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
     private var dragWatchTimer: Timer?
     /// ドラッグ終了判定用（直近ティックの位置）。
     private var lastWatchedOrigin: CGPoint?
-    /// 「位置が据わった」連続ティック数。2（≈0.6s 静止）でドラッグ終了とみなす。
-    /// 1 ティック（0.2s）だとドラッグ中の一瞬の停止で早発火して「戻ったり戻らなかったり」した（実測）。
+    /// 「位置が据わった」連続ティック数。フォールバック（ドロップ時フル復元）の発火判定に使う。
     private var dragSettleTicks = 0
+    /// ドラッグ中に試したサイズ set の回数。アプリがドラッグ中の AX set を無視することがあり、
+    /// 効かなければ次のティックで再試行（上限超過後は据わりフォールバックに任せる）。
+    private var liveResizeTries = 0
 
     /// 指定タイルをフォーカスウィンドウへ適用する（⌘←/→・4 隅系）。位置・サイズの一括適用。
     func apply(_ tile: Tile) {
@@ -85,12 +88,17 @@ final class TilingCenter: Utility, @unchecked Sendable {
         guard dragWatchTimer == nil else { return }
         lastWatchedOrigin = nil
         dragSettleTicks = 0
-        // 0.2s は「ドラッグ中か」の判別用。タイル記録が無い間は動かないので常駐コストは 0。
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.watchDrag() }
+        liveResizeTries = 0
+        // ドラッグ中の即時復帰を見るので 0.1s。タイル記録が無い間は動かないので常駐コストは 0。
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.watchDrag() }
         RunLoop.main.add(timer, forMode: .common)
         dragWatchTimer = timer
     }
 
+    /// ドラッグ監視。「タイル済み窓が位置だけ動かされた」ら**ドラッグ中に**サイズだけ浮元へ戻す。
+    /// 位置はドラッグの持ち主（WindowServer/アプリ）に譲るのでサイズのみ set する。
+    /// アプリがドラッグ中の AX set を無視することがあるので、効かなければ再試行し、
+    /// それでも残ったまま位置が据わったら（ドロップ）位置・サイズ一括のフル復元で締める。
     private func watchDrag() {
         guard let tile = lastTile,
               let app = NSRunningApplication(processIdentifier: tile.pid),
@@ -103,31 +111,58 @@ final class TilingCenter: Utility, @unchecked Sendable {
             forgetTile()
             return
         }
-        // サイズが変わっていたら手動リサイズかネイティブのドラッグタイル — 対象外として手放す。
-        if abs(frame.width - tile.tileRect.width) > 4 || abs(frame.height - tile.tileRect.height) > 4 {
-            forgetTile()
+        let tileSized = abs(frame.width - tile.tileRect.width) <= 4 && abs(frame.height - tile.tileRect.height) <= 4
+        let floatSized = abs(frame.width - tile.prevFrame.width) <= 4 && abs(frame.height - tile.prevFrame.height) <= 4
+
+        if liveResizeTries > 0 {
+            if floatSized {
+                forgetTile()  // ドラッグ中に戻し成功 — 役目終了
+                return
+            }
+            if !tileSized {
+                forgetTile()  // 手動リサイズ・ネイティブ ドラッグタイル — 対象外
+                return
+            }
+            // まだタイルサイズのままなら set が無視された → 下で再試行する。
+        } else if !tileSized {
+            forgetTile()  // ドラッグ前にサイズが変わった — 対象外
             return
         }
+
         let moved = abs(frame.minX - tile.tileRect.minX) > 4 || abs(frame.minY - tile.tileRect.minY) > 4
         guard moved else {
             lastWatchedOrigin = nil
             dragSettleTicks = 0
             return
         }
-        // 動いた → 「位置が据わる」が続けて 2 ティック（≈0.6s）たまった地点をドロップとみなし、
-        // 位置はそのままでサイズだけ浮元へ。
-        // AX 空間（左上原点）なので (minX, minY) がそのまま左上。「掴んだ左上のまま縮む」見え方。
+        // 動かされた → 左上を掴んだまま（= 現在位置で）サイズだけ即浮元へ。位置には触らない。
+        if liveResizeTries < 3 {
+            setSizeOnly(tile.prevFrame.size, to: window)
+            liveResizeTries += 1
+        }
+        // フォールバック: 位置が据わる（≈0.4s 静止）まで残り、それでもタイルサイズのままなら
+        // ドロップ後のフル復元（位置+サイズ一括・検証リトライ付き）で仕留める。
         if let last = lastWatchedOrigin, hypot(last.x - frame.minX, last.y - frame.minY) < 1 {
             dragSettleTicks += 1
         } else {
             dragSettleTicks = 0
         }
         lastWatchedOrigin = frame.origin
-        guard dragSettleTicks >= 2 else { return }
-        let size = tile.prevFrame.size
-        let target = CGRect(x: frame.minX, y: frame.minY, width: size.width, height: size.height)
+        guard dragSettleTicks >= 4 else { return }
+        let target = CGRect(
+            x: frame.minX, y: frame.minY,
+            width: tile.prevFrame.width, height: tile.prevFrame.height
+        )
         setFrame(target, to: window)
         forgetTile()
+    }
+
+    /// サイズだけ AX set（ドラッグ中は位置の主導権がドラッグ側にあるので位置は触らない）。
+    private func setSizeOnly(_ size: CGSize, to window: AXUIElement) {
+        var size = size
+        if let sizeValue = AXValueCreate(.cgSize, &size) {
+            AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
+        }
     }
 
     private func forgetTile() {
@@ -135,6 +170,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         dragWatchTimer = nil
         lastWatchedOrigin = nil
         dragSettleTicks = 0
+        liveResizeTries = 0
         lastTile = nil
     }
 
