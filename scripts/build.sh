@@ -1,9 +1,20 @@
 #!/bin/zsh
 # 正式署名ビルド。login 鍵束の鍵が使える **GUI セッション（Terminal.app）でのみ**成功する
 # （開発シェルは launchd System domain で鍵束を使えない — doc/kb-signing-tcc.md）。
-# 使い方: GUI の Terminal.app で `./scripts/build.sh`
+# 使い方: GUI の Terminal.app で `./scripts/build.sh`（既定 Debug）
+#         `./scripts/build.sh Release` なら dist/ に配布用 zip も作る（doc/plan-r1-release-portable.md）
 set -e
 cd "$(dirname "$0")/.."
-xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration Debug -derivedDataPath build build
-codesign -dv build/Build/Products/Debug/KonpeTools.app 2>&1 | grep -E "Identifier|TeamIdentifier"
-echo "OK: build/Build/Products/Debug/KonpeTools.app"
+CONFIG="${1:-Debug}"
+xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration "$CONFIG" -derivedDataPath build build
+APP="build/Build/Products/$CONFIG/KonpeTools.app"
+codesign -dv "$APP" 2>&1 | grep -E "Identifier=|TeamIdentifier"
+codesign --verify --strict "$APP"
+echo "OK: $APP"
+if [ "$CONFIG" = "Release" ]; then
+  VER=$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")
+  mkdir -p dist
+  # ditto は署名・メタデータを保持したまま zip 化できる（zip コマンド/Finder 圧縮は事故る）
+  ditto -c -k --keepParent "$APP" "dist/KonpeTools-$VER-Release.zip"
+  echo "OK: dist/KonpeTools-$VER-Release.zip"
+fi
