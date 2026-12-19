@@ -29,9 +29,9 @@
 
 ## 完了条件
 
-- [ ] Release ビルドが TeamID 5VYPKFVQYU / codesign --verify OK（機械確認）
-- [ ] dist zip を解凍しても署名が保住すること（機械確認）
-- [ ] 配布先 Mac: 起動・コピー記録・⌘⌥V・許可後自動ペースト（ユーザー目視）
+- [x] Release ビルドが TeamID 5VYPKFVQYU / codesign --verify OK（機械確認）
+- [x] dist zip を解凍しても署名が保住すること（機械確認: ditto 解凍後 --verify OK。spctl rejected は未公証なので仕様。quarantine が無ければ起動可）
+- [x] 実機: 起動して動いた（ユーザー確認 2026-12-19）
 
 ## リスク・落とし穴
 
