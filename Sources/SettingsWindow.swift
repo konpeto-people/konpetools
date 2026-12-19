@@ -62,7 +62,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func build() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 400),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 420),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -90,16 +90,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let stack = NSStackView(views: [tabView, statusLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
+        stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
-            // タブ高さはタイル 9 行ぶん（行 22pt×9 + spacing 8×8 + 内側の余白 + タブバー）。
+            // タブ高さはタイル 9 行ぶん＋下の余白（行 22pt×9 + spacing 8×8 + 内側の余白 + タブバー）。
             // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（実測）。
             tabView.widthAnchor.constraint(equalToConstant: 388),
-            tabView.heightAnchor.constraint(equalToConstant: 320),
+            tabView.heightAnchor.constraint(equalToConstant: 340),
         ])
         window.contentView = content
         self.window = window
