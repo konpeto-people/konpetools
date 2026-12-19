@@ -15,6 +15,8 @@ titles は正常。lazy `drawingHandler` 版 → bitmap 実写像版と描画方
 **対処**: 項目ごとに `item.preferredImageVisibility = .visible`（macOS 27 で追加の API）を
 明示する。アイコンが主役のアプリ（当リポジトリのタイル間取りミニ図など）は必須。
 target が古い macOS の場合は `if #available(macOS 27.0, *)` で守る。
+`visible` を入れれば bitmap 実写像・lazy drawingHandler のどちらの画像でも
+実機表示することを確認済み（2026-12-19・M7）。
 
 **落とし穴**: 描画側の問題と誤診しやすい。bitmap 実写像版のピクセルは alpha 統計で
 正常（活性セル α≈0.46 / 非活性 ≈0.26）と確認済みの時点で、描画は疑うのをやめること。

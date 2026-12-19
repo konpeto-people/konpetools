@@ -275,8 +275,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 描画コンテキストは左下原点なのでセル行だけ反転して置く。
     /// lazy な drawingHandler 版（表示時に必要スケールで再ラスタライズ。この規模で
     /// 省エネ差は計測不能）。以前の空白表示は bitmap/drawingHandler の問題ではなく
-    /// macOS 27 の既定画像抑制が真因（`preferredImageVisibility = .visible` で解消・
-    /// kb-menu-icons）。drawingHandler 版でも同じく表示されるかを実機検証中（2026-12-19）。
+    /// macOS 27 の既定画像抑制が真因で、`preferredImageVisibility = .visible` を入れて
+    /// から bitmap 版・drawingHandler 版とも実機表示を確認（2026-12-19・kb-menu-icons）。
     private static func tileDiagram(_ unit: UnitRect, cols: Int, rows: Int) -> NSImage {
         let image = NSImage(size: NSSize(width: 22, height: 15), flipped: false) { _ in
             Self.drawTileDiagram(unit, cols: cols, rows: rows)
