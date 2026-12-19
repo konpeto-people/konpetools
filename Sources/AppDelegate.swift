@@ -195,11 +195,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// タイルショートカット変更（設定 window から）。
-    /// 他機能の実効キーと同一は弾く（同一プロセスの二重 Carbon 登録は挙動保証外）。
-    /// 登録失敗時は旧キーへ戻してから false を返す（録音コントロール側で表示も巻き戻る）。
+    /// タイルショートカット変更（設定 window から）。登録成否は `applyTilingKey` に委ね、
+    /// 成功時にユーザー上書きを保存する。
     private func changeTilingShortcut(id: String, keyCode: UInt32, mods: UInt32, display: String) -> Bool {
+        guard applyTilingKey(id: id, keyCode: keyCode, mods: mods, display: display) else { return false }
+        settings.setUserShortcut(id: id, keyCode: keyCode, modifiers: mods, display: display)
+        return true
+    }
+
+    /// 「既定に戻す」: 既定キーで再登録し、成功したらユーザー上書きを消す。
+    /// 失敗時は実効値をそのまま残す（設定も消さない）。
+    private func resetTilingShortcut(id: String) -> Bool {
         guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
+        guard applyTilingKey(
+            id: id, keyCode: binding.keyCode, mods: binding.mods, display: binding.display
+        ) else { return false }
+        settings.clearUserShortcut(id: id)
+        return true
+    }
+
+    /// 指定キーで id のホットキーを再登録し `tilingActive` を更新する（変更・既定戻し共用核）。
+    /// 手順: 他機能との衝突チェック → unregister → register → 失敗時は直前実効値へ復旧
+    /// （`restoreTilingHotkey`。録音コントロール側の表示も巻き戻る）。
+    /// 設定保存（set/clear）は成否を知って呼び出し側が行う。
+    private func applyTilingKey(id: String, keyCode: UInt32, mods: UInt32, display: String) -> Bool {
+        guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
+        // 他機能の実効キーと同一は弾く（同一プロセスの二重 Carbon 登録は挙動保証外）。
         guard !isTilingKeyUsedByOthers(id: id, keyCode: keyCode, mods: mods) else { return false }
         let previous = tilingActive[id]
         hotKeys.unregister(id: id)
@@ -208,25 +229,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if ok {
             tilingActive[id] = (keyCode, mods, display)
-            settings.setUserShortcut(id: id, keyCode: keyCode, modifiers: mods, display: display)
-            return true
-        }
-        restoreTilingHotkey(id: id, binding: binding, to: previous)
-        return false
-    }
-
-    /// 「既定に戻す」: ユーザー上書きを消して既定キーで再登録。失敗時は実効値をそのまま残す。
-    private func resetTilingShortcut(id: String) -> Bool {
-        guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
-        guard !isTilingKeyUsedByOthers(id: id, keyCode: binding.keyCode, mods: binding.mods) else { return false }
-        let previous = tilingActive[id]
-        hotKeys.unregister(id: id)
-        let ok = hotKeys.register(id: id, keyCode: binding.keyCode, modifiers: binding.mods) { [weak self] in
-            self?.fireTiling(binding.kind)
-        }
-        if ok {
-            settings.clearUserShortcut(id: id)
-            tilingActive[id] = (binding.keyCode, binding.mods, binding.display)
             return true
         }
         restoreTilingHotkey(id: id, binding: binding, to: previous)
