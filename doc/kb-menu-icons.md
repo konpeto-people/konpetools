@@ -24,4 +24,20 @@ target が古い macOS の場合は `if #available(macOS 27.0, *)` で守る。
 出典: Apple Developer Forums thread/832718・thread/849308（Frameworks Engineer の回答で
 仕様と対処を確認）、macOS 27 release notes の menu image 関連項目。
 
-関連タスク: M7（`doc/plan-tile-thirds-menu.md`）
+## 間取りミニ図の実装（タイルメニュー・M7 2026-12-19）
+
+- `AppDelegate.tileIcon(for:)` が単一の入口（設定タブの行アイコンからも呼ぶため internal）。
+  内部は `tileGrid`（家族単位の格子: 半分=2 列・4 隅=2×2・1/3 と 2/3=3 列・最大化=1）と
+  `tileDiagram`/`drawTileDiagram`（`UnitRect` から格子の各セル矩形を求め、
+  対象領域=塗り・残り=薄色で描画）。
+  どのセルが塗られるかは矩形から自動決定なので 2/3 は「3 列中 2 セル塗り」になる
+- 濃度の下限実測値: 活性セル α=0.95・非活性 α=0.28・外枠 0.8。
+  薄すぎる（0.18/0.6）とメニューで視認しにくい（実機スクショ指摘）。
+  描画の正しさは alpha 統計（活性セルの帯が有意に濃い）で機械検証できる
+- 画面間移動は配置の意味が無いので SF Symbols の矢印（`arrow.left/right.to.line`）
+- **lazy drawingHandler と bitmap 実写像の選択**: `preferredImageVisibility` 導入後、
+  どちらでも実機表示を確認。実行時の省エネ差は計測不能で、drawingHandler のほうが
+  必要スケールで自動再ラスタライズされる（2 倍固定 bitmap は非 Retina/拡大で劣化）。
+  → menu 用小アイコンは drawingHandler + template でよい（bitmap は不要）
+
+関連タスク: M7
