@@ -63,9 +63,7 @@ public final class HistoryStore {
             items.remove(at: existing)
         }
         items.insert(HistoryItem(text: trimmed), at: 0)
-        if items.count > maxCount {
-            items.removeLast(items.count - maxCount)
-        }
+        trimToMax()
         save()
         return true
     }
@@ -73,10 +71,16 @@ public final class HistoryStore {
     /// 上限を変更する（設定 UI からのその場反映用）。縮小時は超過分を落として save。
     public func updateMaxCount(_ newMax: Int) {
         maxCount = max(1, newMax)
-        if items.count > maxCount {
-            items.removeLast(items.count - maxCount)
-            save()
-        }
+        if trimToMax() { save() }
+    }
+
+    /// 件数超過なら尾（最古）を落として上限に収める。実際に列表が変わったか返す
+    /// （`add` は無条件 save、`updateMaxCount` は変化時のみ save — 現行挙動のまま共用）。
+    @discardableResult
+    private func trimToMax() -> Bool {
+        guard items.count > maxCount else { return false }
+        items.removeLast(items.count - maxCount)
+        return true
     }
 
     /// 全件を JSON に書き出す。書き込み失敗（権限・ディスク）は握りつぶす
