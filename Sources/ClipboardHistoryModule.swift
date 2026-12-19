@@ -45,7 +45,7 @@ final class ClipboardHistoryModule: Utility, @unchecked Sendable {
         self.timer = timer
     }
 
-    /// ポーリングを止める（ terminate 時など。M3 でメニューから切替にする予定）。
+    /// ポーリングを止める（terminate 時など。M3 でメニューから切替にする予定）。
     func stop() {
         timer?.invalidate()
         timer = nil

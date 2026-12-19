@@ -35,7 +35,7 @@
 - **非 sandbox + Apple Development 署名**なら、provisioning 無しで**どの Mac でも起動できる**。
   ヒンジは非 sandbox。将来 App Sandbox を足すとこの口は壊れる（そのとき Developer ID を再考）
 - **Apple Development では公証（notarization）できない**（公証は Developer ID が必要）。
-  自前機械间は公証なし運用でよい:
+  自前機械間は公証なし運用でよい:
   - **quarantine の付かない経路**で渡す: AirDrop / scp / rsync。
     ブラウザ DL・メール添付は未公証なので Gatekeeper に弾かれる。
     「破損している」と出たら `xattr -dr com.apple.quarantine <app>`

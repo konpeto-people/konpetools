@@ -2,7 +2,7 @@
 
 macOS 常駐の**自前ユーティリティ・スイーツアプリ**。これまで Rectangle / Maccy 等の
 個別ツールでやっていたことを、メニューバーアイコン 1 個・権限 1 セット・
-LaunchAgent 1 本の单一アプリにモジュールとして集約する。
+LaunchAgent 1 本の単一アプリにモジュールとして集約する。
 
 **当面のモジュール: クリップボード履歴（⌘⌥V で履歴を辿って入力）と
 ウィンドウタイル（M5・Rectangle 的）。以降「次も自作する」前提でモジュール登録制。**
@@ -15,10 +15,10 @@ LaunchAgent 1 本の单一アプリにモジュールとして集約する。
 
 | # | 選定事項 | 採用 | 却下と理由 |
 |---|---|---|---|
-| D-1 | 実装言語 | **Swift** | Rust は objc2 経由の样板が多く cargo 未導入、Go は macOS UI バインドがニッチ。NSPasteboard / NSStatusItem / AXUIElement / CGEvent が第一級なのは Swift のみ。本マシン導入済み（Swift 6.4 / Xcode 27.2 実測） |
+| D-1 | 実装言語 | **Swift** | Rust は objc2 経由のボイラープレートが多く cargo 未導入、Go は macOS UI バインドがニッチ。NSPasteboard / NSStatusItem / AXUIElement / CGEvent が第一級なのは Swift のみ。本マシン導入済み（Swift 6.4 / Xcode 27.2 実測） |
 | D-2 | ビルド | **Xcode プロジェクト**（`KonpeTools.xcodeproj`）+ ローカルパッケージ `Core/` | SPM + スクリプトは ad-hoc 再署名のたびに TCC 権限が切れる落とし穴がある（権限は bundle ID + 署名 ID 紐付）。Xcode 主体で署名 ID を安定させる。Core だけ Package.swift で境界を作り、将来 iPad 側プロジェクトからも同じ Package を引けるようにする |
 | D-3 | UI | **AppKit**（NSStatusItem + NSPanel/NSPopover） | SwiftUI `MenuBarExtra` はホットキー・フォーカス・NSPanel 制御が弱い。「安定」要件から AppKit 固定 |
-| D-4 | 保存 | **JSON 1 ファイル**（`~/Library/Application Support/KonpeTools/history.json`） | SQLite は样板増。数百件の書き換えなら JSON 十分。実測で苦しくなるまで変えない |
+| D-4 | 保存 | **JSON 1 ファイル**（`~/Library/Application Support/KonpeTools/history.json`） | SQLite はボイラープレート増。数百件の書き換えなら JSON 十分。実測で苦しくなるまで変えない |
 | D-5 | 履歴検知 | **NSPasteboard.changeCount ポーリング**（0.5s） | プライベート API / dataProvider は不安定。Maccy 等実証済みの定石、アイドルコスト無視可 |
 | D-6 | グローバルショートカット | **Carbon `RegisterEventHotKey`**（スイーツ全体で HotKeyCenter 1 個が管理） | NSEvent global monitor は要アクセシビリティ。Carbon は権限不要で安定。⌘V 送出（CGEvent）だけアクセシビリティ必須 |
 | D-7 | コード構成 | **共有コア + プラットフォームシェル**（`Core/` は AppKit/UIKit を import しない静的ライブラリ。OS 差分は protocol で shells 側実装） | 単一 Target 全入れは iPad 乗せ時に物理分離のコスト。境界を import で機械的に担保する。iPadOS は裏監視・グローバルホットキー・他アプリ注入が全て不可のためキーボード拡張という別シェルになる |

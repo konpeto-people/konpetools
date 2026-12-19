@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 単一インスタンスガード（D-12）: LaunchAgent と手動起動の二重起動を止める。
-        let mine = Bundle.main.bundleIdentifier ?? "app.konpeto.konpetools"
+        let mine = Bundle.main.bundleIdentifier ?? AppIdentity.bundleID
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: mine)
             .filter { $0.processIdentifier != getpid() }
         guard others.isEmpty else {
@@ -118,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         hotKeyStatusItem = menu.addItem(withTitle: hotkeyStatusText(), action: nil, keyEquivalent: "")
         menu.addItem(.separator())
-        // ローカルショートカットの表示。実運用の全局キーは Carbon 側（这里是同一値に同期する）。
+        // ローカルショートカットの表示。実運用のグローバルホットキーは Carbon 側（ここは同一値に同期する）。
         showHistoryItem = menu.addItem(
             withTitle: "履歴を表示…", action: #selector(showHistory), keyEquivalent: "v"
         )
@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 貼付権限（アクセシビリティ）の状態表示と誘導。未許可クリックでシステム設定へ。
         // 初回構築時にも実態を見ておく（menuNeedsUpdate でも毎回更新）。
         pastePermissionItem = menu.addItem(
-            withTitle: PasteEngine.isTrustedForPaste ? "貼付権限: 許可済" : "貼付権限: 未許可（クリックで設定）",
+            withTitle: pastePermissionTitle,
             action: #selector(openPastePermissionSettings), keyEquivalent: ""
         )
         menu.addItem(.separator())
@@ -143,9 +143,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         historyCountItem.title = "履歴: \(store.count) 件"
         hotKeyStatusItem.title = hotkeyStatusText()
-        pastePermissionItem.title = PasteEngine.isTrustedForPaste
-            ? "貼付権限: 許可済"
-            : "貼付権限: 未許可（クリックで設定）"
+        pastePermissionItem.title = pastePermissionTitle
+    }
+
+    /// 貼付権限メニュー項目のタイトル。初回構築と `menuNeedsUpdate` で共有する
+    /// （文言変更の片漏れを防ぐ）。
+    private var pastePermissionTitle: String {
+        PasteEngine.isTrustedForPaste ? "貼付権限: 許可済" : "貼付権限: 未許可（クリックで設定）"
     }
 
     // MARK: - ホットキー
@@ -191,11 +195,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// タイルショートカット変更（設定 window から）。
-    /// 他機能の実効キーと同一は弾く（同一プロセスの二重 Carbon 登録は挙動保証外）。
-    /// 登録失敗時は旧キーへ戻してから false を返す（録音コントロール側で表示も巻き戻る）。
+    /// タイルショートカット変更（設定 window から）。登録成否は `applyTilingKey` に委ね、
+    /// 成功時にユーザー上書きを保存する。
     private func changeTilingShortcut(id: String, keyCode: UInt32, mods: UInt32, display: String) -> Bool {
+        guard applyTilingKey(id: id, keyCode: keyCode, mods: mods, display: display) else { return false }
+        settings.setUserShortcut(id: id, keyCode: keyCode, modifiers: mods, display: display)
+        return true
+    }
+
+    /// 「既定に戻す」: 既定キーで再登録し、成功したらユーザー上書きを消す。
+    /// 失敗時は実効値をそのまま残す（設定も消さない）。
+    private func resetTilingShortcut(id: String) -> Bool {
         guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
+        guard applyTilingKey(
+            id: id, keyCode: binding.keyCode, mods: binding.mods, display: binding.display
+        ) else { return false }
+        settings.clearUserShortcut(id: id)
+        return true
+    }
+
+    /// 指定キーで id のホットキーを再登録し `tilingActive` を更新する（変更・既定戻し共用核）。
+    /// 手順: 他機能との衝突チェック → unregister → register → 失敗時は直前実効値へ復旧
+    /// （`restoreTilingHotkey`。録音コントロール側の表示も巻き戻る）。
+    /// 設定保存（set/clear）は成否を知って呼び出し側が行う。
+    private func applyTilingKey(id: String, keyCode: UInt32, mods: UInt32, display: String) -> Bool {
+        guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
+        // 他機能の実効キーと同一は弾く（同一プロセスの二重 Carbon 登録は挙動保証外）。
         guard !isTilingKeyUsedByOthers(id: id, keyCode: keyCode, mods: mods) else { return false }
         let previous = tilingActive[id]
         hotKeys.unregister(id: id)
@@ -204,25 +229,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if ok {
             tilingActive[id] = (keyCode, mods, display)
-            settings.setUserShortcut(id: id, keyCode: keyCode, modifiers: mods, display: display)
-            return true
-        }
-        restoreTilingHotkey(id: id, binding: binding, to: previous)
-        return false
-    }
-
-    /// 「既定に戻す」: ユーザー上書きを消して既定キーで再登録。失敗時は実効値をそのまま残す。
-    private func resetTilingShortcut(id: String) -> Bool {
-        guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
-        guard !isTilingKeyUsedByOthers(id: id, keyCode: binding.keyCode, mods: binding.mods) else { return false }
-        let previous = tilingActive[id]
-        hotKeys.unregister(id: id)
-        let ok = hotKeys.register(id: id, keyCode: binding.keyCode, modifiers: binding.mods) { [weak self] in
-            self?.fireTiling(binding.kind)
-        }
-        if ok {
-            settings.clearUserShortcut(id: id)
-            tilingActive[id] = (binding.keyCode, binding.mods, binding.display)
             return true
         }
         restoreTilingHotkey(id: id, binding: binding, to: previous)
@@ -278,16 +284,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 保存済み表示（"⌥⌘V"）からメニュー項目の keyEquivalent / 修飾キーを同期する。
-    /// 全局キーは Carbon が持つので、メニューのそれは「同じ値に見せるため」の表示同期。
+    /// グローバルホットキーは Carbon が持つので、メニューのそれは「同じ値に見せるため」の表示同期。
+    /// 記号⇔修飾キーの対応は `ShortcutRecorder.modifierSymbols`（単一のデータ源）を使う。
     private func syncMenuShortcutDisplay() {
-        let symbols: [(String, NSEvent.ModifierFlags)] = [
-            ("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command),
-        ]
         var mask: NSEvent.ModifierFlags = []
         var keyChar = ""
         for ch in hotkeyDisplay {
-            if let match = symbols.first(where: { $0.0 == String(ch) }) {
-                mask.insert(match.1)
+            if let match = ShortcutRecorder.modifierSymbols.first(where: { $0.symbol == String(ch) }) {
+                mask.insert(match.flag)
             } else {
                 keyChar = String(ch).lowercased()
             }

@@ -23,7 +23,7 @@ final class ShortcutRecorder: NSButton {
     private static var recording: ShortcutRecorder?
 
     /// 録音中の録音コントロールを中止する（設定 window を閉じるとき —
-    /// 閉じた後に全局キーが退避されたままになるのを防ぐ）。
+    /// 閉じた後にグローバルホットキーが退避されたままになるのを防ぐ）。
     static func cancelActiveRecording() {
         recording?.stopRecording()
     }
@@ -48,7 +48,7 @@ final class ShortcutRecorder: NSButton {
         guard !isRecording else { return }
         Self.recording?.stopRecording()
         Self.recording = self
-        // 録音中はこのアプリの全局ホットキーを一時退避 — そうしないと、設定しようとして
+        // 録音中はこのアプリのグローバルホットキーを一時退避 — そうしないと、設定しようとして
         // 押したキー（例 ⌘←）が Carbon に消費されて録れず、しかもタイルが発火する。
         HotKeyCenter.shared.suspendAll()
         isRecording = true
@@ -91,6 +91,13 @@ final class ShortcutRecorder: NSButton {
 
     // MARK: - 変換（シェル側の解釈。D-11）
 
+    /// 表示記号 ⇔ 修飾キーの対応表（Apple HIG の順 ⌃⌥⇧⌘）。
+    /// **組み立て（`displayString`）と解析（AppDelegate `syncMenuShortcutDisplay`）で共有する
+    /// 単一のデータ源** — 記号の追加・変更はこの表だけ触ればよい。
+    static let modifierSymbols: [(symbol: String, flag: NSEvent.ModifierFlags)] = [
+        ("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command),
+    ]
+
     /// NSEvent の修飾キー → Carbon の修飾キービット（RegisterEventHotKey に渡す形）。
     private static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
         var carbon: UInt32 = 0
@@ -101,13 +108,12 @@ final class ShortcutRecorder: NSButton {
         return carbon
     }
 
-    /// 表示文字列（Apple HIG の順: ⌃⌥⇧⌘ + キー）。
+    /// 表示文字列（`modifierSymbols` の順 = Apple HIG の順: ⌃⌥⇧⌘ + キー）。
     private static func displayString(modifiers: NSEvent.ModifierFlags, key: Character) -> String {
         var text = ""
-        if modifiers.contains(.control) { text += "⌃" }
-        if modifiers.contains(.option) { text += "⌥" }
-        if modifiers.contains(.shift) { text += "⇧" }
-        if modifiers.contains(.command) { text += "⌘" }
+        for entry in modifierSymbols where modifiers.contains(entry.flag) {
+            text += entry.symbol
+        }
         return text + keySymbol(key)
     }
 

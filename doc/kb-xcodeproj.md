@@ -28,7 +28,7 @@ M0 足場で実測した制約と落とし穴。コマンドの正は README と
   ユーザーの Aqua セッションとは別ドメインで、**ペーストボードにアクセスできない**
   （`pbcopy` 自体が exit=1、`NSPasteboard.general` は `changeCount=0 / types=nil`）
 - 結果、シェルから直接 exec した KonpeTools はメニューバーには出ても
-  クリップボード履歴が一切記録されない（コードのバグではない。セッションの问题）
+  クリップボード履歴が一切記録されない（コードのバグではない。セッションの問題）
 - `open` 時の `RBSRequestErrorDomain Code=5 / launchd 125` もこれが原因
   （System domain から Aqua ドメインへの起動は拒否される）。
   `launchctl asuser` は root 必須でこのシェルでは不可

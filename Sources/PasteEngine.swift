@@ -10,7 +10,7 @@ import KonpeToolsCore
 /// 戻したら `store.add` で選んだ項目を最新に繰り上げる（文面グローバル一意・LRU）。
 /// 自書き込みループ防止は `MacPasteboard` の目印 type に任せる。
 final class PasteEngine {
-    /// 初回誘導ダイアログは 1 セッション 1 回（選ぶたびに促すと煩扰のため）。
+    /// 初回誘導ダイアログは 1 セッション 1 回（選ぶたびに促すと煩わしいため）。
     private static var didPromptThisSession = false
 
     /// 繰り上げ先の履歴。UI（件数表示）と同じインスタンスを共有する。

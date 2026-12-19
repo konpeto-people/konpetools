@@ -39,13 +39,14 @@ login 鍵束要 — kb-signing-tcc）ため、公開順序だけローカルビ�
 
 ## 完了条件
 
-- [ ] ラベル 4 個がリポジトリに存在
-- [ ] 採番根拠の無い PR（ブランチ名不一致・手動ラベルなし）は check が赤、
-      `fix/…` 等は緑
-- [ ] `chore/…` PR マージ後: pbxproj の MARKETING_VERSION 0.1.0→0.1.1（2 箇所）+
-      ドラフト Release が 0.1.1 で更新されている
+- [x] ラベル 4 個がリポジトリに存在（2026-12-19 ユーザー作成。autolabel 実働確認）
+- [x] 採番根拠の無い PR は check が赤、`chore/…` は `semver:patch` 自動付与で緑
+      （`fi` ポート漏れで一度赤→修正 `9f25fb5`。教訓は kb-release-drafter）
+- [x] マージ後: pbxproj の MARKETING_VERSION 0.1.0→0.1.1（2 箇所・bot bump commit `86828e8`）+
+      ドラフト Release v0.1.1（2026-12-19 実測。**直 push のみでも外部変更として採番された**件は kb）
 - [ ] Publish → `./scripts/build.sh Release`（zip 名が 0.1.1）→ `gh release upload` →
-      リリースページからダウンロードできる
+      リリースページからダウンロードできる（**ユーザー判断でリファクタリング後の v0.1.1 出時に実施**。
+      ドラフトは積み上げ待ち受けになるだけなので放置してよい）
 - [ ] AGENTS.md の手順どおりに次の版が出せる（ユーザー実操作で確認）
 
 ## リスク

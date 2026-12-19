@@ -16,7 +16,11 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-launchagent.md` — LaunchAgent 常駐化（launchctl 運用・ドメインの話）
 - `doc/kb-window-tiling.md` — ウィンドウタイルの落とし穴（**AX 座標は左上原点**で NSScreen と逆 等）
 - `doc/kb-hotkey-recorder.md` — Carbon ホットキーとショートカット録音（録音中の退避・? 表示・clamp）
+- `doc/kb-release-drafter.md` — release-drafter 採番の落とし穴（**main 直 push も外部変更で数えられる**・run ブロックは bash -n）
 - `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14）
+- `doc/plan-duplicate-code-cleanup.md` — ソース重複の調査と解消（duplicate-code-cleanup）
+- `doc/plan-japanese-text-fix.md` — UI・コメント・ドキュメントの日本語修正（language-rules-jp）
+- `doc/kb-text-lang.md` — 文章への中国語混入の実態と修正技法（Unicode エスケープ置換・語彙スキャン）
 
 > 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
 
@@ -32,8 +36,10 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | R1 Release ビルドと他所の Mac へ配布 | kb-signing-tcc | ✅（2026-12-19 ユーザー実機確認 OK。zip 解凍後も署名保住。未公証なので配布経路は quarantine の付かない AirDrop/scp 限定） |
 | M5 ウィンドウタイル（半分・4 隅・最大化・画面間・ドラッグで浮元へ） | kb-window-tiling / DESIGN D-13 | ✅（2026-12-19 ユーザー実機確認 OK。方向・一発適用・最大化↔復元・ドラッグ中即時復帰まで。ドラッグ復帰は実機 3 報で「即時」に改良。フルスクリーン no-op は安全側で明示未確認） |
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
-| M6 設定画面タブ化・タイルショートカット変更可能化 | kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。タブ 2 枚・9 キー変更可・既定戻し・衝突ロールバック・再起動維持。録音中は全局キー退避。? 表示/レイアウト指摘は修正済） |
-| R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` | 🚧（GitHub 側ファイル実装済。ラベル作成とテスト PR での実機検証待ち） |
+| M6 設定画面タブ化・タイルショートカット変更可能化 | kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。タブ 2 枚・9 キー変更可・既定戻し・衝突ロールバック・再起動維持。録音中はグローバルホットキー退避。? 表示/レイアウト指摘は修正済） |
+| R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` / kb-release-drafter | 🚧（GitHub 側実測緑: ラベル自動付与・check・bump commit・ドラフト v0.1.1 まで確認。残は Publish→ビルド→zip 添付のクローズ。ユーザー判断でリファクタリング後の v0.1.1 出時に実施） |
+| R3 ソース重複の調査と解消（duplicate-code-cleanup） | `doc/plan-duplicate-code-cleanup.md` | ✅（2026-12-19 ユーザー実機確認 OK。一覧表 14 件中 11 件（#1〜3・5〜12）を修正、#4・13・14 は対象外指定。1 番号 1 コミット・各コミット build-check 緑・swift test 22 件緑。実機: メニュー・履歴パネル・録音・タイル変更/既定戻しまで確認） |
+| R4 UI・コメント・doc の日本語修正（language-rules-jp） | `doc/plan-japanese-text-fix.md` / kb-text-lang | ✅（2026-12-19 ユーザー確認 OK。混入をコード側 12 箇所・doc 側 7 箇所修正、再スキャン 0 件・検証緑。UI 文字列の変更はゼロ） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

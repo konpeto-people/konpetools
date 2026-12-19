@@ -40,13 +40,19 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
 
     /// パネルを閉じる（選択後・Esc・ホットキー再押下共用）。
     func close() {
-        NSEvent.removeMonitor(keyMonitor as Any)
-        keyMonitor = nil
+        removeKeyMonitor()
         panel?.orderOut(nil)
     }
 
     /// 赤ボタンで閉じられたときもキー監視を確実に外す（Esc・選択は close() 経由で外れる）。
     func windowWillClose(_ notification: Notification) {
+        removeKeyMonitor()
+    }
+
+    /// ローカルキー監視を外す（close と windowWillClose 共用。冪等）。
+    /// ※ windowWillClose から close() を呼ばない — orderOut まで走ると
+    /// 閉じ処理の再入になるため、外しだけ切り出している。
+    private func removeKeyMonitor() {
         NSEvent.removeMonitor(keyMonitor as Any)
         keyMonitor = nil
     }
@@ -99,7 +105,7 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         glass.layer?.cornerRadius = 14
         glass.layer?.masksToBounds = true
 
-        // ヘッダ: 左にタイトル、右に操作ヒント。列表のじゃまをしない小さな行。
+        // ヘッダ: 左にタイトル、右に操作ヒント。リストのじゃまをしない小さな行。
         let header = NSTextField(labelWithString: "履歴")
         header.font = .systemFont(ofSize: 13, weight: .semibold)
         let hint = NSTextField(labelWithString: "数字で選択・Enter・Esc / 外クリックで閉じる")
