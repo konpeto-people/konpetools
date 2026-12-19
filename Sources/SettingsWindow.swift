@@ -34,6 +34,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let stepper = NSStepper()
     private let recorder = ShortcutRecorder()
     private let autostartCheck = NSButton(checkboxWithTitle: "ログイン時に起動", target: nil, action: nil)
+    /// タイル「ドラッグ時に元のウインドウサイズに戻す」の切替（M10）。
+    private let dragRestoreCheck = NSButton(checkboxWithTitle: "ドラッグ時に元のウインドウサイズに戻す", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "")
     /// タブ「タイル」の録音コントロール（id → recorder）。
     private var tilingRecorders: [String: ShortcutRecorder] = [:]
@@ -171,7 +173,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     /// タブ 2「タイルショートカット」。行はキー表（単一のデータ源）から生成する。
     /// 1 行 = 間取りミニ図 + ラベル + 録音 + 「既定」/「解除」（既定キーなし行は解除）。
     /// 列幅固定の表組みで録音・ボタンの x を全行そろえ、14 行はスクロールペインに入れる
-    /// （4・5 巡目・ユーザー指示 2026-12-19）。
+    /// （4・5 巡目・ユーザー指示 2026-12-19）。表の下に動作切替チェック（M10）。
     private func tilingContent() -> NSView {
         var rows: [[NSView]] = []
         for binding in TilingShortcuts.bindings {
@@ -226,7 +228,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         for i in 0..<grid.numberOfColumns { grid.column(at: i).xPlacement = .leading }
         for i in 0..<grid.numberOfRows { grid.row(at: i).yPlacement = .center }
         grid.translatesAutoresizingMaskIntoConstraints = false
-        return scrollable(document: grid)
+        // 動作切替（M10・ユーザー要望 2026-12-20）: チェック切替即反映。
+        // 値は TilingCenter が UserDefaults を直接読むので反映口クロージャは不要。
+        dragRestoreCheck.target = self
+        dragRestoreCheck.action = #selector(dragRestoreToggled)
+        let stack = NSStackView(views: [grid, dragRestoreCheck])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return scrollable(document: stack)
     }
 
     /// スクロールペイン化（タイルタブ専用）。documentView は isFlipped（左上起点）で
@@ -296,6 +307,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         countField.integerValue = settings.maxHistoryCount
         stepper.integerValue = settings.maxHistoryCount
         autostartCheck.state = LaunchAgent.isInstalled ? .on : .off
+        dragRestoreCheck.state = settings.tilingDragRestoreEnabled ? .on : .off
         recorder.setDisplay(settings.shortcutDisplay ?? "")
         let displays = tilingDisplaysProvider?() ?? [:]
         for binding in TilingShortcuts.bindings {
@@ -350,6 +362,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             statusLabel.stringValue = "既定に戻せませんでした（既定キーが他機能に割当済みの可能性）"
         }
         refreshFromSettings()
+    }
+
+    /// 「ドラッグ時に元のウインドウサイズに戻す」切替（M10）。書き込みのみで、
+    /// 反映は `TilingCenter` 側の読み取り（次のタイル／監視中なら 0.1s 以内）で済む。
+    @objc private func dragRestoreToggled() {
+        settings.tilingDragRestoreEnabled = dragRestoreCheck.state == .on
     }
 
     @objc private func autostartToggled() {

@@ -25,6 +25,14 @@ final class TilingCenter: Utility, @unchecked Sendable {
     let id = "window-tiling"
     let displayName = "ウィンドウタイル"
 
+    /// 「ドラッグ時に元のウインドウサイズに戻す」等の設定読み取り（設定 UI とは
+    /// UserDefaults を介して間接に共有。反映口クロージャは不要な値読み取り型）。
+    private let settings: AppSettings
+
+    init(settings: AppSettings = AppSettings()) {
+        self.settings = settings
+    }
+
     /// 直近タイルしたウィンドウの記録。**1 枠だけ**（別ウィンドウをタイルすると上書き。
     /// 甜品として被害が小さいので許容 — plan のリスク欄）。枠は AX 空間（左上原点）。
     private struct TileRecord {
@@ -113,6 +121,12 @@ final class TilingCenter: Utility, @unchecked Sendable {
         dragConfirmed = false
         dragSettleTicks = 0
         liveResizeTries = 0
+        // 設定ウィンドウのチェック off（M10）: 監視を張らない／走っていれば止める。
+        // lastTile は消さない — ⌘↑ の最大化復元が同じ記録を使う。
+        guard settings.tilingDragRestoreEnabled else {
+            stopDragWatch()
+            return
+        }
         guard dragWatchTimer == nil else { return }
         // ドラッグ中の即時復帰を見るので 0.1s。タイル記録が無い間は動かないので常駐コストは 0。
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.watchDrag() }
@@ -134,6 +148,12 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// アプリがドラッグ中の AX set を無視することがあるので、効かなければ再試行し、
     /// 確定後に位置が据わったら（ドロップ）位置・サイズ一括のフル復元で締める。
     private func watchDrag() {
+        // 監視中に設定ウィンドウでチェック off → 次回ティック（0.1s 以内）で停止。
+        // lastTile は ⌘↑ 復元に残すので forgetTile はしない。
+        guard settings.tilingDragRestoreEnabled else {
+            stopDragWatch()
+            return
+        }
         guard let tile = lastTile,
               let app = NSRunningApplication(processIdentifier: tile.pid),
               !app.isTerminated else {
@@ -209,9 +229,14 @@ final class TilingCenter: Utility, @unchecked Sendable {
         }
     }
 
-    private func forgetTile() {
+    /// 監視タイマーだけ止める（lastTile は残す — チェック off でも ⌘↑ 復元は生かす）。
+    private func stopDragWatch() {
         dragWatchTimer?.invalidate()
         dragWatchTimer = nil
+    }
+
+    private func forgetTile() {
+        stopDragWatch()
         lastWatchedOrigin = nil
         anchorOrigin = nil
         movedTicks = 0

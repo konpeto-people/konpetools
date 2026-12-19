@@ -16,6 +16,7 @@ public struct AppSettings: @unchecked Sendable {
         static let shortcutKeyCode = "shortcutKeyCode"
         static let shortcutModifiers = "shortcutModifiers"
         static let shortcutDisplay = "shortcutDisplay"
+        static let tilingDragRestoreEnabled = "tilingDragRestoreEnabled"
     }
 
     private let defaults: UserDefaults
@@ -77,6 +78,15 @@ public struct AppSettings: @unchecked Sendable {
         defaults.removeObject(forKey: Key.shortcutKeyCode)
         defaults.removeObject(forKey: Key.shortcutModifiers)
         defaults.removeObject(forKey: Key.shortcutDisplay)
+    }
+
+    // MARK: - タイルの振る舞い
+
+    /// タイル済みウィンドウをドラッグしたときタイル前サイズへ戻すか（設定 UI のチェック、M10）。
+    /// 既定 true。読み取りは `TilingCenter` が行う（値読み取り型で反映口クロージャ不要）。
+    public var tilingDragRestoreEnabled: Bool {
+        get { (defaults.object(forKey: Key.tilingDragRestoreEnabled) as? Bool) ?? Self.defaultTilingDragRestoreEnabled }
+        nonmutating set { defaults.set(newValue, forKey: Key.tilingDragRestoreEnabled) }
     }
 
     // MARK: - per-id ユーザー上書きショートカット（M6・タイル等。生値のみ — D-11）
@@ -147,6 +157,9 @@ extension AppSettings {
 
     /// ペーストボードポーリング間隔の既定値（D-5。実証済みの 0.5s）。
     public static let defaultPollInterval: TimeInterval = 0.5
+
+    /// ドラッグ時浮元サイズ復帰の既定値（M10）。甜品として既定 ON。
+    public static let defaultTilingDragRestoreEnabled = true
 
     /// 履歴ファイル名（JSON 1 ファイル。D-4）。
     public static let historyFileName = "history.json"
