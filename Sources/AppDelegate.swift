@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 貼付権限（アクセシビリティ）の状態表示と誘導。未許可クリックでシステム設定へ。
         // 初回構築時にも実態を見ておく（menuNeedsUpdate でも毎回更新）。
         pastePermissionItem = menu.addItem(
-            withTitle: PasteEngine.isTrustedForPaste ? "貼付権限: 許可済" : "貼付権限: 未許可（クリックで設定）",
+            withTitle: pastePermissionTitle,
             action: #selector(openPastePermissionSettings), keyEquivalent: ""
         )
         menu.addItem(.separator())
@@ -143,9 +143,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         historyCountItem.title = "履歴: \(store.count) 件"
         hotKeyStatusItem.title = hotkeyStatusText()
-        pastePermissionItem.title = PasteEngine.isTrustedForPaste
-            ? "貼付権限: 許可済"
-            : "貼付権限: 未許可（クリックで設定）"
+        pastePermissionItem.title = pastePermissionTitle
+    }
+
+    /// 貼付権限メニュー項目のタイトル。初回構築と `menuNeedsUpdate` で共有する
+    /// （文言変更の片漏れを防ぐ）。
+    private var pastePermissionTitle: String {
+        PasteEngine.isTrustedForPaste ? "貼付権限: 許可済" : "貼付権限: 未許可（クリックで設定）"
     }
 
     // MARK: - ホットキー
