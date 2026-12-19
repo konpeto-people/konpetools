@@ -28,6 +28,7 @@ LaunchAgent 1 本の单一アプリにモジュールとして集約する。
 | D-11 | 設定の表現 | Core `AppSettings` は UserDefaults に**生整数**で保持（shortcutKeyCode / shortcutModifiers）。解釈（Carbon 等）はシェル責任 | Core に Carbon の型や定数を漏らすと D-7 の「OS 差分の唯一の穴」が増える。数値だけ持たせて意味はプラットフォーム側が決める形にすれば、iPad 側は別の解釈（キーボード拡張のショートカット案）を同じ枠に載せられる。clamp は Core がやる（壊れた値でも落ちない） |
 | D-12 | LaunchAgent の形 | ラベル=bundle ID、`RunAtLoad=true`、**`KeepAlive=false`**。二重起動ガードは NSRunningApplication（同一 bundle ID が他にいれば終了） | KeepAlive を on にするとクラッシュループが無限再起動になる。甜品は「落ちてたら止まる」の方が被害が小さい。常駐の要否・スロートルは実測してから（M4 で常駐リソース実測）。ガードは完璧なロックではなくほぼ同時起動の競合は運任せだが、実害が出ない限りこれで足りない |
 | D-13 | タイルのキー配線 | **⌘ 矢印のグローバル直取り**（⌘←/→ 半・⌘⌃←/→ 上1/4・⌘⇧←/→ 下1/4・⌘↑ 最大化）。ユーザー指定・自覚済 2026-12-19 | Carbon グローバル登録は前面アプリにキーを渡さないので、⌘←/→（行頭/行末カーソル）・⌘⇧←/→（行頭/行末まで選択）・⌘↑（Finder 親フォルダ）が全アプリで死ぬ。代替（⌃⌥ 系・Rectangle 方式）を提示したが「指定どおりで OK」の明言あり。設計上の穴だと残すため記録する。他アプリのグローバルキーとの衝突は HotKeyCenter の failedIDs で可視化される |
+| D-14 | バージョン採番と公開順序 | PR ラベル（release-drafter・ブランチ名から自動）→ main マージで **Action が pbxproj の MARKETING_VERSION を sed bump** → ドラフト Release 更新 → 人が Publish（タグ確定）→ ローカル `./scripts/build.sh Release` → `gh release upload` で zip 添付 | 代替: タグを版本源に build.sh が `git describe` で刻印（pbxproj に機械を書かない利点はあるが、pbxproj の版数が飾りになり build.sh 改造も必要）。pbxproj を版本源にすれば現状のビルドがそのまま通るので採用。ビルド自体を Actions でできないのは署名が login 鍵束要のため（kb-signing-tcc）で、だからこそ「タグ先行・ビルド後追い」の順序を明文化する。手書き pbxproj だが MARKETING_VERSION は 2 箇所固定で sed 対象は安全側。GitHub 側システムは konpetomoide の実測済み構成をポート（pr-labels / release-drafter / bump+draft） |
 
 ## 構成
 

@@ -1,0 +1,139 @@
+# main へのマージを起点に、セマンティックバージョニングで採番し、
+# pbxproj の MARKETING_VERSION を更新して、次回リリースのドラフトを維持する。
+# Publish（タグ作成）は人が GitHub の Releases 画面から行う。
+#
+# **GitHub Release でビルドはしない**（正式署名は login 鍵束が要るため Actions で
+# ビルドできない — doc/kb-signing-tcc.md / doc/DESIGN.md D-14）。
+# Publish 後に人がローカルで `./scripts/build.sh Release` → `gh release upload` で
+# 配布 zip を添付する。手順: AGENTS.md「リリース」
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+# GITHUB_TOKEN の権限は最小化。
+#   contents: write      … pbxproj の bump を main に push し、Release ドラフトを作る
+#   pull-requests: read  … マージされた PR のラベルとタイトルを採番・changelog に使う
+permissions:
+  contents: write
+  pull-requests: read
+
+# 立て続けにマージされたとき、採番（main への push）同士を衝突させないために直列化。
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  bump-and-draft:
+    name: 採番してドラフト Release を維持
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      # bump 対象の pbxproj を読むための最小チェックアウト。
+      # 過去リリースの解決は Release Drafter が API 側で行うためフルヒストリは不要。
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      # 1. 次のバージョンを解決するだけ。Release への書き込みは行わない。
+      - name: Resolve next version (dry-run)
+        id: resolve
+        uses: release-drafter/release-drafter@v7
+        with:
+          dry-run: true
+
+      # 2. 採番してよいかの審査。
+      #    解決できない（対象 PR ゼロ / 基準 Release 無し）… 以後スキップ
+      #    解決版 == pbxproj 現値 … bump しない（ドラフト更新のみ）
+      #    解決版 <  現値 … ダウングレードなので失敗
+      #    厳密 semver でない … 失敗（次回以降の採番解析が全部壊れるため）
+      - name: Validate resolved version
+        id: gate
+        env:
+          RESOLVED: ${{ steps.resolve.outputs.resolved_version }}
+        run: |
+          set -euo pipefail
+          PBXPROJ=KonpeTools.xcodeproj/project.pbxproj
+          CURRENT="$(sed -n 's/^[[:space:]]*MARKETING_VERSION = \([0-9.]*\);.*/\1/p' "$PBXPROJ" | head -n1)"
+          echo "pbxproj の現在値: ${CURRENT}"
+          echo "Release Drafter の解決結果: ${RESOLVED:-"(なし)"}"
+
+          if [ -z "${RESOLVED}" ]; then
+            echo "採番対象の PR が無いか、基準となる published Release がありません。何もしません。"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+          STRICT_SEMVER='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          for value in "${CURRENT}" "${RESOLVED}"; do
+            if ! [[ "${value}" =~ ${STRICT_SEMVER} ]]; then
+              echo "::error::厳密な semver (MAJOR.MINOR.PATCH・先頭ゼロ無し) ではありません: ${value}"
+              exit 1
+            fi
+          done
+          echo "version=${RESOLVED}" >> "$GITHUB_OUTPUT"
+
+          # MARKETING_VERSION 行は Debug/Release の 2 箇所固定。構造が変わっていたら
+          # sed の当たり方が予測不能なのでここで止まる（手書き pbxproj への保险）。
+          COUNT=$(grep -c 'MARKETING_VERSION = ' "$PBXPROJ")
+          if [ "${COUNT}" != "2" ]; then
+            echo "::error::MARKETING_VERSION の出現が ${COUNT} 箇所（想定 2 箇所: Debug/Release）。pbxproj の構造を確認してこの gate を見直してください"
+            exit 1
+          fi
+
+          if [ "${CURRENT}" = "${RESOLVED}" ]; then
+            echo "バージョンは現状維持です（pbxproj は更新しません）"
+            echo "bump=false" >> "$GITHUB_OUTPUT"
+          elif [ "$(printf '%s\n%s\n' "${CURRENT}" "${RESOLVED}" | sort -V | head -n1)" = "${CURRENT}" ]; then
+            echo "bump=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::解決された ${RESOLVED} は pbxproj の ${CURRENT} より古いバージョンです。published Release のタグと pbxproj を確認してください"
+            exit 1
+          fi
+
+      # 3. pbxproj の MARKETING_VERSION を書き換えて main に push する。
+      #    GITHUB_TOKEN による push なので、この push で本ワークフローは再発火しない。
+      - name: Bump MARKETING_VERSION in pbxproj
+        if: steps.gate.outputs.bump == 'true'
+        id: bump
+        env:
+          VERSION: ${{ steps.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          PBXPROJ=KonpeTools.xcodeproj/project.pbxproj
+          sed -i "s/MARKETING_VERSION = [0-9.]*/MARKETING_VERSION = ${VERSION}/" "$PBXPROJ"
+          if git diff --quiet -- "$PBXPROJ"; then
+            echo "差分がありません。bump commit は作りません。"
+          else
+            # 機械検証: 変わるのは MARKETING_VERSION の 2 行だけ（+2/-2）。
+            # 手書き pbxproj なので sed が想定外的行を触っていないことを push 前に確かめる。
+            CHANGED=$(git diff --numstat -- "$PBXPROJ" | awk '{print $1"+"$2}')
+            if [ "${CHANGED}" != "2+2" ]; then
+              echo "::error::pbxproj の差分が 2 行（+2/-2）ではない: ${CHANGED}。push しません"
+              git diff -- "$PBXPROJ"
+              exit 1
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$PBXPROJ"
+            # [skip ci] は保険。将来 PAT に替えたらこのガードが必須になる。
+            git commit -m "chore(release): v${VERSION} [skip ci]"
+            # actions/checkout は detached HEAD なので、ブランチ名を指定して push する。
+            git push origin "HEAD:refs/heads/main"
+          fi
+          # ドラフトのタグ先は、バージョンを書いた最新の main。
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # 4. ドラフトを作成 / 更新する。公開は人が行う（人の Publish でタグが切られる）。
+      #    commitish を SHA で明示するのは、3 の bump commit をタグ先に含めるため。
+      #    Publish 後の zip 添付はローカル（AGENTS.md「リリース」）。
+      - name: Update release draft
+        if: steps.gate.outputs.skip == 'false'
+        uses: release-drafter/release-drafter@v7
+        with:
+          publish: false
+          version: ${{ steps.gate.outputs.version }}
+          commitish: ${{ steps.bump.outputs.sha || github.sha }}

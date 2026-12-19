@@ -1,0 +1,81 @@
+# GitHub Release のリリースノートと次回バージョンの判定規則（Release Drafter v7）。
+# 構成は konpetomoide 実証済みのポート。落とし穴コメントも引き継ぎ。
+# 読み込み元はデフォルトブランチ（main）上のこのファイル。機能ブランチで編集しても
+# main に落ちるまで効かないため、設定変更も必ず PR で main へ入れる。
+# 運用手順は AGENTS.md「リリース」/ 判断は doc/DESIGN.md D-14。
+
+# タグ名とリリース名は解決されたバージョンから作る。
+name-template: 'v$RESOLVED_VERSION'
+tag-template: 'v$RESOLVED_VERSION'
+
+# semver ラベルの自動付与。PR のブランチ名だけを見る。
+# matcher（files / branch / title / body）は OR 判定で AND は書けない。
+# ドキュメント除外は docs ブランチ運用に任せ、人とズレたら手でラベル付け替え
+# （sync-labels は人の判断が消えるので使わない）。
+#
+# branch は**正規表現リテラル**（先頭と末尾が `/`）。末尾の `/` を忘れると
+# 文字列部分一致に化けて二度と当たらない（警告も出ない・konpetomoide 実測）。
+# 中の `/` は `\/` にエスケープ。照合は部分一致なので `^` `$` を付ける。
+autolabeler:
+  # ドキュメント専用ブランチは採番対象から外す
+  - labels: ['skip-changelog']
+    branch:
+      - '/^docs?\/.+$/'
+    stop-on-match: true
+  # 修正・維持作業は patch
+  - labels: ['semver:patch']
+    branch:
+      - '/^(fix|hotfix|chore|ci|deps|build|refactor|test)\/.+$/'
+    stop-on-match: true
+  # 機能追加は minor
+  - labels: ['semver:minor']
+    branch:
+      - '/^(feature|feat)\/.+$/'
+    stop-on-match: true
+  # 意図的な fallback なし: ラベル漏れは pr-labels ワークフローの check で赤く見せる
+
+# 採番ルール。基準（最後に published された Release）→ HEAD の対象 PR 群で
+# semver-increment の最高値が勝つ（major > minor > patch）。
+categories:
+  # バージョンを上げたくない PR は changelog と採番の両方から外す
+  - type: 'pre-exclude'
+    when:
+      label: 'skip-changelog'
+  - type: 'version-resolver'
+    semver-increment: 'major'
+    when:
+      label: 'semver:major'
+  - type: 'version-resolver'
+    semver-increment: 'minor'
+    when:
+      label: 'semver:minor'
+  - type: 'version-resolver'
+    semver-increment: 'patch'
+    when:
+      label: 'semver:patch'
+  # ラベル漏れのときのフォールバック（when 無しは最後の受け皿）
+  - type: 'version-resolver'
+    semver-increment: 'patch'
+  # ↓ changelog の見出し（採番の根拠と同じラベルで分ける）
+  - title: '💥 Breaking Changes'
+    when:
+      label: 'semver:major'
+  - title: '🚀 Features'
+    when:
+      label: 'semver:minor'
+  - title: '🐛 Bug Fixes'
+    when:
+      label: 'semver:patch'
+
+change-template: '- $TITLE (#$NUMBER)'
+change-title-escapes: '\<*_&'
+
+template: |
+  ## 変更
+
+  $CHANGES
+
+  ---
+  このドラフトは main へのマージごとに自動更新されます（Publish するまでバージョンは動き続ける）。
+  Publish 後は GUI ターミナルで `./scripts/build.sh Release` → `gh release upload v<版数> dist/KonpeTools-<版数>-Release.zip --clobber`
+  で配布 zip を添付する（署名ビルドはローカルのみ・D-14）。

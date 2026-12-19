@@ -17,4 +17,7 @@ if [ "$CONFIG" = "Release" ]; then
   # ditto は署名・メタデータを保持したまま zip 化できる（zip コマンド/Finder 圧縮は事故る）
   ditto -c -k --keepParent "$APP" "dist/KonpeTools-$VER-Release.zip"
   echo "OK: dist/KonpeTools-$VER-Release.zip"
+  # ドラフト Release は Action が更新済み（D-14）。人が Publish したらこのコマンドで添付。
+  echo "次の手: Releases 画面で v$VER を Publish 後、"
+  echo "  gh release upload v$VER dist/KonpeTools-$VER-Release.zip --clobber"
 fi

@@ -1,0 +1,88 @@
+# PR に semver ラベルを自動付与し、採番の根拠が揃っているかを検証する。
+# 判定規則本体は .github/release-drafter.yml（konpetomoide 実測済みのポート。
+# 落とし穴コメントも引き継ぎ — 同じ失敗はしない）。手順: AGENTS.md「リリース」
+
+name: PR Labels
+
+on:
+  pull_request:
+    # autolabeler が対応するイベント + ラベル付け替えにも反応させる。
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
+
+# default token は読み取りのみ。ラベル書き込みはジョブ単位で付与する。
+permissions:
+  contents: read
+
+jobs:
+  autolabel:
+    name: semver ラベルを自動付与
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    # ジョブ単位の permissions は workflow レベルを**置き換える**（加算ではない）。
+    # pull-requests: write だけ書くと contents が消え、release-drafter が設定を
+    # 読めずに「Resource not accessible by integration」で落ちる。contents: read 必須。
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      # この run で付けたラベル（カンマ区切り）。下の check が採番根拠として数える。
+      labels: ${{ steps.autolabel.outputs.labels }}
+    steps:
+      # ブランチ名から semver:patch / semver:minor / skip-changelog を付ける。
+      # 既に付いたラベルは消さない（人が上書きできる状態を保つ）。
+      # 付けるラベルはリポジトリに**先に作ってある**こと（API はラベルを作らない。
+      # 存在しないと 422 でこのジョブが赤くなる）。
+      - name: Autolabel
+        id: autolabel
+        uses: release-drafter/release-drafter/autolabeler@v7
+
+  check:
+    name: 採番根拠の検証
+    # autolabel が付けたラベルを数えたいので直列（並列だと間に合わない）。
+    needs: autolabel
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # 設定が壊れていたらラベルの話はできない。YAML/スキーマ検証。
+      # ラベル snapshot 不一致で赤にしないため continue-on-error。
+      # config 読込失敗時だけ labels output が空になる（不一致では output は出る）。
+      - name: Check PR（release-drafter.yml の妥当性）
+        id: check
+        continue-on-error: true
+        uses: release-drafter/release-drafter/check-pr@v7
+      - name: 設定が読めないときだけ赤くする
+        if: steps.check.outputs.labels == ''
+        run: |
+          echo "::error::.github/release-drafter.yml が読めない / スキーマを通らない（上の Check PR のログに YAML とスキーマのエラーが出る）"
+          exit 1
+      # 採番根拠の有無の判定。konpetomoide 実測により:
+      # - check-pr はイベント payload のラベル snapshot しか見ないので、同じ run で
+      #   autolabeler が付けたラベルは見えない
+      # - autolabeler のラベル付与が起こす labeled イベントは新しい run を作らない
+      #   （GITHUB_TOKEN 起源は再発火防止）。「あとで緑に戻る」は起きない
+      # - payload を書き換えても runner がステップ前に書き戻すので無効
+      # → 数えるのは「payload のラベル + autolabeler がこの run で選んだラベル」。
+      - name: 採番根拠のラベルが付いているか
+        env:
+          PAYLOAD_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          AUTOLABELED: ${{ needs.autolabel.outputs.labels }}
+        run: |
+          given=$(jq -rn \
+            --argjson payload "${PAYLOAD_LABELS}" \
+            --arg autolabeled "$AUTOLABELED" \
+            '((($payload // []) + ($autolabeled | split(",") | map(select(. != "")))) | unique | .[])')
+          echo "payload=${PAYLOAD_LABELS} / autolabel=${AUTOLABELED:-（無し）}"
+          echo '採番根拠に数えるラベル:'
+          if [ -n "${given}" ]; then
+            echo "${given}" | sed 's/^/  - /'
+          else
+            echo '  - （無し）'
+          fi
+          if echo "${given}" | grep -Exq 'semver:(major|minor|patch)|skip-changelog'; then
+            echo '採番根拠あり'
+          else
+            echo "::error::採番根拠のラベルが無い。ブランチ名を fix/… feature/… docs/… 等にするか、人が semver:major|minor|patch か skip-changelog を付けてください"
+            exit 1

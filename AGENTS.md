@@ -24,6 +24,22 @@
 - 起動: `open build/Build/Products/Debug/KonpeTools.app`（LSUIElement。終了はメニューバーメニューから）
 - 共有 scheme `xcshareddata/xcschemes/KonpeTools.xcscheme` を置く（Core のローカルパッケージ依存が scheme ビルド記述を要するため。M0 で必要化した）
 
+# リリース（PR ラベル採番・D-14）
+
+開発はブランチ → PR → merge（main 直 push は採番対象外）。ブランチ名で semver ラベルが
+自動付与され（`fix/… chore/…` → patch・`feature/…` → minor・`docs/…` → 採番除外）、
+merge 時に GitHub Actions が次の版を採番して **pbxproj の `MARKETING_VERSION` を bump** し、
+ドラフト Release を更新する（`.github/`・konpetomoide の移植）。
+
+1. （作成時）PR に採番根拠のラベル。無いと `PR Labels` check が赤くなる
+2. merge → `Release` workflow が pbxproj bump + ドラフト更新（ビルドはしない）
+3. **人が** Releases 画面で Publish（ここでタグ `vX.Y.Z` 確定）
+4. GUI ターミナルで `./scripts/build.sh Release`（zip 名は pbxproj の版数＝タグと一致）
+5. `gh release upload vX.Y.Z dist/KonpeTools-X.Y.Z-Release.zip --clobber`
+
+ビルドが GitHub Actions でできないのは正式署名が login 鍵束を要するため（kb-signing-tcc）。
+`CURRENT_PROJECT_VERSION` は bump しない（App Store 配布なし）。
+
 # 設計規則
 
 - **依存方向は macOS シェル → `KonpeToolsCore` の一方向だけ**。Core 側からシェルを

@@ -16,6 +16,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-launchagent.md` — LaunchAgent 常駐化（launchctl 運用・ドメインの話）
 - `doc/kb-window-tiling.md` — ウィンドウタイルの落とし穴（**AX 座標は左上原点**で NSScreen と逆 等）
 - `doc/kb-hotkey-recorder.md` — Carbon ホットキーとショートカット録音（録音中の退避・? 表示・clamp）
+- `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14）
 
 > 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
 
@@ -32,6 +33,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M5 ウィンドウタイル（半分・4 隅・最大化・画面間・ドラッグで浮元へ） | kb-window-tiling / DESIGN D-13 | ✅（2026-12-19 ユーザー実機確認 OK。方向・一発適用・最大化↔復元・ドラッグ中即時復帰まで。ドラッグ復帰は実機 3 報で「即時」に改良。フルスクリーン no-op は安全側で明示未確認） |
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
 | M6 設定画面タブ化・タイルショートカット変更可能化 | kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。タブ 2 枚・9 キー変更可・既定戻し・衝突ロールバック・再起動維持。録音中は全局キー退避。? 表示/レイアウト指摘は修正済） |
+| R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` | 🚧（GitHub 側ファイル実装済。ラベル作成とテスト PR での実機検証待ち） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る
