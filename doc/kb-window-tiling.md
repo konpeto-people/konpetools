@@ -11,7 +11,7 @@
 - 対策（TilingCenter の形）: **内部計算を AX 空間で統一**する。
   - `NSScreen.visibleFrame` → AX 空間は `y' = primaryHeight - (vf.minY + vf.height)`
     （`primaryHeight` = `NSScreen.screens[0].frame.height`、メニューバー側画面の高さ）
-  - 画面選択（contains 判定）だけ Cocoa 空間でやり、窗口は AX→Cocoa に反転して当てる
+  - 画面選択（contains 判定）だけ Cocoa 空間でやり、ウィンドウ枠は AX→Cocoa に反転して当てる
   - Core の `UnitRect`（y=上起点）は AX と同じ向きなので規格化/逆変換は反転不要で素直
 
 ## その他の AX タイルの実測メモ
