@@ -2,25 +2,16 @@ import XCTest
 
 @testable import KonpeToolsCore
 
-/// Tiling の純ロジックテスト（循環・照合許容・矩形表の対称）。
+/// Tiling の純ロジックテスト（矩形表の敷き詰め・照合許容・タイル判定）。
 final class TilingTests: XCTestCase {
-    func test左列は半分か_ら2分3の1分3へ周回する() {
-        let cycle = Tiling.leftCycle
-        // 頭（新しいウィンドウ等、どこにも一致しない）は半分から。
-        let fresh = UnitRect(x: 0.1, y: 0.2, w: 0.4, h: 0.5)
-        XCTAssertEqual(Tiling.next(in: cycle, window: fresh), .leftHalf)
-        XCTAssertEqual(Tiling.next(in: cycle, window: Tile.leftHalf.unit), .leftTwoThirds)
-        XCTAssertEqual(Tiling.next(in: cycle, window: Tile.leftTwoThirds.unit), .leftThird)
-        XCTAssertEqual(Tiling.next(in: cycle, window: Tile.leftThird.unit), .leftHalf)
-    }
-
-    func test右列は左列の左右対称() {
-        XCTAssertEqual(Tiling.next(in: Tiling.rightCycle, window: Tile.rightHalf.unit), .rightTwoThirds)
-        XCTAssertEqual(Tiling.next(in: Tiling.rightCycle, window: Tile.rightTwoThirds.unit), .rightThird)
-        XCTAssertEqual(Tile.rightThird.unit.x + Tile.rightThird.unit.w, 1, accuracy: 0.000001)
-        // 2/3 列は逆端から 1/3 の位置に始まる（隙間なく並ぶ）。
-        XCTAssertEqual(Tile.rightTwoThirds.unit.x, 1.0 / 3.0, accuracy: 0.000001)
-        XCTAssertEqual(Tile.leftTwoThirds.unit.w + Tile.rightThird.unit.w, 1, accuracy: 0.000001)
+    func test半分と四分の矩形は画面を隙間なく敷く() {
+        XCTAssertEqual(Tile.leftHalf.unit.w + Tile.rightHalf.unit.w, 1, accuracy: 0.000001)
+        XCTAssertEqual(Tile.topLeft.unit.x + Tile.topLeft.unit.w, Tile.topRight.unit.x, accuracy: 0.000001)
+        XCTAssertEqual(Tile.topLeft.unit.y + Tile.topLeft.unit.h, Tile.bottomLeft.unit.y, accuracy: 0.000001)
+        XCTAssertEqual(Tile.bottomRight.unit.x + Tile.bottomRight.unit.w, 1, accuracy: 0.000001)
+        XCTAssertEqual(Tile.bottomRight.unit.y + Tile.bottomRight.unit.h, 1, accuracy: 0.000001)
+        // 半分は上下余裕なし（全高）。
+        XCTAssertEqual(Tile.leftHalf.unit.h, 1, accuracy: 0.000001)
     }
 
     func test許容内なら一致_外れたら不一致() {
@@ -28,6 +19,12 @@ final class TilingTests: XCTestCase {
         XCTAssertTrue(Tiling.matches(nudged, .leftHalf))
         let moved = UnitRect(x: 0.05, y: 0, w: 0.5, h: 1)
         XCTAssertFalse(Tiling.matches(moved, .leftHalf))
+    }
+
+    func testタイル位置の判定() {
+        XCTAssertTrue(Tiling.isTiled(Tile.topLeft.unit))
+        XCTAssertTrue(Tiling.isTiled(Tile.maximized.unit))
+        XCTAssertFalse(Tiling.isTiled(UnitRect(x: 0.1, y: 0.2, w: 0.4, h: 0.5)))
     }
 
     func test最大化判定は使用領域いっぱい() {

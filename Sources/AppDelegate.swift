@@ -10,12 +10,18 @@ private enum HistoryToggleShortcut {
     static let display = "⌥⌘V"
 }
 
-/// ウィンドウタイルのホットキー既定（M5）。**ここだけに置く**（履歴キーと同様の作法）。
-/// ⌘⌥ 矢印は Finder の戻る/進むと衝突するため ⌃⌥ 系（Rectangle も同じ選択。plan 参照）。
-/// 当面は固定で設定 UI なし — 実運用で使ってみて必要になったら M 次で設定化。
+/// ウィンドウタイルのホットキー既定（**ユーザー指定 2026-12-19・D-13**）。ここだけに置く。
+/// ⌘ 矢印の直取りは ⌘←/→（行頭/行末カーソル）等のテキスト編集を全アプリから奪う代償を
+/// ユーザーが自覚のうえ選択。他アプリのグローバルキーと衝突したら failedIDs に出る。
 private enum TilingShortcuts {
-    static let baseModifiers = UInt32(controlKey | optionKey)
-    static let displayModifiers = UInt32(controlKey | optionKey | shiftKey)
+    /// 左右半分・最大化（⌘←/→/↑）。
+    static let half = UInt32(cmdKey)
+    /// 上側 1/4（⌘⌃←/→）。
+    static let topQuarter = UInt32(cmdKey | controlKey)
+    /// 下側 1/4（⌘⇧←/→）。
+    static let bottomQuarter = UInt32(cmdKey | shiftKey)
+    /// ディスプレイ間移動（⌃⌥⇧←/→・指定リスト外なので従来のまま維持）。
+    static let crossDisplay = UInt32(controlKey | optionKey | shiftKey)
 }
 
 /// KonpeTools のシェル本体。NSStatusItem・モジュール登録・ホットキー・設定結線を持つ。
@@ -92,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(openPastePermissionSettings), keyEquivalent: ""
         )
         // ウィンドウタイル（M5）の使い方表示。静的（権限は⌘Vと同一なので項目は兼ねる）。
-        menu.addItem(withTitle: "タイル: ⌃⌥←/→ 列 / ⌃⌥↑ 最大化 / ⌃⌥⇧←/→ 画面移動",
+        menu.addItem(withTitle: "タイル: ⌘←/→ 半・⌘⌃←/→ 上1/4・⌘⇧←/→ 下1/4・⌘↑ 最大化",
                      action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -125,21 +131,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// ウィンドウタイルのホットキー 5 本（既定固定）。衝突した id は failedIDs に出る。
+    /// ウィンドウタイルのホットキー（ユーザー指定 2026-12-19・D-13）。衝突した id は failedIDs に出る。
     private func applyTilingHotkeys() {
-        _ = hotKeys.register(id: "tile-left", keyCode: UInt32(kVK_LeftArrow), modifiers: TilingShortcuts.baseModifiers) { [weak self] in
-            self?.tiling.cycle(Tiling.leftCycle)
+        let tiles: [(id: String, keyCode: UInt32, mods: UInt32, tile: Tile)] = [
+            ("tile-left", UInt32(kVK_LeftArrow), TilingShortcuts.half, .leftHalf),
+            ("tile-right", UInt32(kVK_RightArrow), TilingShortcuts.half, .rightHalf),
+            ("tile-max", UInt32(kVK_UpArrow), TilingShortcuts.half, .maximized),
+            ("tile-top-left", UInt32(kVK_LeftArrow), TilingShortcuts.topQuarter, .topLeft),
+            ("tile-bottom-left", UInt32(kVK_LeftArrow), TilingShortcuts.bottomQuarter, .bottomLeft),
+            ("tile-top-right", UInt32(kVK_RightArrow), TilingShortcuts.topQuarter, .topRight),
+            ("tile-bottom-right", UInt32(kVK_RightArrow), TilingShortcuts.bottomQuarter, .bottomRight),
+        ]
+        for entry in tiles {
+            _ = hotKeys.register(id: entry.id, keyCode: entry.keyCode, modifiers: entry.mods) { [weak self] in
+                if entry.tile == .maximized {
+                    self?.tiling.toggleMaximize()  // ⌘↑ は再押下でタイル前へ復元
+                } else {
+                    self?.tiling.apply(entry.tile)
+                }
+            }
         }
-        _ = hotKeys.register(id: "tile-right", keyCode: UInt32(kVK_RightArrow), modifiers: TilingShortcuts.baseModifiers) { [weak self] in
-            self?.tiling.cycle(Tiling.rightCycle)
-        }
-        _ = hotKeys.register(id: "tile-max", keyCode: UInt32(kVK_UpArrow), modifiers: TilingShortcuts.baseModifiers) { [weak self] in
-            self?.tiling.toggleMaximize()
-        }
-        _ = hotKeys.register(id: "tile-next-display", keyCode: UInt32(kVK_RightArrow), modifiers: TilingShortcuts.displayModifiers) { [weak self] in
+        // ディスプレイ間移動（指定リストになかったので従来キーを維持）。
+        _ = hotKeys.register(id: "tile-next-display", keyCode: UInt32(kVK_RightArrow), modifiers: TilingShortcuts.crossDisplay) { [weak self] in
             self?.tiling.sendToDisplay(offset: 1)
         }
-        _ = hotKeys.register(id: "tile-prev-display", keyCode: UInt32(kVK_LeftArrow), modifiers: TilingShortcuts.displayModifiers) { [weak self] in
+        _ = hotKeys.register(id: "tile-prev-display", keyCode: UInt32(kVK_LeftArrow), modifiers: TilingShortcuts.crossDisplay) { [weak self] in
             self?.tiling.sendToDisplay(offset: -1)
         }
     }
