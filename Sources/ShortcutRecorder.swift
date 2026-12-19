@@ -101,13 +101,30 @@ final class ShortcutRecorder: NSButton {
         return carbon
     }
 
-    /// 表示文字列（Apple HIG の順: ⌃⌥⇧⌘ + 大文字キー）。
+    /// 表示文字列（Apple HIG の順: ⌃⌥⇧⌘ + キー）。
     private static func displayString(modifiers: NSEvent.ModifierFlags, key: Character) -> String {
         var text = ""
         if modifiers.contains(.control) { text += "⌃" }
         if modifiers.contains(.option) { text += "⌥" }
         if modifiers.contains(.shift) { text += "⇧" }
         if modifiers.contains(.command) { text += "⌘" }
-        return text + String(key).uppercased()
+        return text + keySymbol(key)
+    }
+
+    /// 特殊キー → 記号。矢印キー等の charactersIgnoringModifiers は私的領域コード（0xF7xx）で、
+    /// そのまま表示するとグリフがなく「?」になる（実測）。未収録のキーは大文字化フォールバック。
+    private static func keySymbol(_ key: Character) -> String {
+        switch key.unicodeScalars.first?.value ?? 0 {
+        case 0xF700: return "↑"  // NSUpArrowFunctionKey
+        case 0xF701: return "↓"  // NSDownArrowFunctionKey
+        case 0xF702: return "←"  // NSLeftArrowFunctionKey
+        case 0xF703: return "→"  // NSRightArrowFunctionKey
+        case 0xF728: return "⌦"  // 前方削除
+        case 0x7F: return "⌫"    // Backspace
+        case 0x0D, 0x03: return "↩"  // Return
+        case 0x09: return "⇥"  // Tab
+        case 0x20: return "␣"  // Space
+        default: return String(key).uppercased()
+        }
     }
 }
