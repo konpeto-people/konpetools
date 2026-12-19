@@ -13,11 +13,14 @@ public struct UnitRect: Equatable, Sendable {
     }
 }
 
-/// 標準タイル配置（ユーザー指定 2026-12-19・D-13）: 左右半分（上下余裕なし全高）と 4 隅 1/4 と最大化。
+/// 標準タイル配置（ユーザー指定 2026-12-19・D-13 / D-15）: 左右半分（上下余裕なし全高）と
+/// 4 隅 1/4 と最大化、縦 1/3・2/3（全高。D-15 で追加、既定キーなし・メニューから）。
 public enum Tile: Equatable, Sendable, CaseIterable {
     case leftHalf, rightHalf
     case topLeft, topRight, bottomLeft, bottomRight
     case maximized
+    case leftThird, centerThird, rightThird
+    case leftTwoThirds, rightTwoThirds
 
     /// 規格化矩形（y=上起点）。
     public var unit: UnitRect {
@@ -29,6 +32,11 @@ public enum Tile: Equatable, Sendable, CaseIterable {
         case .bottomLeft: return UnitRect(x: 0, y: 0.5, w: 0.5, h: 0.5)
         case .bottomRight: return UnitRect(x: 0.5, y: 0.5, w: 0.5, h: 0.5)
         case .maximized: return UnitRect(x: 0, y: 0, w: 1, h: 1)
+        case .leftThird: return UnitRect(x: 0, y: 0, w: 1.0 / 3.0, h: 1)
+        case .centerThird: return UnitRect(x: 1.0 / 3.0, y: 0, w: 1.0 / 3.0, h: 1)
+        case .rightThird: return UnitRect(x: 2.0 / 3.0, y: 0, w: 1.0 / 3.0, h: 1)
+        case .leftTwoThirds: return UnitRect(x: 0, y: 0, w: 2.0 / 3.0, h: 1)
+        case .rightTwoThirds: return UnitRect(x: 1.0 / 3.0, y: 0, w: 2.0 / 3.0, h: 1)
         }
     }
 }
