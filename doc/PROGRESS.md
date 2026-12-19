@@ -36,7 +36,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
 | M6 設定画面タブ化・タイルショートカット変更可能化 | kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。タブ 2 枚・9 キー変更可・既定戻し・衝突ロールバック・再起動維持。録音中は全局キー退避。? 表示/レイアウト指摘は修正済） |
 | R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` / kb-release-drafter | 🚧（GitHub 側実測緑: ラベル自動付与・check・bump commit・ドラフト v0.1.1 まで確認。残は Publish→ビルド→zip 添付のクローズ。ユーザー判断でリファクタリング後の v0.1.1 出時に実施） |
-| R3 ソース重複の調査と解消（duplicate-code-cleanup） | `doc/plan-duplicate-code-cleanup.md` | 🚧（フェーズ 1 調査中。一覧表提示 → ユーザー番号指定 → フェーズ 2 修正） |
+| R3 ソース重複の調査と解消（duplicate-code-cleanup） | `doc/plan-duplicate-code-cleanup.md` | 🚧（一覧表 14 件提示 → ユーザー指定の 11 件（#1〜3・5〜12）を 1 番号 1 コミットで修正済。#4・13・14 は対象外指定。各コミット build-check 緑・Core swift test 22 件緑。**ユーザーの実機確認待ち**） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る
