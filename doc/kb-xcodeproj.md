@@ -50,4 +50,6 @@ M0 足場で実測した制約と落とし穴。コマンドの正は README と
 - ローカルパッケージは `XCLocalSwiftPackageReference`（`relativePath = Core`）+
   `XCSwiftPackageProductDependency`（productName のみ）+
   アプリターゲットの `packageProductDependencies` + Frameworks の `PBXBuildFile`（`productRef`）の 4 点セット
+- `XCLocalSwiftPackageReference` の relativePath は**プロジェクト基準**。
+  プロジェクトごとディレクトリを動かす（worktree 含む）と参照が切れる
 - Xcode で開くと pbxproj / scheme が書き換えることがある。開いたら毎回ビルド再確認（plan のリスクどおり。未実施なら開かない）

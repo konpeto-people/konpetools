@@ -28,3 +28,21 @@
   署名切替時に消える）。M0-M3 は権限 0 個だったので消えるものは無い
 - 許可は bundle ID + 署名 ID（TeamID）紐付。team `5VYPKFVQYU` で許可を取ったら
   以降この team で署名し続ける（ad-hoc ビルドで上書き運用しない）
+- 許可後、ad-hoc 時代の TCC 残骸（同じ bundle ID の古いエントリ）があれば消してから許可する
+
+## 他 Mac への配布（公証なし・R1 実測 2026-12-19）
+
+- **非 sandbox + Apple Development 署名**なら、provisioning 無しで**どの Mac でも起動できる**。
+  ヒンジは非 sandbox。将来 App Sandbox を足すとこの口は壊れる（そのとき Developer ID を再考）
+- **Apple Development では公証（notarization）できない**（公証は Developer ID が必要）。
+  自前機械间は公証なし運用でよい:
+  - **quarantine の付かない経路**で渡す: AirDrop / scp / rsync。
+    ブラウザ DL・メール添付は未公証なので Gatekeeper に弾かれる。
+    「破損している」と出たら `xattr -dr com.apple.quarantine <app>`
+  - `spctl --assess` が未公証を rejectするのは仕様。機械検証は
+    `codesign -dv`（TeamIdentifier 確認）と `codesign --verify`（鍵不要でどのシェルでも可）
+- 配布 zip は **`ditto -c -k --keepParent`**（署名・メタデータを保持）。
+  zip コマンドや Finder 圧縮は署名を壊すことがある。解凍後に `codesign --verify` で保住を確認
+- 権限は機械単位（TCC）: 配布先では必ず改めてアクセシビリティを許可する。
+  bundle ID + 署名 ID が同じなので「許可の型」はどの機械でも同じ手順
+- 一般配布したくなったら Developer ID 証明書 + notarytool を別計画に起こす

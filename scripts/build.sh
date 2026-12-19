@@ -2,7 +2,7 @@
 # 正式署名ビルド。login 鍵束の鍵が使える **GUI セッション（Terminal.app）でのみ**成功する
 # （開発シェルは launchd System domain で鍵束を使えない — doc/kb-signing-tcc.md）。
 # 使い方: GUI の Terminal.app で `./scripts/build.sh`（既定 Debug）
-#         `./scripts/build.sh Release` なら dist/ に配布用 zip も作る（doc/plan-r1-release-portable.md）
+#         `./scripts/build.sh Release` なら dist/ に配布用 zip も作る（配布の作法: doc/kb-signing-tcc.md）
 set -e
 cd "$(dirname "$0")/.."
 CONFIG="${1:-Debug}"
