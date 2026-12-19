@@ -48,10 +48,7 @@ final class HotKeyCenter: @unchecked Sendable {
         let numericID = nextID
         nextID += 1
 
-        var ref: EventHotKeyRef?
-        let hotKeyID = EventHotKeyID(signature: signature, id: numericID)
-        let status = RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetEventDispatcherTarget(), 0, &ref)
-        guard status == noErr, let ref else {
+        guard let ref = registerCarbonKey(carbonID: numericID, keyCode: keyCode, modifiers: modifiers) else {
             failedIDs.append(id)
             return false
         }
@@ -92,12 +89,9 @@ final class HotKeyCenter: @unchecked Sendable {
         guard isSuspended else { return }
         for numericID in entries.keys {
             guard var entry = entries[numericID], entry.ref == nil else { continue }
-            var ref: EventHotKeyRef?
-            let hotKeyID = EventHotKeyID(signature: signature, id: entry.carbonID)
-            let status = RegisterEventHotKey(
-                entry.keyCode, entry.modifiers, hotKeyID, GetEventDispatcherTarget(), 0, &ref
-            )
-            if status == noErr {
+            if let ref = registerCarbonKey(
+                carbonID: entry.carbonID, keyCode: entry.keyCode, modifiers: entry.modifiers
+            ) {
                 entry.ref = ref
                 failedIDs.removeAll { $0 == entry.id }
             } else if !failedIDs.contains(entry.id) {
@@ -106,6 +100,16 @@ final class HotKeyCenter: @unchecked Sendable {
             entries[numericID] = entry
         }
         isSuspended = false
+    }
+
+    /// `RegisterEventHotKey` 1 件分（`register` の初回登録と `resumeAll` の再登録で共有）。
+    /// 成功で `EventHotKeyRef`、失敗（他アプリ衝突等）で nil。成否の扱い（failedIDs 等）は呼び出し側。
+    private func registerCarbonKey(carbonID: UInt32, keyCode: UInt32, modifiers: UInt32) -> EventHotKeyRef? {
+        var ref: EventHotKeyRef?
+        let hotKeyID = EventHotKeyID(signature: signature, id: carbonID)
+        let status = RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetEventDispatcherTarget(), 0, &ref)
+        guard status == noErr else { return nil }
+        return ref
     }
 
     /// 全登録の状態を 1 行で（メニュー表示用）。
