@@ -128,11 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for binding in TilingShortcuts.bindings where Self.isTopLevel(binding) {
             menu.addItem(makeTileItem(binding))
         }
-        menu.addItem(.separator())
-        // 「ウィンドウタイル」サブメニュー（D-15）: 残りのタイル操作。項目 = 間取りミニ図 +
-        // ラベル（実効キーの追記表示は廃止・ユーザー指示 2026-12-19）。ステータスメニューは
+        // 残りのタイル操作は「その他…」サブメニュー（D-15。名称変更・区切り線なしは
+        // ユーザー指示 2026-12-19）。項目 = 間取りミニ図 + ラベル。ステータスメニューは
         // フォーカスを奪わないので、クリックすると作業中の frontmost ウィンドウにそのまま効く。
-        let tileMenuItem = menu.addItem(withTitle: "ウィンドウタイル", action: nil, keyEquivalent: "")
+        let tileMenuItem = menu.addItem(withTitle: "その他…", action: nil, keyEquivalent: "")
         let tileMenu = NSMenu()
         for binding in TilingShortcuts.bindings where !Self.isTopLevel(binding) {
             tileMenu.addItem(makeTileItem(binding))
@@ -219,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// メニュー最上位に置くか。縦 1/3・2/3 系は既定キーなしでメニューが唯一の導線なので
-    /// 直置き、それ以外は「ウィンドウタイル」サブメニューへ（ユーザー指示 2026-12-19）。
+    /// 直置き、それ以外は「その他…」サブメニューへ（ユーザー指示 2026-12-19）。
     private static func isTopLevel(_ binding: TilingShortcuts.Binding) -> Bool {
         switch binding.kind {
         case .tile(let tile):
@@ -267,39 +266,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 22×15 の枠に cols×rows の仕切りセルを描く。`UnitRect` は y=上起点、
     /// 描画コンテキストは左下原点なのでセル行だけ反転して置く。
+    /// ** bitmap に先行ラスタライズ**して持たせる（lazy な drawingHandler 版は
+    /// ステータスメニューで空白表示になることを実機で確認 2026-12-19）。
+    /// template にするとメニューハイライト（青背景）で自動反転する。
     private static func tileDiagram(_ unit: UnitRect, cols: Int, rows: Int) -> NSImage {
-        let image = NSImage(size: NSSize(width: 22, height: 15), flipped: false) { _ in
-            let outer = CGRect(x: 1, y: 1, width: 20, height: 13)
-            let border = NSBezierPath(roundedRect: outer, xRadius: 2, yRadius: 2)
-            border.lineWidth = 1.3
-            NSColor.black.withAlphaComponent(0.6).setStroke()
-            border.stroke()
-            let field = outer.insetBy(dx: 2.2, dy: 2.2)
-            let gap: CGFloat = 1.3
-            let cw = (field.width - gap * CGFloat(cols - 1)) / CGFloat(cols)
-            let ch = (field.height - gap * CGFloat(rows - 1)) / CGFloat(rows)
-            // unit が覆うセル範囲（端数浮動小数は丸めてセル番号へ。式を分解しないと
-            // コンパイラの型推論が詰まるので段階を分ける）。
-            let c0 = Int((unit.x * Double(cols)).rounded(.down))
-            let c1 = max(c0 + 1, Int(((unit.x + unit.w) * Double(cols)).rounded()))
-            let r0 = Int((unit.y * Double(rows)).rounded(.down))
-            let r1 = max(r0 + 1, Int(((unit.y + unit.h) * Double(rows)).rounded()))
-            for col in 0..<cols {
-                for row in 0..<rows {
-                    let cell = CGRect(
-                        x: field.minX + CGFloat(col) * (cw + gap),
-                        y: field.maxY - CGFloat(row) * (ch + gap) - ch,  // row 0 = 上段
-                        width: cw, height: ch
-                    )
-                    let active = col >= c0 && col < c1 && row >= r0 && row < r1
-                    NSColor.black.withAlphaComponent(active ? 0.95 : 0.18).setFill()
-                    NSBezierPath(roundedRect: cell, xRadius: 1, yRadius: 1).fill()
-                }
-            }
-            return true
-        }
+        let size = NSSize(width: 22, height: 15)
+        let image = NSImage(size: size)
+        let scale = 2  // Retina でぼやけないよう実ピクセルは 2 倍
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return image }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        drawTileDiagram(unit, cols: cols, rows: rows)
+        NSGraphicsContext.restoreGraphicsState()
+        image.addRepresentation(rep)
         image.isTemplate = true
         return image
+    }
+
+    /// 現グラフィックコンテキスト（左下原点）への描画本体。
+    private static func drawTileDiagram(_ unit: UnitRect, cols: Int, rows: Int) {
+        let outer = CGRect(x: 1, y: 1, width: 20, height: 13)
+        let border = NSBezierPath(roundedRect: outer, xRadius: 2, yRadius: 2)
+        border.lineWidth = 1.3
+        NSColor.black.withAlphaComponent(0.8).setStroke()
+        border.stroke()
+        let field = outer.insetBy(dx: 2.2, dy: 2.2)
+        let gap: CGFloat = 1.3
+        let cw = (field.width - gap * CGFloat(cols - 1)) / CGFloat(cols)
+        let ch = (field.height - gap * CGFloat(rows - 1)) / CGFloat(rows)
+        // unit が覆うセル範囲（端数浮動小数は丸めてセル番号へ。式を分解しないと
+        // コンパイラの型推論が詰まるので段階を分ける）。
+        let c0 = Int((unit.x * Double(cols)).rounded(.down))
+        let c1 = max(c0 + 1, Int(((unit.x + unit.w) * Double(cols)).rounded()))
+        let r0 = Int((unit.y * Double(rows)).rounded(.down))
+        let r1 = max(r0 + 1, Int(((unit.y + unit.h) * Double(rows)).rounded()))
+        for col in 0..<cols {
+            for row in 0..<rows {
+                let cell = CGRect(
+                    x: field.minX + CGFloat(col) * (cw + gap),
+                    y: field.maxY - CGFloat(row) * (ch + gap) - ch,  // row 0 = 上段
+                    width: cw, height: ch
+                )
+                let active = col >= c0 && col < c1 && row >= r0 && row < r1
+                // 活性=黒塗り / 非活性=薄色。薄色は薄すぎるとメニューでinvisibleになるので下限を確保。
+                NSColor.black.withAlphaComponent(active ? 0.95 : 0.28).setFill()
+                NSBezierPath(roundedRect: cell, xRadius: 1, yRadius: 1).fill()
+            }
+        }
     }
 
     /// タイルホットキー発火の dispatch（動作はキー表の Kind が持つ）。
