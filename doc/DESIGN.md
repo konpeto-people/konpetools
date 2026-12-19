@@ -47,7 +47,7 @@ Sources/         ← macOS シェル（AppKit。Xcode プロジェクトの同�
 | `MacPasteboard` | シェル | NSPasteboard + changeCount ポーリング（D-5） |
 | `HistoryPanel` | シェル | 履歴一覧オーバーレイ（数字選択 / クリックで貼付板へ）。ベースレス nonactivating + `NSVisualEffectView(hudWindow)` の半透明ガラス。行は centerY 固定でマージン対称（2026-12-17 見た目改善） |
 | `PasteEngine` | シェル | 選択履歴をペーストボードへ戻し CGEvent で ⌘V |
-| `TilingCenter` | シェル | （M5）AX position/size でタイル。レイアウト表・循環・ディスプレイ間 |
+| `TilingCenter` | シェル | （M5）AX position/size でタイル（左右半分・4 隅・最大化↔復元・ディスプレイ間・ドラッグ中浮元復帰）。矩形表/照合は Core `Tiling`。AX 座標は左上原点（kb-window-tiling） |
 | `LaunchAgent` | シェル | `~/Library/LaunchAgents/app.konpeto.konpetools.plist` の install/uninstall |
 
 ## iPadOS の現実（D-7/D-8 の前提。2026-12-17 調査）

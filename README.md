@@ -5,8 +5,10 @@ macOS 常駐の**自前ユーティリティ・スイーツアプリ**。メニ�
 
 - **クリップボード履歴**: 裏でテキスト履歴を記録。⌘⌥V で履歴を出して選ぶと
   そのまま入力欄に入る（⌘V 自動送出。権限が無い環境では戻すだけ）
-- **ウィンドウタイル**（予定）: ショートカットでウィンドウを Rectangle 風にタイル表示。
-  ネイティブタイルの穴（3 分割以上・ディスプレイ間・循環）を厚くする
+- **ウィンドウタイル**: ⌘←/→ 左右半分・⌘⌃←/→ 上 1/4・⌘⇧←/→ 下 1/4・⌘↑ 最大化↔復元・
+  ⌃⌥⇧←/→ ディスプレイ間。タイル済み窓をドラッグするとドラッグ中に浮元のサイズへ戻る。
+  ⚠ ⌘ 系はグローバル奪取のため、そのキーのテキスト編集操作（行頭/行末・範囲選択等）は
+  全アプリで使えなくなる（自覚済の選択。`doc/DESIGN.md` D-13）
 
 **外部依存ゼロ・ネイティブ API だけ。軽量と安定を最優先。**
 
@@ -21,11 +23,14 @@ macOS 常駐の**自前ユーティリティ・スイーツアプリ**。メニ�
 
 ## ビルド / 実行
 
+**正式署名の運用ビルドは GUI セッション（Terminal.app）で `./scripts/build.sh`**
+（開発シェルは login 鍵束を使えない。知見: `doc/kb-signing-tcc.md`）。
+`Release` を付けると `dist/` に配布用 zip も出る（`./scripts/build.sh Release`）。
+
 ```bash
-# ビルド（共有 scheme 経由必須。-target だと Core パッケージが解決できない。
-# 知見: doc/kb-xcodeproj.md）
+# コンパイル検証だけ（署名なしで可。build/ を傷つけないよう build-check/ に行わせる）
 xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration Debug \
-  -derivedDataPath build build
+  -derivedDataPath build-check CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" build
 
 # 共有コアのテスト
 swift test --package-path Core
@@ -36,5 +41,6 @@ open build/Build/Products/Debug/KonpeTools.app
 
 ## 状態
 
-M4 まで実装。クリップボード履歴は「⌘⌥V → 選ぶ → **自動で入力**（権限取得済・2026-12-19）」、
-LaunchAgent で常駐。以降は `doc/PROGRESS.md` を見る。
+M5 まで実装。クリップボード履歴は「⌘⌥V → 選ぶ → **自動で入力**」、
+ウィンドウタイルは「⌘ 矢印系で半分/4 隅/最大化・ドラッグで浮元へ」（権限取得済・2026-12-19 実機）。
+LaunchAgent で常駐・Release zip で他 Mac へ配布可。以降は `doc/PROGRESS.md` を見る。
