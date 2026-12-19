@@ -40,13 +40,19 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
 
     /// パネルを閉じる（選択後・Esc・ホットキー再押下共用）。
     func close() {
-        NSEvent.removeMonitor(keyMonitor as Any)
-        keyMonitor = nil
+        removeKeyMonitor()
         panel?.orderOut(nil)
     }
 
     /// 赤ボタンで閉じられたときもキー監視を確実に外す（Esc・選択は close() 経由で外れる）。
     func windowWillClose(_ notification: Notification) {
+        removeKeyMonitor()
+    }
+
+    /// ローカルキー監視を外す（close と windowWillClose 共用。冪等）。
+    /// ※ windowWillClose から close() を呼ばない — orderOut まで走ると
+    /// 閉じ処理の再入になるため、外しだけ切り出している。
+    private func removeKeyMonitor() {
         NSEvent.removeMonitor(keyMonitor as Any)
         keyMonitor = nil
     }
