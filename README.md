@@ -42,7 +42,7 @@ open build/Build/Products/Debug/KonpeTools.app
 
 ## 状態
 
-M6 まで実装。クリップボード履歴は「⌘⌥V → 選ぶ → **自動で入力**」、
+M8 まで実装。クリップボード履歴は「⌘⌥V → 選ぶ → **自動で入力**」、
 ウィンドウタイルは「⌘ 矢印系で半分/4 隅/最大化（キーは設定画面で変更可）・ドラッグで浮元へ」
 （権限取得済・2026-12-19 実機）。LaunchAgent で常駐・Release zip で他 Mac へ配布可。
 以降は `doc/PROGRESS.md` を見る。
@@ -50,4 +50,26 @@ M6 まで実装。クリップボード履歴は「⌘⌥V → 選ぶ → **自�
 ## リリースの流儀
 
 開発はブランチ → PR（`fix/…` `feature/…` 等の prefixes で semver ラベル自動付与）。
-マージで GitHub が版数を採番し、配布 zip はローカル署名ビルドで添付する（`AGENTS.md`「リリース」）。
+マージで GitHub が版数を採番し、配布 zip はローカル署名ビルドで添付する。
+細目: `AGENTS.md`「リリース」/ `doc/kb-release-drafter.md`。
+
+**ドラフト Release → アップロード**（PR マージ後、この順）:
+
+1. **bump を受け取る**: Release workflow がドラフトを更新し、pbxproj の
+   `MARKETING_VERSION` を bump するコミットを main に入れる。`git pull` で取る
+   （取らないとビルドの版数＝zip 名がタグとズレる）
+2. **Publish**: 人が Releases 画面でドラフト `vX.Y.Z` を Publish（ここでタグ確定。GitHub はビルドしない）
+3. **署名 Release ビルド**（**GUI セッションの Terminal.app で**。開発シェルは login 鍵束が使えない）:
+
+   ```bash
+   git checkout main && git pull   # bump コミット入りを実行する
+   ./scripts/build.sh Release      # → dist/KonpeTools-X.Y.Z-Release.zip
+   ```
+
+4. **Release へ添付**:
+
+   ```bash
+   gh release upload vX.Y.Z dist/KonpeTools-X.Y.Z-Release.zip --clobber
+   ```
+
+配布先は quarantine の付かない経路（AirDrop / scp）限定・未公証（`doc/kb-signing-tcc.md`）。
