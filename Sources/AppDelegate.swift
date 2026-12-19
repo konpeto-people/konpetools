@@ -272,25 +272,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 22×15 の枠に cols×rows の仕切りセルを描く。`UnitRect` は y=上起点、
     /// 描画コンテキストは左下原点なのでセル行だけ反転して置く。
-    /// ** bitmap に先行ラスタライズ**して持たせる（lazy な drawingHandler 版は
-    /// ステータスメニューで空白表示になることを実機で確認 2026-12-19）。
-    /// template にするとメニューハイライト（青背景）で自動反転する。
+    /// lazy な drawingHandler 版（表示時に必要スケールで再ラスタライズ。この規模で
+    /// 省エネ差は計測不能）。以前の空白表示は bitmap/drawingHandler の問題ではなく
+    /// macOS 27 の既定画像抑制が真因（`preferredImageVisibility = .visible` で解消・
+    /// kb-menu-icons）。drawingHandler 版でも同じく表示されるかを実機検証中（2026-12-19）。
     private static func tileDiagram(_ unit: UnitRect, cols: Int, rows: Int) -> NSImage {
-        let size = NSSize(width: 22, height: 15)
-        let image = NSImage(size: size)
-        let scale = 2  // Retina でぼやけないよう実ピクセルは 2 倍
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ) else { return image }
-        rep.size = size
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        drawTileDiagram(unit, cols: cols, rows: rows)
-        NSGraphicsContext.restoreGraphicsState()
-        image.addRepresentation(rep)
+        let image = NSImage(size: NSSize(width: 22, height: 15), flipped: false) { _ in
+            Self.drawTileDiagram(unit, cols: cols, rows: rows)
+            return true
+        }
         image.isTemplate = true
         return image
     }
