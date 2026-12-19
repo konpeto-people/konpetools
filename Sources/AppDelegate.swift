@@ -25,7 +25,7 @@ enum TilingShortcuts {
 
     /// 1 キー分。id は保存・HotKeyCenter 共通の安定識別子（表示名が変わっても変えない）。
     /// keyCode/mods/display が nil = **既定キーなし**（D-15。メニューからは使えて、
-    /// キーが欲しい人だけ設定タブで録音する。全局キーの奪取を増やさないため）。
+    /// キーが欲しい人だけ設定タブで録音する。グローバルホットキーの奪取を増やさないため）。
     struct Binding {
         let id: String
         /// 設定 window での行ラベル。
@@ -73,7 +73,7 @@ enum TilingShortcuts {
 /// KonpeTools のシェル本体。NSStatusItem・モジュール登録・ホットキー・設定結線を持つ。
 ///
 /// M3: 設定（件数上限・ショートカット・ログイン時起動）と単一インスタンスガード。
-/// ⌘V の自動送出は D-10 により M4（正式署名之后）。ホットキーは `HotKeyCenter` 1 個（D-6）。
+/// ⌘V の自動送出は D-10 により M4（正式署名後）。ホットキーは `HotKeyCenter` 1 個（D-6）。
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューバーアイコン。
     private var statusItem: NSStatusItem!
