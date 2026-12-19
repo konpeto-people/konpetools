@@ -27,7 +27,7 @@ public struct AppSettings: @unchecked Sendable {
 
     // MARK: - 件数上限
 
-    /// 履歴件数上限。既定 `defaultMaxHistoryCount`。1...2000 に clamp。
+    /// 履歴件数上限。既定 `defaultMaxHistoryCount`。`maxHistoryCountRange` に clamp。
     /// （下限 1 — M3 実機で「5 に変えても反映されない」となった原因は旧下限 10 のクランプ。
     /// 検証で触りやすいよう小さい値を許す。実害ある値でもない）
     ///
@@ -36,20 +36,20 @@ public struct AppSettings: @unchecked Sendable {
     public var maxHistoryCount: Int {
         get {
             let raw = defaults.object(forKey: Key.maxHistoryCount) as? Int
-            return clamp(raw ?? Self.defaultMaxHistoryCount, 1, 2000)
+            return clamp(raw ?? Self.defaultMaxHistoryCount, Self.maxHistoryCountRange)
         }
-        nonmutating set { defaults.set(clamp(newValue, 1, 2000), forKey: Key.maxHistoryCount) }
+        nonmutating set { defaults.set(clamp(newValue, Self.maxHistoryCountRange), forKey: Key.maxHistoryCount) }
     }
 
     // MARK: - ポーリング間隔
 
-    /// ペーストボードポーリング間隔（秒）。既定 `defaultPollInterval`。0.2...5 に clamp。
+    /// ペーストボードポーリング間隔（秒）。既定 `defaultPollInterval`。`pollIntervalRange` に clamp。
     public var pollInterval: TimeInterval {
         get {
             let raw = defaults.object(forKey: Key.pollInterval) as? Double
-            return clamp(raw ?? Self.defaultPollInterval, 0.2, 5.0)
+            return clamp(raw ?? Self.defaultPollInterval, Self.pollIntervalRange)
         }
-        nonmutating set { defaults.set(clamp(newValue, 0.2, 5.0), forKey: Key.pollInterval) }
+        nonmutating set { defaults.set(clamp(newValue, Self.pollIntervalRange), forKey: Key.pollInterval) }
     }
 
     // MARK: - ショートカット（生整数。解釈はシェル — D-11）
@@ -113,8 +113,8 @@ public struct AppSettings: @unchecked Sendable {
 
     // MARK: - 補助
 
-    private func clamp<T: Comparable>(_ value: T, _ low: T, _ high: T) -> T {
-        min(max(value, low), high)
+    private func clamp<T: Comparable>(_ value: T, _ range: ClosedRange<T>) -> T {
+        min(max(value, range.lowerBound), range.upperBound)
     }
 
     /// 負数・型壊れ・範囲外は nil（= 未設定扱い）として救う。
@@ -137,6 +137,13 @@ public struct AppSettings: @unchecked Sendable {
 extension AppSettings {
     /// 履歴件数上限の既定値。JSON 全書き換え（D-4）が苦しくならない程度の余裕。
     public static let defaultMaxHistoryCount = 200
+
+    /// 履歴件数上限のユーザー設定可能域。**散在リテラル禁止（AGENTS.md）の集約置き** —
+    /// clamp（getter/setter）と設定 UI（stepper・手動 clamp）の双方がここを参照する。
+    public static let maxHistoryCountRange: ClosedRange<Int> = 1...2000
+
+    /// ペーストボードポーリング間隔の設定可能域（秒）。既定値 `defaultPollInterval` を含む。
+    public static let pollIntervalRange: ClosedRange<TimeInterval> = 0.2...5.0
 
     /// ペーストボードポーリング間隔の既定値（D-5。実証済みの 0.5s）。
     public static let defaultPollInterval: TimeInterval = 0.5

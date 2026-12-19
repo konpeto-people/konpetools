@@ -107,15 +107,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// タブ 1「クリップボード履歴」。件数上限・履歴ショートカット・ログイン時起動（M3 のまま）。
     private func historyContent() -> NSView {
-        // 件数上限: 数字フィールド + stepper（1〜2000、AppSettings 側でも clamp）。
+        // 件数上限: 数字フィールド + stepper（許容域は `AppSettings.maxHistoryCountRange`。AppSettings 側でも clamp）。
         // 入力中は controlTextDidChange で即反映、Enter / フォーカスアウトで正規化。
         let countLabel = NSTextField(labelWithString: "履歴の件数上限:")
         countField.alignment = .right
         countField.delegate = self
         countField.target = self
         countField.action = #selector(countFieldChanged)
-        stepper.minValue = 1
-        stepper.maxValue = 2000
+        stepper.minValue = Double(AppSettings.maxHistoryCountRange.lowerBound)
+        stepper.maxValue = Double(AppSettings.maxHistoryCountRange.upperBound)
         stepper.increment = 1
         stepper.target = self
         stepper.action = #selector(stepperChanged)
@@ -229,17 +229,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     // MARK: - アクション（変更即反映）
 
-    /// 入力中のリアルタイム反映。打っている途中の中途半端な値（空・0）は適用しない。
+    /// 入力中のリアルタイム反映。打っている途中の中途半端な値（空・下限未満）は適用しない。
     func controlTextDidChange(_ notification: Notification) {
         let raw = countField.integerValue
-        guard raw >= 1 else { return }
+        guard raw >= AppSettings.maxHistoryCountRange.lowerBound else { return }
         settings.maxHistoryCount = raw
         onMaxCountChange?(settings.maxHistoryCount)
     }
 
     /// Enter / フォーカスアウト時の正規化（clamp 結果をフィールドと stepper に戻す）。
     @objc private func countFieldChanged() {
-        let value = max(1, min(2000, countField.integerValue))
+        let range = AppSettings.maxHistoryCountRange
+        let value = min(max(countField.integerValue, range.lowerBound), range.upperBound)
         countField.integerValue = value
         stepper.integerValue = value
         settings.maxHistoryCount = value
