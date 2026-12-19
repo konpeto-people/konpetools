@@ -89,16 +89,6 @@ final class TilingCenter: Utility, @unchecked Sendable {
         apply(.maximized)
     }
 
-    /// 次の / 前のディスプレイへ送信（⌃⌥⇧←/→）。使用領域内の相対位置・サイズはそのまま。
-    /// 画面は周回（末尾の次は先頭）。1 画面しかなければ no-op。
-    func sendToDisplay(offset: Int) {
-        guard let current = currentContext() else { return }
-        let screens = NSScreen.screens
-        guard screens.count > 1, let now = screens.firstIndex(of: current.screen) else { return }
-        let destination = screens[(now + offset + screens.count) % screens.count]
-        setFrame(rect(for: current.normalized, in: axVisibleFrame(of: destination)), to: current.window)
-    }
-
     // MARK: - ドラッグ監視（タイル済み窓をドラッグしたらタイル前のサイズへ）
 
     private func startDragWatchIfNeeded() {
