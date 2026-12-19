@@ -74,7 +74,7 @@ public final class HistoryStore {
         if trimToMax() { save() }
     }
 
-    /// 件数超過なら尾（最古）を落として上限に収める。実際に列表が変わったか返す
+    /// 件数超過なら尾（最古）を落として上限に収める。実際にリストが変わったか返す
     /// （`add` は無条件 save、`updateMaxCount` は変化時のみ save — 現行挙動のまま共用）。
     @discardableResult
     private func trimToMax() -> Bool {

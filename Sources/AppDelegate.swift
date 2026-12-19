@@ -118,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         hotKeyStatusItem = menu.addItem(withTitle: hotkeyStatusText(), action: nil, keyEquivalent: "")
         menu.addItem(.separator())
-        // ローカルショートカットの表示。実運用の全局キーは Carbon 側（这里是同一値に同期する）。
+        // ローカルショートカットの表示。実運用のグローバルホットキーは Carbon 側（ここは同一値に同期する）。
         showHistoryItem = menu.addItem(
             withTitle: "履歴を表示…", action: #selector(showHistory), keyEquivalent: "v"
         )
@@ -284,7 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 保存済み表示（"⌥⌘V"）からメニュー項目の keyEquivalent / 修飾キーを同期する。
-    /// 全局キーは Carbon が持つので、メニューのそれは「同じ値に見せるため」の表示同期。
+    /// グローバルホットキーは Carbon が持つので、メニューのそれは「同じ値に見せるため」の表示同期。
     /// 記号⇔修飾キーの対応は `ShortcutRecorder.modifierSymbols`（単一のデータ源）を使う。
     private func syncMenuShortcutDisplay() {
         var mask: NSEvent.ModifierFlags = []

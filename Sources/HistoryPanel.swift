@@ -105,7 +105,7 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         glass.layer?.cornerRadius = 14
         glass.layer?.masksToBounds = true
 
-        // ヘッダ: 左にタイトル、右に操作ヒント。列表のじゃまをしない小さな行。
+        // ヘッダ: 左にタイトル、右に操作ヒント。リストのじゃまをしない小さな行。
         let header = NSTextField(labelWithString: "履歴")
         header.font = .systemFont(ofSize: 13, weight: .semibold)
         let hint = NSTextField(labelWithString: "数字で選択・Enter・Esc / 外クリックで閉じる")

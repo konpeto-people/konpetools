@@ -16,13 +16,13 @@ enum LaunchAgent {
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
 
-    /// ログイン時起動が有効か（plist が実在するか）。launchctl の状態ではなく文件的な在籍を見る。
+    /// ログイン時起動が有効か（plist が実在するか）。launchctl の状態ではなく、ファイルとして存在しているかを見る。
     static var isInstalled: Bool {
         FileManager.default.fileExists(atPath: plistURL.path)
     }
 
     /// plist を書き、現在の GUI ドメインに登録する。冪等 — 既存登録は bootout してから bootstrap。
-    /// - Returns: 用户向け結果メッセージ（ nil = 成功 相当の成功文言 ）。失敗は文言を返す。
+    /// - Returns: ユーザー向け結果メッセージ（ nil = 成功 相当の成功文言 ）。失敗は文言を返す。
     @discardableResult
     static func install() -> String? {
         guard let executablePath = Bundle.main.executablePath else {

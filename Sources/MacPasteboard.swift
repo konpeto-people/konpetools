@@ -8,7 +8,7 @@ import KonpeToolsCore
 final class MacPasteboard: PasteboardBridge {
     /// nspasteboard.org 規約の型。このどちらかを持つ項目は履歴に残さない。
     /// - ConcealedType: パスワード等（パスワードマネージャが貼るもの）
-    /// - TransientType: 「这次限り」の使い捨て（アプリが意図的に短期化するもの）
+    /// - TransientType: 「一度限り」の使い捨て（アプリが意図的に短期化するもの）
     private static let skipTypes: [NSPasteboard.PasteboardType] = [
         NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
         NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),

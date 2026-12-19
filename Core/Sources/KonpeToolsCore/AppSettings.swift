@@ -66,7 +66,7 @@ public struct AppSettings: @unchecked Sendable {
         nonmutating set { setUint32(newValue, forKey: Key.shortcutModifiers) }
     }
 
-    /// ショートカットの表示文字列（例 "⌥⌘V"）。菜单や録音 control の再表示用で、意味は持たせない。
+    /// ショートカットの表示文字列（例 "⌥⌘V"）。メニューや録音コントロールの再表示用で、意味は持たせない。
     public var shortcutDisplay: String? {
         get { defaults.string(forKey: Key.shortcutDisplay) }
         nonmutating set { defaults.set(newValue, forKey: Key.shortcutDisplay) }
