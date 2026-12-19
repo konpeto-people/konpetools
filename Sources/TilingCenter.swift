@@ -46,6 +46,10 @@ final class TilingCenter: Utility, @unchecked Sendable {
     private var liveResizeTries = 0
 
     /// 指定タイルをフォーカスウィンドウへ適用する（⌘←/→・4 隅系）。位置・サイズの一括適用。
+    /// 半分タイルは**画面間巡回の入口**（ユーザー指定 2026-12-19・plan-tiling-half-cycle）:
+    /// 現在位置が巡回表（メイン右→サブの左/右→メイン左）の歩目なら、押した方向の
+    /// 次/前歩目（画面を跨ぎ得る）へ進み、表の外（浮遊・4 分割・最大化）なら従来どおり
+    /// 今いる画面の該当半分に適用する。4 分割・最大化はこの分岐に入らない。
     func apply(_ tile: Tile) {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let current = currentContext() else { return }
@@ -55,7 +59,20 @@ final class TilingCenter: Utility, @unchecked Sendable {
         if Tiling.isTiled(current.normalized), let last = lastTile, last.pid == app.processIdentifier {
             prev = last.prevFrame
         }
-        let frame = rect(for: tile.unit, in: current.visible)
+        // 巡回の目的地（画面・半分）。表の外なら「今いる画面・押された半分」のまま。
+        var destination = current.screen
+        var unit = tile.unit
+        if tile == .leftHalf || tile == .rightHalf,
+           let index = NSScreen.screens.firstIndex(of: current.screen),
+           let step = Tiling.nextHalfCycleStep(
+               screenIndex: index, rect: current.normalized,
+               screenCount: NSScreen.screens.count,
+               direction: tile == .rightHalf ? 1 : -1
+           ) {
+            destination = NSScreen.screens[step.screenIndex]
+            unit = step.tile.unit
+        }
+        let frame = rect(for: unit, in: axVisibleFrame(of: destination))
         setFrame(frame, to: current.window)
         lastTile = TileRecord(pid: app.processIdentifier, tileRect: frame, prevFrame: prev)
         startDragWatchIfNeeded()
@@ -70,16 +87,6 @@ final class TilingCenter: Utility, @unchecked Sendable {
             return
         }
         apply(.maximized)
-    }
-
-    /// 次の / 前のディスプレイへ送信（⌃⌥⇧←/→）。使用領域内の相対位置・サイズはそのまま。
-    /// 画面は周回（末尾の次は先頭）。1 画面しかなければ no-op。
-    func sendToDisplay(offset: Int) {
-        guard let current = currentContext() else { return }
-        let screens = NSScreen.screens
-        guard screens.count > 1, let now = screens.firstIndex(of: current.screen) else { return }
-        let destination = screens[(now + offset + screens.count) % screens.count]
-        setFrame(rect(for: current.normalized, in: axVisibleFrame(of: destination)), to: current.window)
     }
 
     // MARK: - ドラッグ監視（タイル済み窓をドラッグしたらタイル前のサイズへ）
@@ -177,11 +184,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
 
     // MARK: - 現ウィンドウ収集と座標変換
 
-    /// フォーカスウィンドウの実枠（AX 空間）・画面・その画面の使用領域（AX 空間）・規格化枠。
+    /// フォーカスウィンドウの実枠（AX 空間）・画面・規格化枠。
     /// 取得失敗・フルスクリーン（別 Space で AX 移動不可）は nil。
     /// nil のとき誘導ダイアログ等は出さない — 静かな no-op（権限導線はメニューの「貼付権限」が兼ねる）。
     private func currentContext()
-        -> (window: AXUIElement, frame: CGRect, screen: NSScreen, visible: CGRect, normalized: UnitRect)? {
+        -> (window: AXUIElement, frame: CGRect, screen: NSScreen, normalized: UnitRect)? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = focusedWindow(of: appElement), !isFullScreen(window),
@@ -191,7 +198,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         // 画面選択だけ Cocoa 空間でやる（NSScreen.frame は左下原点なので AX 枠を変換して当てる）。
         let screen = screen(containing: cocoaFrame(fromAX: frame))
         let visible = axVisibleFrame(of: screen)
-        return (window, frame, screen, visible, normalized(frame, within: visible))
+        return (window, frame, screen, normalized(frame, within: visible))
     }
 
     /// focused window。取れないとき（シートフォーカス等のごく少数）は windows 先頭で代用。

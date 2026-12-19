@@ -50,4 +50,63 @@ final class TilingTests: XCTestCase {
         XCTAssertTrue(Tiling.isMaximized(UnitRect(x: 0.005, y: 0, w: 0.995, h: 1)))
         XCTAssertFalse(Tiling.isMaximized(Tile.leftHalf.unit))
     }
+
+    // MARK: - 半分タイルの画面間巡回（plan-tiling-half-cycle）
+
+    func test巡回表はメイン右から始まりメイン左で締める() {
+        XCTAssertEqual(
+            Tiling.halfCycle(screenCount: 2),
+            [.init(screenIndex: 0, tile: .rightHalf), .init(screenIndex: 1, tile: .leftHalf),
+             .init(screenIndex: 1, tile: .rightHalf), .init(screenIndex: 0, tile: .leftHalf)]
+        )
+        // 3 画面: サブを screens 順に左→右の組で回る。
+        XCTAssertEqual(
+            Tiling.halfCycle(screenCount: 3).map(\.screenIndex), [0, 1, 1, 2, 2, 0]
+        )
+        // 1 画面は退化して右左交互。
+        XCTAssertEqual(
+            Tiling.halfCycle(screenCount: 1),
+            [.init(screenIndex: 0, tile: .rightHalf), .init(screenIndex: 0, tile: .leftHalf)]
+        )
+    }
+
+    func test巡回の次歩目_前方は周回() {
+        func next(_ screen: Int, _ tile: Tile, _ dir: Int) -> TileStep? {
+            Tiling.nextHalfCycleStep(screenIndex: screen, rect: tile.unit, screenCount: 2, direction: dir)
+        }
+        // メイン右 →前方→ D1左 →前方→ D1右 →前方→ メイン左 →前方→ メイン右（周回）。
+        XCTAssertEqual(next(0, .rightHalf, 1), .init(screenIndex: 1, tile: .leftHalf))
+        XCTAssertEqual(next(1, .leftHalf, 1), .init(screenIndex: 1, tile: .rightHalf))
+        XCTAssertEqual(next(1, .rightHalf, 1), .init(screenIndex: 0, tile: .leftHalf))
+        XCTAssertEqual(next(0, .leftHalf, 1), .init(screenIndex: 0, tile: .rightHalf))
+    }
+
+    func test巡回の次歩目_後方は前方の逆() {
+        func next(_ screen: Int, _ tile: Tile) -> TileStep? {
+            Tiling.nextHalfCycleStep(screenIndex: screen, rect: tile.unit, screenCount: 2, direction: -1)
+        }
+        XCTAssertEqual(next(0, .rightHalf), .init(screenIndex: 0, tile: .leftHalf))
+        XCTAssertEqual(next(0, .leftHalf), .init(screenIndex: 1, tile: .rightHalf))
+        XCTAssertEqual(next(1, .rightHalf), .init(screenIndex: 1, tile: .leftHalf))
+        XCTAssertEqual(next(1, .leftHalf), .init(screenIndex: 0, tile: .rightHalf))
+    }
+
+    func test巡回表の外は次歩目なし() {
+        // 浮遊（中央付近）・4 分割・最大化は巡回外 → nil（呼び出し側が現画面に適用）。
+        XCTAssertNil(Tiling.nextHalfCycleStep(
+            screenIndex: 0, rect: UnitRect(x: 0.2, y: 0.2, w: 0.5, h: 0.5),
+            screenCount: 2, direction: 1))
+        XCTAssertNil(Tiling.nextHalfCycleStep(
+            screenIndex: 0, rect: Tile.bottomRight.unit, screenCount: 2, direction: 1))
+        XCTAssertNil(Tiling.nextHalfCycleStep(
+            screenIndex: 0, rect: Tile.maximized.unit, screenCount: 2, direction: 1))
+    }
+
+    func test巡回の照合は許容内の微ズレなら同じ歩目() {
+        let nudged = UnitRect(x: 0.5 + Tiling.tolerance / 2, y: 0, w: 0.5, h: 1)
+        XCTAssertEqual(
+            Tiling.nextHalfCycleStep(screenIndex: 1, rect: nudged, screenCount: 2, direction: 1),
+            .init(screenIndex: 0, tile: .leftHalf)
+        )
+    }
 }

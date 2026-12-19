@@ -41,6 +41,19 @@ public enum Tile: Equatable, Sendable, CaseIterable {
     }
 }
 
+/// 半分タイル巡回の 1 歩目：目的地の画面 index（`NSScreen.screens` 順）と半分タイル。
+/// 画面 index の解釈（メイン = 0 等）はシェル責任 — Core は画面を実在しない。
+public struct TileStep: Equatable, Sendable {
+    public let screenIndex: Int
+    /// `leftHalf` / `rightHalf` のみが入る。
+    public let tile: Tile
+
+    public init(screenIndex: Int, tile: Tile) {
+        self.screenIndex = screenIndex
+        self.tile = tile
+    }
+}
+
 /// タイルの純ロジック（矩形表・照合）。AX や NSScreen には触れない — 適用はシェル。
 public enum Tiling {
     /// 照合の許容（画面幅・高さに対する比）。AX 適用の subpixel ズレや
@@ -64,5 +77,33 @@ public enum Tiling {
     /// 最大化中か（≈使用領域いっぱい）。最大化↔復元トグルの判定に使う。
     public static func isMaximized(_ window: UnitRect, tolerance: Double = tolerance) -> Bool {
         matches(window, .maximized, tolerance: tolerance)
+    }
+
+    // MARK: - 半分タイルの画面間巡回（⌘←/→ 連打。ユーザー指定 2026-12-19）
+
+    /// 半分タイルの巡回表: `[メイン右] + サブ画面の(左,右)組を screens 順 + [メイン左]`。
+    /// 1 画面では `[メイン右, メイン左]` に退化する（連打で右↔左の交互）。
+    public static func halfCycle(screenCount: Int) -> [TileStep] {
+        var steps = [TileStep(screenIndex: 0, tile: .rightHalf)]
+        for s in 1..<max(screenCount, 1) {
+            steps.append(TileStep(screenIndex: s, tile: .leftHalf))
+            steps.append(TileStep(screenIndex: s, tile: .rightHalf))
+        }
+        steps.append(TileStep(screenIndex: 0, tile: .leftHalf))
+        return steps
+    }
+
+    /// 現在位置（画面 index + 規格化枠）から半分巡回の次歩目を返す。
+    /// `direction` は ⌘→ = +1 / ⌘← = -1 で歩目を周回移動させる。
+    /// 現在位置が巡回表のどの歩目にも当たらない（浮遊・4 分割・最大化等）なら nil —
+    /// 呼び出し側は「今いる画面の該当半分」へフォールバックすること。
+    public static func nextHalfCycleStep(
+        screenIndex: Int, rect: UnitRect, screenCount: Int, direction: Int
+    ) -> TileStep? {
+        let steps = halfCycle(screenCount: screenCount)
+        guard let current = steps.firstIndex(where: {
+            $0.screenIndex == screenIndex && matches(rect, $0.tile)
+        }) else { return nil }
+        return steps[(current + direction + steps.count) % steps.count]
     }
 }

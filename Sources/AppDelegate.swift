@@ -19,8 +19,6 @@ enum TilingShortcuts {
     enum Kind: Equatable {
         case tile(Tile)
         case toggleMaximize
-        case nextDisplay
-        case prevDisplay
     }
 
     /// 1 キー分。id は保存・HotKeyCenter 共通の安定識別子（表示名が変わっても変えない）。
@@ -63,10 +61,6 @@ enum TilingShortcuts {
                 keyCode: nil, mods: nil, display: nil, kind: .tile(.leftTwoThirds)),
         Binding(id: "tile-right-two-thirds", label: "右 2/3",
                 keyCode: nil, mods: nil, display: nil, kind: .tile(.rightTwoThirds)),
-        Binding(id: "tile-prev-display", label: "前のディスプレイへ",
-                keyCode: UInt32(kVK_LeftArrow), mods: UInt32(controlKey | optionKey | shiftKey), display: "⌃⌥⇧←", kind: .prevDisplay),
-        Binding(id: "tile-next-display", label: "次のディスプレイへ",
-                keyCode: UInt32(kVK_RightArrow), mods: UInt32(controlKey | optionKey | shiftKey), display: "⌃⌥⇧→", kind: .nextDisplay),
     ]
 }
 
@@ -253,10 +247,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return tileDiagram(tile.unit, cols: grid.cols, rows: grid.rows)
         case .toggleMaximize:
             return tileDiagram(Tile.maximized.unit, cols: 1, rows: 1)
-        case .prevDisplay:
-            return NSImage(systemSymbolName: "arrow.left.to.line", accessibilityDescription: "前のディスプレイへ")
-        case .nextDisplay:
-            return NSImage(systemSymbolName: "arrow.right.to.line", accessibilityDescription: "次のディスプレイへ")
         }
     }
 
@@ -323,8 +313,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch kind {
         case .tile(let tile): tiling.apply(tile)
         case .toggleMaximize: tiling.toggleMaximize()
-        case .nextDisplay: tiling.sendToDisplay(offset: 1)
-        case .prevDisplay: tiling.sendToDisplay(offset: -1)
         }
     }
 
