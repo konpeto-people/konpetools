@@ -10,18 +10,51 @@ private enum HistoryToggleShortcut {
     static let display = "⌥⌘V"
 }
 
-/// ウィンドウタイルのホットキー既定（**ユーザー指定 2026-12-19・D-13**）。ここだけに置く。
-/// ⌘ 矢印の直取りは ⌘←/→（行頭/行末カーソル）等のテキスト編集を全アプリから奪う代償を
-/// ユーザーが自覚のうえ選択。他アプリのグローバルキーと衝突したら failedIDs に出る。
-private enum TilingShortcuts {
-    /// 左右半分・最大化（⌘←/→/↑）。
-    static let half = UInt32(cmdKey)
-    /// 上側 1/4（⌘⌃←/→）。
-    static let topQuarter = UInt32(cmdKey | controlKey)
-    /// 下側 1/4（⌘⇧←/→）。
-    static let bottomQuarter = UInt32(cmdKey | shiftKey)
-    /// ディスプレイ間移動（⌃⌥⇧←/→・指定リスト外なので従来のまま維持）。
-    static let crossDisplay = UInt32(controlKey | optionKey | shiftKey)
+/// ウィンドウタイルのキー表（M5 既定 → M6 でユーザー上書き対応）。**単一のデータ源** —
+/// id・ラベル・既定キー・動作をここだけに持つ（散在リテラル禁止）。設定 window もここから行を作る。
+/// ⌘ 矢印の直取りはテキスト編集操作を全アプリから奪う代償のある、ユーザー自覚済みの選択（D-13）。
+/// ユーザー上書きは AppSettings の per-id 生値（D-11）。
+enum TilingShortcuts {
+    /// ホットキーの動作種別（登録ループから here dispatch）。
+    enum Kind: Equatable {
+        case tile(Tile)
+        case toggleMaximize
+        case nextDisplay
+        case prevDisplay
+    }
+
+    /// 1 キー分。id は保存・HotKeyCenter 共通の安定識別子（表示名が変わっても変えない）。
+    struct Binding {
+        let id: String
+        /// 設定 window での行ラベル。
+        let label: String
+        let keyCode: UInt32
+        let mods: UInt32
+        let display: String
+        let kind: Kind
+    }
+
+    /// 既定の全キー。この順が設定 window の表示順になる。
+    static let bindings: [Binding] = [
+        Binding(id: "tile-left", label: "左半分",
+                keyCode: UInt32(kVK_LeftArrow), mods: UInt32(cmdKey), display: "⌘←", kind: .tile(.leftHalf)),
+        Binding(id: "tile-right", label: "右半分",
+                keyCode: UInt32(kVK_RightArrow), mods: UInt32(cmdKey), display: "⌘→", kind: .tile(.rightHalf)),
+        Binding(id: "tile-max", label: "最大化 ↔ 復元",
+                keyCode: UInt32(kVK_UpArrow), mods: UInt32(cmdKey), display: "⌘↑", kind: .toggleMaximize),
+        Binding(id: "tile-top-left", label: "左上 1/4",
+                keyCode: UInt32(kVK_LeftArrow), mods: UInt32(cmdKey | controlKey), display: "⌘⌃←", kind: .tile(.topLeft)),
+        Binding(id: "tile-top-right", label: "右上 1/4",
+                keyCode: UInt32(kVK_RightArrow), mods: UInt32(cmdKey | controlKey), display: "⌘⌃→", kind: .tile(.topRight)),
+        Binding(id: "tile-bottom-left", label: "左下 1/4",
+                keyCode: UInt32(kVK_LeftArrow), mods: UInt32(cmdKey | shiftKey), display: "⌘⇧←", kind: .tile(.bottomLeft)),
+        Binding(id: "tile-bottom-right", label: "右下 1/4",
+                keyCode: UInt32(kVK_RightArrow), mods: UInt32(cmdKey | shiftKey), display: "⌘⇧→", kind: .tile(.bottomRight)),
+        Binding(id: "tile-prev-display", label: "前のディスプレイへ",
+                keyCode: UInt32(kVK_LeftArrow), mods: UInt32(controlKey | optionKey | shiftKey), display: "⌃⌥⇧←", kind: .prevDisplay),
+        Binding(id: "tile-next-display", label: "次のディスプレイへ",
+                keyCode: UInt32(kVK_RightArrow), mods: UInt32(controlKey | optionKey | shiftKey), display: "⌃⌥⇧→", kind: .nextDisplay),
+    ]
 }
 
 /// KonpeTools のシェル本体。NSStatusItem・モジュール登録・ホットキー・設定結線を持つ。
@@ -97,9 +130,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             withTitle: PasteEngine.isTrustedForPaste ? "貼付権限: 許可済" : "貼付権限: 未許可（クリックで設定）",
             action: #selector(openPastePermissionSettings), keyEquivalent: ""
         )
-        // ウィンドウタイル（M5）の使い方表示。静的（権限は⌘Vと同一なので項目は兼ねる）。
-        menu.addItem(withTitle: "タイル: ⌘←/→ 半・⌘⌃←/→ 上1/4・⌘⇧←/→ 下1/4・⌘↑ 最大化",
-                     action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
@@ -131,32 +161,92 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// ウィンドウタイルのホットキー（ユーザー指定 2026-12-19・D-13）。衝突した id は failedIDs に出る。
+    /// ウィンドウタイルのホットキー登録（キー表駆動・ユーザー上書き ?? 既定）。
+    /// 衝突した id は failedIDs に出る。有効中の値は `tilingActive` に持つ（変更/ロールバック用）。
     private func applyTilingHotkeys() {
-        let tiles: [(id: String, keyCode: UInt32, mods: UInt32, tile: Tile)] = [
-            ("tile-left", UInt32(kVK_LeftArrow), TilingShortcuts.half, .leftHalf),
-            ("tile-right", UInt32(kVK_RightArrow), TilingShortcuts.half, .rightHalf),
-            ("tile-max", UInt32(kVK_UpArrow), TilingShortcuts.half, .maximized),
-            ("tile-top-left", UInt32(kVK_LeftArrow), TilingShortcuts.topQuarter, .topLeft),
-            ("tile-bottom-left", UInt32(kVK_LeftArrow), TilingShortcuts.bottomQuarter, .bottomLeft),
-            ("tile-top-right", UInt32(kVK_RightArrow), TilingShortcuts.topQuarter, .topRight),
-            ("tile-bottom-right", UInt32(kVK_RightArrow), TilingShortcuts.bottomQuarter, .bottomRight),
-        ]
-        for entry in tiles {
-            _ = hotKeys.register(id: entry.id, keyCode: entry.keyCode, modifiers: entry.mods) { [weak self] in
-                if entry.tile == .maximized {
-                    self?.tiling.toggleMaximize()  // ⌘↑ は再押下でタイル前へ復元
-                } else {
-                    self?.tiling.apply(entry.tile)
-                }
+        for binding in TilingShortcuts.bindings {
+            let user = settings.userShortcut(id: binding.id)
+            let keyCode = user?.keyCode ?? binding.keyCode
+            let mods = user?.modifiers ?? binding.mods
+            let display = user?.display ?? binding.display
+            let ok = hotKeys.register(id: binding.id, keyCode: keyCode, modifiers: mods) { [weak self] in
+                self?.fireTiling(binding.kind)
+            }
+            if ok {
+                tilingActive[binding.id] = (keyCode, mods, display)
             }
         }
-        // ディスプレイ間移動（指定リストになかったので従来キーを維持）。
-        _ = hotKeys.register(id: "tile-next-display", keyCode: UInt32(kVK_RightArrow), modifiers: TilingShortcuts.crossDisplay) { [weak self] in
-            self?.tiling.sendToDisplay(offset: 1)
+    }
+
+    /// 有効中のタイルホットキー（id → 実効値）。変更時の衝突セルフチェックとロールバックに使う。
+    private var tilingActive: [String: (keyCode: UInt32, mods: UInt32, display: String)] = [:]
+
+    /// タイルホットキー発火の dispatch（動作はキー表の Kind が持つ）。
+    private func fireTiling(_ kind: TilingShortcuts.Kind) {
+        switch kind {
+        case .tile(let tile): tiling.apply(tile)
+        case .toggleMaximize: tiling.toggleMaximize()
+        case .nextDisplay: tiling.sendToDisplay(offset: 1)
+        case .prevDisplay: tiling.sendToDisplay(offset: -1)
         }
-        _ = hotKeys.register(id: "tile-prev-display", keyCode: UInt32(kVK_LeftArrow), modifiers: TilingShortcuts.crossDisplay) { [weak self] in
-            self?.tiling.sendToDisplay(offset: -1)
+    }
+
+    /// タイルショートカット変更（設定 window から）。
+    /// 他機能の実効キーと同一は弾く（同一プロセスの二重 Carbon 登録は挙動保証外）。
+    /// 登録失敗時は旧キーへ戻してから false を返す（録音コントロール側で表示も巻き戻る）。
+    private func changeTilingShortcut(id: String, keyCode: UInt32, mods: UInt32, display: String) -> Bool {
+        guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
+        guard !isTilingKeyUsedByOthers(id: id, keyCode: keyCode, mods: mods) else { return false }
+        let previous = tilingActive[id]
+        hotKeys.unregister(id: id)
+        let ok = hotKeys.register(id: id, keyCode: keyCode, modifiers: mods) { [weak self] in
+            self?.fireTiling(binding.kind)
+        }
+        if ok {
+            tilingActive[id] = (keyCode, mods, display)
+            settings.setUserShortcut(id: id, keyCode: keyCode, modifiers: mods, display: display)
+            return true
+        }
+        restoreTilingHotkey(id: id, binding: binding, to: previous)
+        return false
+    }
+
+    /// 「既定に戻す」: ユーザー上書きを消して既定キーで再登録。失敗時は実効値をそのまま残す。
+    private func resetTilingShortcut(id: String) -> Bool {
+        guard let binding = TilingShortcuts.bindings.first(where: { $0.id == id }) else { return false }
+        guard !isTilingKeyUsedByOthers(id: id, keyCode: binding.keyCode, mods: binding.mods) else { return false }
+        let previous = tilingActive[id]
+        hotKeys.unregister(id: id)
+        let ok = hotKeys.register(id: id, keyCode: binding.keyCode, modifiers: binding.mods) { [weak self] in
+            self?.fireTiling(binding.kind)
+        }
+        if ok {
+            settings.clearUserShortcut(id: id)
+            tilingActive[id] = (binding.keyCode, binding.mods, binding.display)
+            return true
+        }
+        restoreTilingHotkey(id: id, binding: binding, to: previous)
+        return false
+    }
+
+    /// 他機能（他の id）が同じ keyCode+mods を実効中か。
+    private func isTilingKeyUsedByOthers(id: String, keyCode: UInt32, mods: UInt32) -> Bool {
+        tilingActive.contains { otherID, value in
+            otherID != id && value.keyCode == keyCode && value.mods == mods
+        }
+    }
+
+    /// 登録失敗時の復旧: 直前の実効値（無ければ既定）で再登録。
+    private func restoreTilingHotkey(
+        id: String, binding: TilingShortcuts.Binding,
+        to previous: (keyCode: UInt32, mods: UInt32, display: String)?
+    ) {
+        let back = previous ?? (binding.keyCode, binding.mods, binding.display)
+        let ok = hotKeys.register(id: id, keyCode: back.keyCode, modifiers: back.mods) { [weak self] in
+            self?.fireTiling(binding.kind)
+        }
+        if ok {
+            tilingActive[id] = back
         }
     }
 
@@ -244,6 +334,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         window.onAutostartChange = { wantOn in
             wantOn ? LaunchAgent.install() : LaunchAgent.uninstall()
+        }
+        window.onTilingShortcutChange = { [weak self] id, keyCode, modifiers, display in
+            self?.changeTilingShortcut(id: id, keyCode: keyCode, mods: modifiers, display: display) ?? false
+        }
+        window.onTilingShortcutReset = { [weak self] id in
+            self?.resetTilingShortcut(id: id) ?? false
+        }
+        window.tilingDisplaysProvider = { [weak self] in
+            guard let self else { return [:] }
+            return self.tilingActive.mapValues { $0.display }
         }
         window.show()
     }

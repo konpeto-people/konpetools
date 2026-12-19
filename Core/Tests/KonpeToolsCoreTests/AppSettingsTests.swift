@@ -63,6 +63,36 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertNil(reloaded.shortcutKeyCode)
         XCTAssertNil(reloaded.shortcutDisplay)
     }
+
+    func testPerIdUserShortcutRoundTripAndClear() {
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertNil(settings.userShortcut(id: "tile-left"), "未設定は nil（シェルが既定を使う）")
+
+        settings.setUserShortcut(id: "tile-left", keyCode: 123, modifiers: 256, display: "⌘←")
+        let got = settings.userShortcut(id: "tile-left")
+        XCTAssertEqual(got?.keyCode, 123)
+        XCTAssertEqual(got?.modifiers, 256)
+        XCTAssertEqual(got?.display, "⌘←")
+
+        // id が違えば独立。
+        XCTAssertNil(settings.userShortcut(id: "tile-right"))
+
+        settings.clearUserShortcut(id: "tile-left")
+        XCTAssertNil(AppSettings(defaults: defaults).userShortcut(id: "tile-left"))
+    }
+
+    func testPerIdUserShortcut壊れ値は未設定扱い() {
+        // 3 値揃って初めて「設定済み」。欠け・負数・型違いは nil として救う。
+        defaults.set(123, forKey: "shortcut.tile-left.keyCode")
+        defaults.set(-1, forKey: "shortcut.tile-left.modifiers")
+        defaults.set("⌘←", forKey: "shortcut.tile-left.display")
+        XCTAssertNil(AppSettings(defaults: defaults).userShortcut(id: "tile-left"), "負数は未設定扱い")
+
+        defaults.removeObject(forKey: "shortcut.tile-left.modifiers")
+        defaults.set(256, forKey: "shortcut.tile-left.modifiers")
+        defaults.removeObject(forKey: "shortcut.tile-left.display")
+        XCTAssertNil(AppSettings(defaults: defaults).userShortcut(id: "tile-left"), "表示欠けは設定済みと見なさない")
+    }
 }
 
 /// 設定からの上限その場反映（縮小時に尾を落として save するか）。

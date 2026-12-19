@@ -19,7 +19,8 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/plan-m3-settings-launchagent.md` — M3 設定と LaunchAgent 常駐化の計画（D-11 / D-12）
 - `doc/plan-m4-signing-paste-send.md` — M4 正式署名・⌘V 自動送出・権限誘導・常駐実測の計画
 - `doc/plan-r1-release-portable.md` — R1 Release ビルドと他所の Mac へ配布する計画（公証なし運用）
-- `doc/plan-m5-window-tiling.md` — M5 ウィンドウタイルの計画（列循環・最大化復元・ディスプレイ間。⌃⌥ 系キー）
+- `doc/plan-m5-window-tiling.md` — M5 ウィンドウタイルの計画（半分・4 隅・最大化・画面間・ドラッグ復帰）
+- `doc/plan-m6-settings-tabs-tiling-shortcuts.md` — M6 設定タブ化とタイルショートカット変更可能化の計画
 
 ## 進捗サマリ
 
@@ -33,5 +34,6 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | R1 Release ビルドと他所の Mac へ配布（M5 の前に挟んだ小タスク） | `doc/plan-r1-release-portable.md` | ✅（2026-12-19 ユーザー実機確認 OK。dist zip 解凍後も署名保住を機械確認。未公証なので配布経路は quarantine の付かない AirDrop/scp 限定） |
 | M5 ウィンドウタイル（半分・4 隅・最大化・画面間・ドラッグで浮元へ） | `doc/plan-m5-window-tiling.md` | ✅（2026-12-19 ユーザー実機確認 OK。方向・一発適用・最大化↔復元・ドラッグ中即時復帰まで。ドラッグ復帰は実機 3 報で「即時」に改良。フルスクリーン no-op は設計上の安全側で明示未確認。キー配線の代償は D-13、落とし穴は kb-window-tiling） |
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
+| M6 設定画面タブ化・タイルショートカット変更可能化 | `doc/plan-m6-settings-tabs-tiling-shortcuts.md` | 🚧（実装中・実機確認待ち） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。

@@ -79,6 +79,38 @@ public struct AppSettings: @unchecked Sendable {
         defaults.removeObject(forKey: Key.shortcutDisplay)
     }
 
+    // MARK: - per-id ユーザー上書きショートカット（M6・タイル等。生値のみ — D-11）
+
+    /// 機能ごとのユーザー設定ショートカット（生値 3 つ）。未設定なら nil（シェルが既定を使う）。
+    /// id はモジュール側の安定識別子（例 `"tile-left"`）。keyCode/modifiers の意味はシェル次第。
+    public func userShortcut(id: String)
+        -> (keyCode: UInt32, modifiers: UInt32, display: String)? {
+        guard let keyCode = uint32(forKey: userKey(id, "keyCode")),
+              let modifiers = uint32(forKey: userKey(id, "modifiers")),
+              let display = defaults.string(forKey: userKey(id, "display")) else {
+            return nil
+        }
+        return (keyCode, modifiers, display)
+    }
+
+    /// ユーザー設定ショートカットを書き込む（3 値揃って初めて「設定済み」になる）。
+    public func setUserShortcut(id: String, keyCode: UInt32, modifiers: UInt32, display: String) {
+        setUint32(keyCode, forKey: userKey(id, "keyCode"))
+        setUint32(modifiers, forKey: userKey(id, "modifiers"))
+        defaults.set(display, forKey: userKey(id, "display"))
+    }
+
+    /// ユーザー設定を消して「未設定（= シェルの既定）」に戻す。
+    public func clearUserShortcut(id: String) {
+        defaults.removeObject(forKey: userKey(id, "keyCode"))
+        defaults.removeObject(forKey: userKey(id, "modifiers"))
+        defaults.removeObject(forKey: userKey(id, "display"))
+    }
+
+    private func userKey(_ id: String, _ field: String) -> String {
+        "shortcut.\(id).\(field)"
+    }
+
     // MARK: - 補助
 
     private func clamp<T: Comparable>(_ value: T, _ low: T, _ high: T) -> T {

@@ -1,8 +1,10 @@
 import AppKit
 import KonpeToolsCore
 
-/// 設定ウインドウ（M3）。件数上限・履歴ショートカット・ログイン時起動の 3 項目だけ。
+/// 設定ウインドウ（M3 で新設 → M6 で機能別タブ化）。
 ///
+/// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）と
+/// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 9 行）。
 /// 値は変更即保存・即反映（OK ボタン方式にしない — 甜品は軽く）。
 /// 反映の口は AppDelegate がクロージャで渡す（モジュール同士 direct 結線を避ける）。
 /// 設定はフォーカスして打ち込むものなので、履歴パネルと違い通常 titled window。
@@ -11,10 +13,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// 件数上限の変更（新上限）。
     var onMaxCountChange: ((Int) -> Void)?
-    /// ショートカット変更（keyCode, Carbon 修飾, 表示）。false を返すと失敗＝ロールバック。
+    /// 履歴ショートカット変更（keyCode, Carbon 修飾, 表示）。false を返すと失敗＝ロールバック。
     var onShortcutChange: ((UInt32, UInt32, String) -> Bool)?
     /// ログイン時起動の切替。true=install。返り値は失敗文言（nil=成功）。
     var onAutostartChange: ((Bool) -> String?)?
+    /// タイルショートカット変更（id, keyCode, Carbon 修飾, 表示）。false を返すと失敗＝ロールバック。
+    var onTilingShortcutChange: ((String, UInt32, UInt32, String) -> Bool)?
+    /// タイルショートカットを既定に戻す。false を返すと失敗。
+    var onTilingShortcutReset: ((String) -> Bool)?
+    /// 有効中のタイルキー表示マップ（id → "⌘←"）。再表示とロールバック用に AppDelegate が渡す。
+    var tilingDisplaysProvider: (() -> [String: String])?
 
     // MARK: - 部品
 
@@ -24,6 +32,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let recorder = ShortcutRecorder()
     private let autostartCheck = NSButton(checkboxWithTitle: "ログイン時に起動", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "")
+    /// タブ「タイル」の録音コントロール（id → recorder）。
+    private var tilingRecorders: [String: ShortcutRecorder] = [:]
     private let settings: AppSettings
 
     init(settings: AppSettings) {
@@ -34,6 +44,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     func show() {
         if window == nil { build() }
         guard let window else { return }
+        statusLabel.stringValue = ""
         refreshFromSettings()
         window.center()
         NSApp.activate(ignoringOtherApps: true)
@@ -42,15 +53,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// 設定ウインドウからの操作は閉じてもアプリを終了しない。
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        recorder.setDisplay(currentRecorderText())
-        return true
+        true
     }
 
     // MARK: - 組み立て
 
     private func build() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 240),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 360),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -59,8 +69,40 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         window.isReleasedWhenClosed = false
         window.delegate = self
 
-        let content = NSView()
+        // 機能別タブ。タブ切り替えだけで完結させる（画面遷移は作らない）。
+        let tabView = NSTabView()
+        let historyTab = NSTabViewItem(identifier: "history")
+        historyTab.label = "クリップボード履歴"
+        historyTab.view = historyContent()
+        let tilingTab = NSTabViewItem(identifier: "tiling")
+        tilingTab.label = "タイルショートカット"
+        tilingTab.view = tilingContent()
+        tabView.addTabViewItem(historyTab)
+        tabView.addTabViewItem(tilingTab)
 
+        // 警告・報告はタブ共通の最下行ラベルに出す（どちらのタブからでも見える）。
+        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.textColor = .secondaryLabelColor
+
+        let content = NSView()
+        let stack = NSStackView(views: [tabView, statusLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            tabView.widthAnchor.constraint(equalToConstant: 388),
+            tabView.heightAnchor.constraint(equalToConstant: 286),
+        ])
+        window.contentView = content
+        self.window = window
+    }
+
+    /// タブ 1「クリップボード履歴」。件数上限・履歴ショートカット・ログイン時起動（M3 のまま）。
+    private func historyContent() -> NSView {
         // 件数上限: 数字フィールド + stepper（1〜2000、AppSettings 側でも clamp）。
         // 入力中は controlTextDidChange で即反映、Enter / フォーカスアウトで正規化。
         let countLabel = NSTextField(labelWithString: "履歴の件数上限:")
@@ -74,7 +116,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         stepper.target = self
         stepper.action = #selector(stepperChanged)
 
-        // ショートカット: 録音コントロール。既定表示は結線側（AppDelegate）がセットする。
+        // 履歴ショートカット: 録音コントロール。既定表示は結線側（AppDelegate）が持つ。
         let shortcutLabel = NSTextField(labelWithString: "履歴のショートカット:")
         recorder.target = self
         recorder.action = #selector(recorderClicked)
@@ -83,7 +125,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             let ok = self.onShortcutChange?(keyCode, modifiers, display) ?? false
             if !ok {
                 // 登録失敗（衝突）は元に戻して警告表示。
-                self.recorder.setDisplay(self.currentRecorderText())
+                self.recorder.setDisplay(self.settings.shortcutDisplay ?? "")
                 self.statusLabel.stringValue = "そのキーは登録できませんでした（衝突の可能性）。元に戻しました"
             } else {
                 self.statusLabel.stringValue = ""
@@ -96,28 +138,56 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let note = NSTextField(labelWithString: "※ .app を移動したら、チェックを外して入れ直してください")
         note.font = .systemFont(ofSize: 10)
         note.textColor = .secondaryLabelColor
-        statusLabel.font = .systemFont(ofSize: 11)
-        statusLabel.textColor = .secondaryLabelColor
 
         let stack = NSStackView(views: [
             row(leading: countLabel, trailing: NSStackView(views: [countField, stepper])),
             row(leading: shortcutLabel, trailing: recorder),
             autostartCheck,
             note,
-            statusLabel,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-        ])
-        window.contentView = content
-        self.window = window
+        return container(with: stack)
+    }
+
+    /// タブ 2「タイルショートカット」。行はキー表（単一のデータ源）から生成する。
+    /// 1 行 = ラベル + 録音 + 「既定」（ユーザー上書きを消してシェルの既定へ）。
+    private func tilingContent() -> NSView {
+        var rows: [NSView] = []
+        for binding in TilingShortcuts.bindings {
+            let recorder = ShortcutRecorder()
+            recorder.target = self
+            recorder.action = #selector(tilingRecorderClicked(_:))
+            let id = binding.id
+            recorder.onChange = { [weak self] keyCode, modifiers, display in
+                guard let self else { return }
+                let ok = self.onTilingShortcutChange?(id, keyCode, modifiers, display) ?? false
+                if !ok {
+                    // 失敗（衝突・他機能のキーと同一）は有効中の表示へ戻す。
+                    let back = self.tilingDisplaysProvider?()[id] ?? binding.display
+                    recorder.setDisplay(back)
+                    self.statusLabel.stringValue = "そのキーは登録できませんでした（衝突・他機能割当済み）。元に戻しました"
+                } else {
+                    self.statusLabel.stringValue = ""
+                }
+            }
+            tilingRecorders[binding.id] = recorder
+
+            let reset = NSButton(title: "既定", target: self, action: #selector(tilingResetClicked(_:)))
+            reset.bezelStyle = .rounded
+            reset.identifier = NSUserInterfaceItemIdentifier(binding.id)
+
+            rows.append(row(leading: NSTextField(labelWithString: binding.label + ":"),
+                            trailing: NSStackView(views: [recorder, reset])))
+        }
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return container(with: stack)
     }
 
     /// 「ラベル: ── コントロール」の横 1 行。コントロール列は均等に伸びる。
@@ -129,17 +199,28 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return stack
     }
 
+    /// タブページ入れ物。中は上部揃え（高さは tabView 側で固定）。
+    private func container(with stack: NSStackView) -> NSView {
+        let container = NSView()
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 12),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+        ])
+        return container
+    }
+
     /// 現在の状態をフォームへ写す（表示のたびに同期）。
     private func refreshFromSettings() {
         countField.integerValue = settings.maxHistoryCount
         stepper.integerValue = settings.maxHistoryCount
         autostartCheck.state = LaunchAgent.isInstalled ? .on : .off
-        statusLabel.stringValue = ""
-    }
-
-    /// ロールバック時に録音コントロールへ戻す表示（保存済みのもの）。
-    private func currentRecorderText() -> String {
-        settings.shortcutDisplay ?? ""
+        recorder.setDisplay(settings.shortcutDisplay ?? "")
+        let displays = tilingDisplaysProvider?() ?? [:]
+        for binding in TilingShortcuts.bindings {
+            tilingRecorders[binding.id]?.setDisplay(displays[binding.id] ?? binding.display)
+        }
     }
 
     // MARK: - アクション（変更即反映）
@@ -154,7 +235,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// Enter / フォーカスアウト時の正規化（clamp 結果をフィールドと stepper に戻す）。
     @objc private func countFieldChanged() {
-        let value = max(10, min(2000, countField.integerValue))
+        let value = max(1, min(2000, countField.integerValue))
         countField.integerValue = value
         stepper.integerValue = value
         settings.maxHistoryCount = value
@@ -169,6 +250,23 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     @objc private func recorderClicked() {
         statusLabel.stringValue = ""
         recorder.startRecording()
+    }
+
+    @objc private func tilingRecorderClicked(_ sender: ShortcutRecorder) {
+        statusLabel.stringValue = ""
+        sender.startRecording()
+    }
+
+    @objc private func tilingResetClicked(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        let ok = onTilingShortcutReset?(id) ?? false
+        if ok {
+            let label = TilingShortcuts.bindings.first { $0.id == id }?.label ?? id
+            statusLabel.stringValue = "「\(label)」を既定のキーに戻しました"
+        } else {
+            statusLabel.stringValue = "既定に戻せませんでした（既定キーが他機能に割当済みの可能性）"
+        }
+        refreshFromSettings()
     }
 
     @objc private func autostartToggled() {
