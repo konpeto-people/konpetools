@@ -18,6 +18,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-hotkey-recorder.md` — Carbon ホットキーとショートカット録音（録音中の退避・? 表示・clamp）
 - `doc/kb-release-drafter.md` — release-drafter 採番の落とし穴（**main 直 push も外部変更で数えられる**・run ブロックは bash -n）
 - `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14）
+- `doc/plan-duplicate-code-cleanup.md` — ソース重複の調査と解消（duplicate-code-cleanup）
 
 > 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
 
@@ -35,6 +36,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
 | M6 設定画面タブ化・タイルショートカット変更可能化 | kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。タブ 2 枚・9 キー変更可・既定戻し・衝突ロールバック・再起動維持。録音中は全局キー退避。? 表示/レイアウト指摘は修正済） |
 | R2 PR ラベル採番・pbxproj 自動 bump・zip 添付手順（D-14） | `doc/plan-r2-pr-labels-versioning.md` / kb-release-drafter | 🚧（GitHub 側実測緑: ラベル自動付与・check・bump commit・ドラフト v0.1.1 まで確認。残は Publish→ビルド→zip 添付のクローズ。ユーザー判断でリファクタリング後の v0.1.1 出時に実施） |
+| R3 ソース重複の調査と解消（duplicate-code-cleanup） | `doc/plan-duplicate-code-cleanup.md` | 🚧（フェーズ 1 調査中。一覧表提示 → ユーザー番号指定 → フェーズ 2 修正） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る
