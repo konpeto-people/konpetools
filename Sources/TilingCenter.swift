@@ -157,7 +157,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
         forgetTile()
     }
 
-    /// サイズだけ AX set（ドラッグ中は位置の主導権がドラッグ側にあるので位置は触らない）。
+    /// サイズだけ AX set。ドラッグ中は位置の主導権がドラッグ側にあるので位置を触らない場面用
+    /// 兼、`setFrame` 内の size set 共通部（`AXValueCreate(.cgSize)` → set）。
     private func setSizeOnly(_ size: CGSize, to window: AXUIElement) {
         var size = size
         if let sizeValue = AXValueCreate(.cgSize, &size) {
@@ -303,13 +304,10 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 最小サイズ制約のあるウィンドウは相手側で clamp され、リトライも同じ結果になる（仕様）。
     private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0) {
         var origin = frame.origin
-        var size = frame.size
         if let positionValue = AXValueCreate(.cgPoint, &origin) {
             AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, positionValue)
         }
-        if let sizeValue = AXValueCreate(.cgSize, &size) {
-            AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
-        }
+        setSizeOnly(frame.size, to: window)  // size set はドラッグ時戻しと共通（位置→サイズの順は維持）
         guard attempt < 3 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let now = self?.frame(of: window) else { return }
