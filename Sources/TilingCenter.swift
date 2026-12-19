@@ -252,16 +252,22 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// メイン画面（メニューバー側 = screens[0]）の高さ。Cocoa↔AX の上下反転換算に使う。
     private var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
 
+    /// Cocoa（左下原点）⇔ AX（左上原点）の y 反転。**両方向で同一の式**
+    /// （`primaryHeight - maxY`）。反転を忘れると上下反転バグになる（実測・kb-window-tiling）。
+    /// この 1 箇所以外で反転式を書かない。
+    private func flippedY(_ frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
+    }
+
     /// AX 空間の枠 → Cocoa 空間の枠（画面選択のための変換。y 反転）。
     private func cocoaFrame(fromAX frame: CGRect) -> CGRect {
-        CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
+        flippedY(frame)
     }
 
     /// NSScreen の使用領域（Cocoa・メニューバー/Dock 補正済）→ AX 空間の使用領域。
     /// ここを反転し忘れると「全ショートカットで上下に空間が空く」上下反転バグになる（実測）。
     private func axVisibleFrame(of screen: NSScreen) -> CGRect {
-        let vf = screen.visibleFrame
-        return CGRect(x: vf.minX, y: primaryHeight - vf.maxY, width: vf.width, height: vf.height)
+        flippedY(screen.visibleFrame)
     }
 
     /// ウィンドウ中心を含む画面（Cocoa 空間で判定）。どれも含まなければ main。
