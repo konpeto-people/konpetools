@@ -36,8 +36,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
 
     /// タイル記録がある間だけ回すドラッグ監視ポーリング（通常は停止 = 常駐コストなし）。
     private var dragWatchTimer: Timer?
-    /// ドラッグ終了判定用（2 連続ティックで位置が変わらなければ「置いた」とみなす）。
+    /// ドラッグ終了判定用（直近ティックの位置）。
     private var lastWatchedOrigin: CGPoint?
+    /// 「位置が据わった」連続ティック数。2（≈0.6s 静止）でドラッグ終了とみなす。
+    /// 1 ティック（0.2s）だとドラッグ中の一瞬の停止で早発火して「戻ったり戻らなかったり」した（実測）。
+    private var dragSettleTicks = 0
 
     /// 指定タイルをフォーカスウィンドウへ適用する（⌘←/→・4 隅系）。位置・サイズの一括適用。
     func apply(_ tile: Tile) {
@@ -81,6 +84,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
     private func startDragWatchIfNeeded() {
         guard dragWatchTimer == nil else { return }
         lastWatchedOrigin = nil
+        dragSettleTicks = 0
         // 0.2s は「ドラッグ中か」の判別用。タイル記録が無い間は動かないので常駐コストは 0。
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.watchDrag() }
         RunLoop.main.add(timer, forMode: .common)
@@ -107,24 +111,30 @@ final class TilingCenter: Utility, @unchecked Sendable {
         let moved = abs(frame.minX - tile.tileRect.minX) > 4 || abs(frame.minY - tile.tileRect.minY) > 4
         guard moved else {
             lastWatchedOrigin = nil
+            dragSettleTicks = 0
             return
         }
-        // 動いた → ドラッグ終了（位置が据わった）を待って、位置はそのままでサイズだけ浮元へ。
+        // 動いた → 「位置が据わる」が続けて 2 ティック（≈0.6s）たまった地点をドロップとみなし、
+        // 位置はそのままでサイズだけ浮元へ。
         // AX 空間（左上原点）なので (minX, minY) がそのまま左上。「掴んだ左上のまま縮む」見え方。
         if let last = lastWatchedOrigin, hypot(last.x - frame.minX, last.y - frame.minY) < 1 {
-            let size = tile.prevFrame.size
-            let target = CGRect(x: frame.minX, y: frame.minY, width: size.width, height: size.height)
-            setFrame(target, to: window)
-            forgetTile()
+            dragSettleTicks += 1
         } else {
-            lastWatchedOrigin = frame.origin
+            dragSettleTicks = 0
         }
+        lastWatchedOrigin = frame.origin
+        guard dragSettleTicks >= 2 else { return }
+        let size = tile.prevFrame.size
+        let target = CGRect(x: frame.minX, y: frame.minY, width: size.width, height: size.height)
+        setFrame(target, to: window)
+        forgetTile()
     }
 
     private func forgetTile() {
         dragWatchTimer?.invalidate()
         dragWatchTimer = nil
         lastWatchedOrigin = nil
+        dragSettleTicks = 0
         lastTile = nil
     }
 
@@ -244,16 +254,27 @@ final class TilingCenter: Utility, @unchecked Sendable {
         )
     }
 
-    /// サイズ→位置の順で AX set。最小サイズ制約のあるウィンドウは相手側で clamp される
-    /// （指定と違う枠になることがある — plan のリスク欄）。
-    private func setFrame(_ frame: CGRect, to window: AXUIElement) {
-        var size = frame.size
+    /// AX set。**位置→サイズの順**にする（サイズを先にすると「今いる位置から画面に収まる」よう
+    /// リサイズが clamp され、縦が足りない枠で確定することがある。実測: 半分タイルが 2 回押しに
+    /// なる症状）。セット後 50ms で読み戻し、1pt 以上ズレていれば再適用（最大 3 回）。
+    /// 一括 set がまれに効き切る前に終わる（実測: 最大化で左に余白）の対策。
+    /// 最小サイズ制約のあるウィンドウは相手側で clamp され、リトライも同じ結果になる（仕様）。
+    private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0) {
         var origin = frame.origin
+        var size = frame.size
+        if let positionValue = AXValueCreate(.cgPoint, &origin) {
+            AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, positionValue)
+        }
         if let sizeValue = AXValueCreate(.cgSize, &size) {
             AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, sizeValue)
         }
-        if let positionValue = AXValueCreate(.cgPoint, &origin) {
-            AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, positionValue)
+        guard attempt < 3 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let now = self?.frame(of: window) else { return }
+            if abs(now.minX - frame.minX) > 1 || abs(now.minY - frame.minY) > 1
+                || abs(now.width - frame.width) > 1 || abs(now.height - frame.height) > 1 {
+                self?.setFrame(frame, to: window, attempt: attempt + 1)
+            }
         }
     }
 }
