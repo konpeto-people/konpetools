@@ -16,11 +16,23 @@ final class HotKeyCenter: @unchecked Sendable {
     /// HotKeyID の signature（"KPTH"）。アプリ共通の接頭語なのでここで決める。
     private let signature = OSType(0x4B50_5448)
 
-    /// id → Carbon 側の数値 ID とハンドラ。
-    private var handlers: [UInt32: (id: String, handler: () -> Void)] = [:]
-    private var hotKeyRefs: [UInt32: EventHotKeyRef?] = [:]
+    /// 1 キー分の登録状態。suspend/resume で再登録する必要があるので
+    /// keyCode/modifiers も保持する（ref だけでは再登録できない）。
+    private struct Entry {
+        let carbonID: UInt32
+        let id: String
+        let keyCode: UInt32
+        let modifiers: UInt32
+        let handler: () -> Void
+        var ref: EventHotKeyRef?
+    }
+
+    /// numericID（自動採番）→ 登録済みキー。
+    private var entries: [UInt32: Entry] = [:]
     private var nextID: UInt32 = 1
     private var eventHandlerRef: EventHandlerRef?
+    /// 録音中の一時退避状態（suspendAll/resumeAll の二重実行防止）。
+    private var isSuspended = false
 
     private init() {}
 
@@ -43,26 +55,63 @@ final class HotKeyCenter: @unchecked Sendable {
             failedIDs.append(id)
             return false
         }
-        handlers[numericID] = (id: id, handler: handler)
-        hotKeyRefs[numericID] = ref
+        entries[numericID] = Entry(
+            carbonID: numericID, id: id, keyCode: keyCode, modifiers: modifiers, handler: handler, ref: ref
+        )
         return true
     }
 
     /// id を指定して登録解除（ショートカット変更時の old 除去用）。
     func unregister(id: String) {
-        guard let numericID = handlers.first(where: { $0.value.id == id })?.key else { return }
-        if let ref = hotKeyRefs[numericID] {
+        guard let numericID = entries.first(where: { $0.value.id == id })?.key else { return }
+        if let ref = entries[numericID]?.ref {
             UnregisterEventHotKey(ref)
         }
-        hotKeyRefs[numericID] = nil
-        handlers[numericID] = nil
+        entries.removeValue(forKey: numericID)
         failedIDs.removeAll { $0 == id }
+    }
+
+    /// 全キーを一時退避（**ショートカット録音中**に呼ぶ）。Carbon ホットキーはキーウィンドウより
+    /// 手前の層でキーを消費するため、見かけ上無視するだけでは録音コントロールにキーが届かない。
+    /// 設定しようとしているキーが自アプリの動作として発火もしない（実体験どおりの UX）。
+    /// 登録解除だけで再登録は `resumeAll()`。
+    func suspendAll() {
+        guard !isSuspended else { return }
+        isSuspended = true
+        for numericID in entries.keys {
+            if let ref = entries[numericID]?.ref {
+                UnregisterEventHotKey(ref)
+            }
+            entries[numericID]?.ref = nil
+        }
+    }
+
+    /// 退避から復帰（録音終了時）。再登録に失敗したキーは failedIDs に出る
+    /// （数秒の録音中に他所へ取られる確率は低いが、万一はメニューの衝突表示で可視化）。
+    func resumeAll() {
+        guard isSuspended else { return }
+        for numericID in entries.keys {
+            guard var entry = entries[numericID], entry.ref == nil else { continue }
+            var ref: EventHotKeyRef?
+            let hotKeyID = EventHotKeyID(signature: signature, id: entry.carbonID)
+            let status = RegisterEventHotKey(
+                entry.keyCode, entry.modifiers, hotKeyID, GetEventDispatcherTarget(), 0, &ref
+            )
+            if status == noErr {
+                entry.ref = ref
+                failedIDs.removeAll { $0 == entry.id }
+            } else if !failedIDs.contains(entry.id) {
+                failedIDs.append(entry.id)
+            }
+            entries[numericID] = entry
+        }
+        isSuspended = false
     }
 
     /// 全登録の状態を 1 行で（メニュー表示用）。
     var statusSummary: String {
         if failedIDs.isEmpty {
-            return "ホットキー: \(handlers.count) 件登録"
+            return "ホットキー: \(entries.count) 件登録"
         }
         return "ホットキー衝突: \(failedIDs.joined(separator: ", "))"
     }
@@ -75,7 +124,7 @@ final class HotKeyCenter: @unchecked Sendable {
             event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
             nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID
         )
-        guard status == noErr, let entry = handlers[hotKeyID.id] else { return }
+        guard status == noErr, let entry = entries[hotKeyID.id] else { return }
         entry.handler()
     }
 

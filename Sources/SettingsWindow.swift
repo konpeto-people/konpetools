@@ -52,8 +52,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     /// 設定ウインドウからの操作は閉じてもアプリを終了しない。
+    /// 閉じる前に録音中なら中止する（でないと全局キーが退避されたまま取り残される）。
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        true
+        ShortcutRecorder.cancelActiveRecording()
+        return true
     }
 
     // MARK: - 組み立て

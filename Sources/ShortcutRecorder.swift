@@ -18,6 +18,16 @@ final class ShortcutRecorder: NSButton {
     private var isRecording = false
     private var monitor: Any?
 
+    /// 同時に 1 つの録音のみ（別レコーダをクリックしたら旧録音は中止）。
+    /// 2 つのローカル monitor が同じキー入力を二度食べると、1 回の録音で 2 機能が動く事故になる。
+    private static var recording: ShortcutRecorder?
+
+    /// 録音中の録音コントロールを中止する（設定 window を閉じるとき —
+    /// 閉じた後に全局キーが退避されたままになるのを防ぐ）。
+    static func cancelActiveRecording() {
+        recording?.stopRecording()
+    }
+
     /// 現在表示中のショートカット文字列（例 "⌥⌘V"）をセットする（初期化・ロールバック用）。
     func setDisplay(_ text: String) {
         display = text
@@ -36,6 +46,11 @@ final class ShortcutRecorder: NSButton {
 
     @objc func startRecording() {
         guard !isRecording else { return }
+        Self.recording?.stopRecording()
+        Self.recording = self
+        // 録音中はこのアプリの全局ホットキーを一時退避 — そうしないと、設定しようとして
+        // 押したキー（例 ⌘←）が Carbon に消費されて録れず、しかもタイルが発火する。
+        HotKeyCenter.shared.suspendAll()
         isRecording = true
         title = "キーを押してください…（Esc で中止）"
         // ローカル監視: このアプリ（設定 window）に届いたキーだけを見る。権限不要。
@@ -68,6 +83,10 @@ final class ShortcutRecorder: NSButton {
         NSEvent.removeMonitor(monitor as Any)
         monitor = nil
         title = display.isEmpty ? "ショートカットを記録" : display
+        if Self.recording === self {
+            Self.recording = nil
+            HotKeyCenter.shared.resumeAll()
+        }
     }
 
     // MARK: - 変換（シェル側の解釈。D-11）
