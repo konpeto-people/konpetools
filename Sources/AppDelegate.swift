@@ -283,15 +283,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 保存済み表示（"⌥⌘V"）からメニュー項目の keyEquivalent / 修飾キーを同期する。
     /// 全局キーは Carbon が持つので、メニューのそれは「同じ値に見せるため」の表示同期。
+    /// 記号⇔修飾キーの対応は `ShortcutRecorder.modifierSymbols`（単一のデータ源）を使う。
     private func syncMenuShortcutDisplay() {
-        let symbols: [(String, NSEvent.ModifierFlags)] = [
-            ("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command),
-        ]
         var mask: NSEvent.ModifierFlags = []
         var keyChar = ""
         for ch in hotkeyDisplay {
-            if let match = symbols.first(where: { $0.0 == String(ch) }) {
-                mask.insert(match.1)
+            if let match = ShortcutRecorder.modifierSymbols.first(where: { $0.symbol == String(ch) }) {
+                mask.insert(match.flag)
             } else {
                 keyChar = String(ch).lowercased()
             }

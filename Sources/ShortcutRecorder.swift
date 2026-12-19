@@ -91,6 +91,13 @@ final class ShortcutRecorder: NSButton {
 
     // MARK: - 変換（シェル側の解釈。D-11）
 
+    /// 表示記号 ⇔ 修飾キーの対応表（Apple HIG の順 ⌃⌥⇧⌘）。
+    /// **組み立て（`displayString`）と解析（AppDelegate `syncMenuShortcutDisplay`）で共有する
+    /// 単一のデータ源** — 記号の追加・変更はこの表だけ触ればよい。
+    static let modifierSymbols: [(symbol: String, flag: NSEvent.ModifierFlags)] = [
+        ("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command),
+    ]
+
     /// NSEvent の修飾キー → Carbon の修飾キービット（RegisterEventHotKey に渡す形）。
     private static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
         var carbon: UInt32 = 0
@@ -101,13 +108,12 @@ final class ShortcutRecorder: NSButton {
         return carbon
     }
 
-    /// 表示文字列（Apple HIG の順: ⌃⌥⇧⌘ + キー）。
+    /// 表示文字列（`modifierSymbols` の順 = Apple HIG の順: ⌃⌥⇧⌘ + キー）。
     private static func displayString(modifiers: NSEvent.ModifierFlags, key: Character) -> String {
         var text = ""
-        if modifiers.contains(.control) { text += "⌃" }
-        if modifiers.contains(.option) { text += "⌥" }
-        if modifiers.contains(.shift) { text += "⇧" }
-        if modifiers.contains(.command) { text += "⌘" }
+        for entry in modifierSymbols where modifiers.contains(entry.flag) {
+            text += entry.symbol
+        }
         return text + keySymbol(key)
     }
 
