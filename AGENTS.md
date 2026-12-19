@@ -13,8 +13,13 @@
 
 # ビルド / テスト
 
-- ビルド: `xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration Debug -derivedDataPath build build`
-  （**scheme 経由必須**。`-target` だと `KonpeToolsCore` が解決できない。产物は `build/Build/Products/Debug/`。知見: `doc/kb-xcodeproj.md`）
+- 運用ビルド（**正式署名**）: **GUI セッション（Terminal.app）で `./scripts/build.sh`**。
+  開発シェルは login 鍵束を使えないので正式署名ができない（知見: `doc/kb-signing-tcc.md`）。
+  成果物は `build/Build/Products/Debug/KonpeTools.app`
+- コンパイル検証のみ（開発シェルで可。ad-hoc オーバーライド。
+  **必ず `-derivedDataPath build-check`** で `build/` の正式署名ビルドを上書きしない）:
+  `xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration Debug -derivedDataPath build-check CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" build`
+  （**scheme 経由必須**。`-target` だと `KonpeToolsCore` が解決できない。知見: `doc/kb-xcodeproj.md`）
 - コアテスト: `swift test --package-path Core`（**唯一のユニットテストの口**。シェル側に XCTest は作らない）
 - 起動: `open build/Build/Products/Debug/KonpeTools.app`（LSUIElement。終了はメニューバーメニューから）
 - 共有 scheme `xcshareddata/xcschemes/KonpeTools.xcscheme` を置く（Core のローカルパッケージ依存が scheme ビルド記述を要するため。M0 で必要化した）
@@ -36,8 +41,11 @@
 
 - TCC（アクセシビリティ等）は **bundle ID + 署名 ID** に紐付く。許可後にどちらかを変えると
   権限が消えて再許可になる。**`app.konpeto.konpetools` と署名 ID は一度正式許可したら変えない**（D-2 / D-9）
-- 足場段階は ad-hoc 署名（`CODE_SIGN_IDENTITY = "-"`）でビルドを通す。
-  **正式署名（個人 team）は M4**。正式許可の前に ad-hoc で権限を取らないこと
+- **2026-12-19 に正式署名（team `5VYPKFVQYU`）へ切替済み・アクセシビリティ許可取得済み**。
+  pbxproj は Automatic + Apple Development。**ad-hoc (`"-"`) へ戻したビルドで上書きしない**
+  （権限が切れる）。制約と経緯は `doc/kb-signing-tcc.md`
+- 開発シェル（launchd System domain）は login 鍵束を使えないため、**署名を伴うビルドは
+  GUI セッションで `./scripts/build.sh`**。開発シェル側の `xcodebuild` は署名なし通るだけ
 - 常駐化は LaunchAgent: `~/Library/LaunchAgents/app.konpeto.konpetools.plist`
   （`~/github/local-agent` / `~/github/installer/vnc-lookback` と同形式の plist 運用）
 

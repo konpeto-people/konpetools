@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var historyCountItem: NSMenuItem!
     private var hotKeyStatusItem: NSMenuItem!
     private var showHistoryItem: NSMenuItem!
+    private var pastePermissionItem: NSMenuItem!
 
     // 共有リソースは 1 instance を回す。
     private let pasteboard = MacPasteboard()
@@ -75,6 +76,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         showHistoryItem.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(withTitle: "設定…", action: #selector(openSettings), keyEquivalent: ",")
+        // 貼付権限（アクセシビリティ）の状態表示と誘導。未許可クリックでシステム設定へ。
+        // 初回構築時にも実態を見ておく（menuNeedsUpdate でも毎回更新）。
+        pastePermissionItem = menu.addItem(
+            withTitle: PasteEngine.isTrustedForPaste ? "貼付権限: 許可済" : "貼付権限: 未許可（クリックで設定）",
+            action: #selector(openPastePermissionSettings), keyEquivalent: ""
+        )
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
@@ -87,6 +94,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         historyCountItem.title = "履歴: \(store.count) 件"
         hotKeyStatusItem.title = hotkeyStatusText()
+        pastePermissionItem.title = PasteEngine.isTrustedForPaste
+            ? "貼付権限: 許可済"
+            : "貼付権限: 未許可（クリックで設定）"
     }
 
     // MARK: - ホットキー
@@ -164,6 +174,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func toggleHistoryPanel() {
         panel.toggle(store: store, engine: engine)
+    }
+
+    /// 貼付権限（アクセシビリティ）の設定へ誘導。許可済なら何もしない。
+    @objc private func openPastePermissionSettings() {
+        guard !PasteEngine.isTrustedForPaste else { return }
+        // システムの「許可しますか」ダイアログ（一覧への追加まで）+ 設定 pane を開く。
+        PasteEngine.showPermissionPrompt()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func openSettings() {

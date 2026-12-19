@@ -11,9 +11,12 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/plan-m0-foundation.md` — M0 足場の計画
 - `doc/kb-xcodeproj.md` — 手書き pbxproj / xcodebuild 運用の知見（scheme 必須・产物パス・リンク構造）
 - `doc/kb-crash-triage.md` — クラッシュログ（.ips）の読み方と IUO 初回表示クラッシュの落とし穴
+- `doc/kb-signing-tcc.md` — 署名・鍵束・TCC の制約（開発シェルは login 鍵束を使えない 等）
+- `doc/kb-residency.md` — 常駐リソース実測（RSS 約95MB / CPU 0.0%、Debug・アイドル時）
 - `doc/plan-m1-clipboard-history.md` — M1 クリップボード履歴記録の計画
 - `doc/plan-m2-history-panel.md` — M2 ⌘⌥V 履歴パネルの計画（⌘V 送出は D-10 により M4）
 - `doc/plan-m3-settings-launchagent.md` — M3 設定と LaunchAgent 常駐化の計画（D-11 / D-12）
+- `doc/plan-m4-signing-paste-send.md` — M4 正式署名・⌘V 自動送出・権限誘導・常駐実測の計画
 
 ## 進捗サマリ
 
@@ -23,7 +26,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M1 クリップボード: 履歴記録（`HistoryStore` + changeCount ポーリング） | `doc/plan-m1-clipboard-history.md` | ✅（2026-12-17 ユーザー実機確認 OK。コピー→記録・件数表示・重複スキップ・シークレット非記録すべて通過） |
 | M2 クリップボード: ⌘⌥V 履歴パネルとペースト送出（HotKeyCenter / HistoryPanel / PasteEngine） | `doc/plan-m2-history-panel.md` | ✅（2026-12-17 ユーザー実機確認 OK。⌘⌥V 開閉・数字選択→⌘V・LRU 順序（B,A,C）確認。⌘V 自動送出は D-10 により M4。既定キー ⌘⇧V→⌘⌥V はユーザー希望。初回押下 IUO クラッシュ修正済: kb-crash-triage） |
 | M3 設定（ショートカット変更・LaunchAgent 常駐化・件数上限） | `doc/plan-m3-settings-launchagent.md` | ✅（2026-12-17 ユーザー実機確認 OK。件数即反映・ショートカット変更/ロールバック・ログイン時起動・二重起動防止。下限クランプ 10→1 と外クリック閉じは実機指摘の修正） |
-| M4 仕上げ（正式署名・初回権限誘導・常駐リソース実測） | 未作成 | ⬜ |
+| M4 仕上げ（正式署名・初回権限誘導・常駐リソース実測） | `doc/plan-m4-signing-paste-send.md` | ✅（2026-12-19 ユーザー実機確認 OK。正式署名 TeamID=5VYPKFVQYU。⌘V 自動送出が動くことを確認。常駐実測 kb-residency。署名・鍵束の制約は kb-signing-tcc） |
 | M5 ウィンドウタイル（3 分割以上・ディスプレイ間・循環。ネイティブタイルの穴を厚く） | 未作成（調査済: `doc/feasibility-window-tiling.md`） | ⬜ |
 | iPad キーボード拡張シェル（当機械スコープ外。D-7 の境界確保のみ） | 未作成 | ⬜ |
 

@@ -72,6 +72,7 @@ Sources/         ← macOS シェル（AppKit。Xcode プロジェクトの同�
 
 ## 権限
 
-- **アクセシビリティ**（⌘V 送出 CGEvent ＋ M5 の AX ウィンドウ操作）。**正式署名（M4）之后に
-  初回起動時に誘導して取る**（D-10。ad-hoc で取ると署名切替で消えるため取らない）。
-  権限は bundle ID `app.konpeto.konpetools` + 署名 ID 紐付 → 署名 ID を変えないこと（D-2）
+- **アクセシビリティ**（⌘V 送出 CGEvent ＋ M5 の AX ウィンドウ操作）。
+  **2026-12-19 に正式署名ビルド（team `5VYPKFVQYU`）で許可を取得済み**（D-10 の約束どうり）。
+  権限は bundle ID `app.konpeto.konpetools` + 署名 ID 紐付 → 署名 ID を変えないこと（D-2）。
+  **ad-hoc ビルドで上書き運用しない**（権限が切れる）

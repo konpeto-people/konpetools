@@ -1,0 +1,30 @@
+# 知見: 署名・鍵束・権限（M4 で確定した制約）
+
+## 開発シェル（launchd System domain）はログイン鍵束を使えない【構造制約】
+
+- 開発シェルは launchd **System domain**。`security` 系コマンドから見て:
+  - 鍵束検索リスト（`security list-keychains -d user -s ...` で直しても）**検索経由では
+    login 鍵束のアイテムが空に見える**（ファイルパス明示の find-certificate だけが読める）
+  - `security import` は鍵束アンロックの GUI ダイアログが出せず
+    **`User interaction is not allowed`** で失敗する
+- 結果: **正式署名ビルドは GUI セッション（Terminal.app）で実行するのが正**
+  （`xcodebuild`/`codesign` が鍵を使えるのは Aqua セッション側）。開発シェルからの
+  ビルドは ad-hoc 署名のままになる
+- Xcode の「Manage Certificates」で作った鍵は、状況により **Data Protection 鍵束側に
+  行くと CLI だけ使えない**（Xcode GUI ビルドは通る）。「Not in Keychain」でなく
+  「作れたのに CLI で no identity found」ならこれを疑う
+- 回避: Manage Certificates → 右クリック **Export…（.p12）** → **GUI セッションで**
+  `security import key.p12 -k ~/Library/Keychains/login.keychain-db -P <pw> -A`
+  （または Finder で p12 をダブルクリック）→ ログイン鍵束に鍵と対で入り CLI から見える
+
+## 浮き証明書
+
+- 別 Mac で作られた証明書だけが残ると「Not in Keychain」の行として残り、
+  codesign の候補選択時に紛らわしい。使わないなら削除する（キーチェーンアクセスで）
+
+## TCC 権限の起点（D-2 / D-10）
+
+- アクセシビリティ権限は **正式署名ビルドで初めて取ってよい**（ad-hoc で取ると
+  署名切替時に消える）。M0-M3 は権限 0 個だったので消えるものは無い
+- 許可は bundle ID + 署名 ID（TeamID）紐付。team `5VYPKFVQYU` で許可を取ったら
+  以降この team で署名し続ける（ad-hoc ビルドで上書き運用しない）

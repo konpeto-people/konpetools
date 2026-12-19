@@ -166,10 +166,11 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
 
     // MARK: - 選択
 
-    /// 行を選ぶ = 貼付板に戻して閉じる。以降はユーザーの ⌘V に委ねる（D-10）。
+    /// 行を選ぶ = 貼付板に戻して（権限があれば ⌘V 送出）閉じる。
+    /// 権限が無ければ戻すだけ — ユーザーの ⌘V に委ねる（fallback）。
     private func choose(row: Int) {
         guard items.indices.contains(row) else { return }
-        engine?.returnToPasteboard(items[row].text)
+        engine?.selectAndSend(items[row].text)
         close()
     }
 
