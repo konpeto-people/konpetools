@@ -16,7 +16,8 @@ final class MacPasteboard: PasteboardBridge {
 
     /// 自分（KonpeTools）が `writeForPaste` で書いた目印の独自 type。
     /// これを持つ項目は記録スキップ — 自分の戻しを履歴へ再登録しないため（M2 のループ防止）。
-    private static let selfWriteType = NSPasteboard.PasteboardType("app.konpeto.konpetools.self")
+    /// 文字列値は過去から不変（bundle ID からの導出。貼り出し済みの目印との互換）— 変えない。
+    private static let selfWriteType = NSPasteboard.PasteboardType("\(AppIdentity.bundleID).self")
 
     private var pasteboard: NSPasteboard { .general }
 

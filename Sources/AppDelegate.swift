@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 単一インスタンスガード（D-12）: LaunchAgent と手動起動の二重起動を止める。
-        let mine = Bundle.main.bundleIdentifier ?? "app.konpeto.konpetools"
+        let mine = Bundle.main.bundleIdentifier ?? AppIdentity.bundleID
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: mine)
             .filter { $0.processIdentifier != getpid() }
         guard others.isEmpty else {

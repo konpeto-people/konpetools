@@ -8,7 +8,7 @@ import Foundation
 /// 実行は `/bin/launchctl` を Process で叩くだけ（追加依存なし）。
 enum LaunchAgent {
     /// ラベルは bundle ID と同値（D-12。TCC と同じ軸で追えるように）。
-    static let label = "app.konpeto.konpetools"
+    static let label = AppIdentity.bundleID
 
     /// plist の置き場所。
     static var plistURL: URL {
