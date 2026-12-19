@@ -31,6 +31,27 @@ konpetomoide から移植し、konpetools で 2026-12-19 に実測した制約�
 - check-pr はイベント payload のラベル snapshot しか見ない。同じ run で autolabeler が
   付けたラベルは output 経由で受け取って自分で数える
 
+## 未 Publish のドラフトが溜まると bump が「緑で止まる」【実測 2026-12-19・v0.2.0】
+
+- 採番の基準は**最後に published された Release（タグ）**。ドラフトは基準にならない。
+  未 Publish のまま次の PR をマージすると、解決版は前回と同じ版のまま
+  （`RESOLVED == pbxproj 現値` → gate が「現状維持・bump せず」で**成功終了**。
+  run は緑なので失敗に見えない。実測: v0.2.0 を Publish せず PR #4 をマージ →
+  run #5・#6 とも緑で bump コミットなし）
+- **救い: ドラフト更新は毎回走る**。gate を通る限り step 4 がドラフトを毎回
+  最新 main で更新するので、後から Publish したタグは取りこぼしなく最新機能込みになる
+  （実測: v0.2.0 タグ = 227a289 = PR #4 マージ後の main。M8 入りで Publish できた）
+- **Publish はワークフローを再発火しない**（`on: push: [main]` のみ）。
+  Publish 直後は再採番されていないので、次の bump は次の main push まで来ない。
+  「Publish したのに次版ドラフトが出ていない」は正常
+- 教訓: **マージしたらなるべく早く Publish する**。滞留すると採番が止まるだけでなく
+  「bump が動かない＝壊れた？」と誤診する。診断は run の
+  `Validate resolved version` ログ 1 行目（解決結果: 版数 / (なし) / 現状維持）で即わかる
+- **ドキュメント等の小さな main 直 push を.workflow に走らせたくないときは
+  コミットメッセージに `[skip ci]`** を入れる（GitHub が push 由来の run を作らない）。
+  ラベルの無い直 push は catch-all patch を踏むので、そのまま走らせると 0.2.1 みたいな
+  半端なドラフトが生まれる（上の「直 push も数えられる」と同じ根）
+
 ## pbxproj bump の安全装置（konpetools の追加）
 
 - sed 前に「`MARKETING_VERSION = ` の出現がちょうど 2 箇所（Debug/Release）」を gate、
