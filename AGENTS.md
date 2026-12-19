@@ -26,10 +26,11 @@
 
 # リリース（PR ラベル採番・D-14）
 
-開発はブランチ → PR → merge（main 直 push は採番対象外）。ブランチ名で semver ラベルが
+開発はブランチ → PR → merge。ブランチ名で semver ラベルが
 自動付与され（`fix/… chore/…` → patch・`feature/…` → minor・`docs/…` → 採番除外）、
 merge 時に GitHub Actions が次の版を採番して **pbxproj の `MARKETING_VERSION` を bump** し、
 ドラフト Release を更新する（`.github/`・konpetomoide の移植）。
+main 直 push も「外部変更」として採番に数えられる（kb-release-drafter）ので、原則 PR に乗せる。
 
 1. （作成時）PR に採番根拠のラベル。無いと `PR Labels` check が赤くなる
 2. merge → `Release` workflow が pbxproj bump + ドラフト更新（ビルドはしない）
