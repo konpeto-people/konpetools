@@ -5,8 +5,14 @@ import KonpeToolsCore
 /// ウィンドウタイルセンター（M5・D-8/D-13）。frontmost アプリのフォーカスウィンドウを
 /// AX position/size で動かす。権限は⌘V 送出と同一のアクセシビリティ 1 個（新規 0）。
 ///
-/// 矩形表・照合は Core の `Tiling`（純関数）。ここは AX と画面座標と「直前タイル記録」のグルー。
+/// 矩形表・照合は Core の `Tiling`（純関数）。ここは AX と座標系と「直前タイル記録」のグルー。
 /// キー配線（⌘ 矢印直取り・ユーザー指定 2026-12-19）は AppDelegate が `HotKeyCenter` に登録する。
+///
+/// **座標系の約束（実測で踏んだ落とし穴・doc/kb-window-tiling.md）**:
+/// AX の position/size は「左上原点・y 下向き」のグローバル座標。NSScreen の frame/visibleFrame は
+/// 「左下原点」。ここを混ぜると上下反転した。内部は AX 空間（左上原点）で統一し、
+/// NSScreen から受けるときだけ `axVisibleFrame` で反転する。Core の `UnitRect`（y=上起点）と
+/// 同じ向きなので規格化・逆変換は素直に書ける。
 ///
 /// 付録機能: タイル済みウィンドウを**ドラッグで動かすと、置いた位置でタイル前のサイズに戻す**
 /// （ユーザー要望 2026-12-19）。タイル実行時に 1 枠だけ「タイル前の枠」を覚え、
@@ -17,13 +23,13 @@ final class TilingCenter: Utility, @unchecked Sendable {
     let displayName = "ウィンドウタイル"
 
     /// 直近タイルしたウィンドウの記録。**1 枠だけ**（別ウィンドウをタイルすると上書き。
-    /// 甜品として被害が小さいので許容 — plan のリスク欄）。
+    /// 甜品として被害が小さいので許容 — plan のリスク欄）。枠は AX 空間（左上原点）。
     private struct TileRecord {
         /// タイルしたアプリの pid（ウォッチ対象の特定に使う）。
         let pid: pid_t
-        /// 適用したタイル枠（Cocoa 全画面座標）。ドラッグ検出の基準位置。
+        /// 適用したタイル枠（AX 空間）。ドラッグ検出の基準位置。
         let tileRect: CGRect
-        /// タイル前のウィンドウ枠（⌘↑ 復元とドラッグ時サイズ戻しの復元元）。
+        /// タイル前のウィンドウ枠（AX 空間）。⌘↑ 復元とドラッグ時サイズ戻しの復元元。
         let prevFrame: CGRect
     }
     private var lastTile: TileRecord?
@@ -33,7 +39,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// ドラッグ終了判定用（2 連続ティックで位置が変わらなければ「置いた」とみなす）。
     private var lastWatchedOrigin: CGPoint?
 
-    /// 指定タイルをフォーカスウィンドウへ適用する（⌘←/→・4 隅系）。
+    /// 指定タイルをフォーカスウィンドウへ適用する（⌘←/→・4 隅系）。位置・サイズの一括適用。
     func apply(_ tile: Tile) {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let current = currentContext() else { return }
@@ -43,7 +49,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         if Tiling.isTiled(current.normalized), let last = lastTile, last.pid == app.processIdentifier {
             prev = last.prevFrame
         }
-        let frame = rect(for: tile.unit, in: current.screen)
+        let frame = rect(for: tile.unit, in: current.visible)
         setFrame(frame, to: current.window)
         lastTile = TileRecord(pid: app.processIdentifier, tileRect: frame, prevFrame: prev)
         startDragWatchIfNeeded()
@@ -67,7 +73,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         let screens = NSScreen.screens
         guard screens.count > 1, let now = screens.firstIndex(of: current.screen) else { return }
         let destination = screens[(now + offset + screens.count) % screens.count]
-        setFrame(rect(for: current.normalized, in: destination), to: current.window)
+        setFrame(rect(for: current.normalized, in: axVisibleFrame(of: destination)), to: current.window)
     }
 
     // MARK: - ドラッグ監視（タイル済み窓をドラッグしたらタイル前のサイズへ）
@@ -104,10 +110,10 @@ final class TilingCenter: Utility, @unchecked Sendable {
             return
         }
         // 動いた → ドラッグ終了（位置が据わった）を待って、位置はそのままでサイズだけ浮元へ。
+        // AX 空間（左上原点）なので (minX, minY) がそのまま左上。「掴んだ左上のまま縮む」見え方。
         if let last = lastWatchedOrigin, hypot(last.x - frame.minX, last.y - frame.minY) < 1 {
             let size = tile.prevFrame.size
-            // 左上を掴んだまま縮む、という見え方に寄せる（Cocoa の左下原点だと上に跳ねて見える）。
-            let target = CGRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
+            let target = CGRect(x: frame.minX, y: frame.minY, width: size.width, height: size.height)
             setFrame(target, to: window)
             forgetTile()
         } else {
@@ -124,18 +130,21 @@ final class TilingCenter: Utility, @unchecked Sendable {
 
     // MARK: - 現ウィンドウ収集と座標変換
 
-    /// フォーカスウィンドウの実枠と画面。取得失敗・フルスクリーン（別 Space で AX 移動不可）は nil。
+    /// フォーカスウィンドウの実枠（AX 空間）・画面・その画面の使用領域（AX 空間）・規格化枠。
+    /// 取得失敗・フルスクリーン（別 Space で AX 移動不可）は nil。
     /// nil のとき誘導ダイアログ等は出さない — 静かな no-op（権限導線はメニューの「貼付権限」が兼ねる）。
     private func currentContext()
-        -> (window: AXUIElement, frame: CGRect, screen: NSScreen, normalized: UnitRect)? {
+        -> (window: AXUIElement, frame: CGRect, screen: NSScreen, visible: CGRect, normalized: UnitRect)? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = focusedWindow(of: appElement), !isFullScreen(window),
               let frame = frame(of: window) else {
             return nil
         }
-        let screen = screen(containing: frame)
-        return (window, frame, screen, normalized(frame, in: screen))
+        // 画面選択だけ Cocoa 空間でやる（NSScreen.frame は左下原点なので AX 枠を変換して当てる）。
+        let screen = screen(containing: cocoaFrame(fromAX: frame))
+        let visible = axVisibleFrame(of: screen)
+        return (window, frame, screen, visible, normalized(frame, within: visible))
     }
 
     /// focused window。取れないとき（シートフォーカス等のごく少数）は windows 先頭で代用。
@@ -153,7 +162,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         return nil
     }
 
-    /// ウィンドウの現在枠（Cocoa 全画面座標）。読み失敗は nil。
+    /// ウィンドウの現在枠（AX 空間 = グローバル左上原点）。読み失敗は nil。
     private func frame(of window: AXUIElement) -> CGRect? {
         guard let position = copyPoint(window, kAXPositionAttribute),
               let size = copySize(window, kAXSizeAttribute) else { return nil }
@@ -194,31 +203,44 @@ final class TilingCenter: Utility, @unchecked Sendable {
         return size
     }
 
-    /// ウィンドウ中心を含む画面。どれも含まなければ main（単画面なら当然そちら）。
+    /// メイン画面（メニューバー側 = screens[0]）の高さ。Cocoa↔AX の上下反転換算に使う。
+    private var primaryHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
+
+    /// AX 空間の枠 → Cocoa 空間の枠（画面選択のための変換。y 反転）。
+    private func cocoaFrame(fromAX frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
+    }
+
+    /// NSScreen の使用領域（Cocoa・メニューバー/Dock 補正済）→ AX 空間の使用領域。
+    /// ここを反転し忘れると「全ショートカットで上下に空間が空く」上下反転バグになる（実測）。
+    private func axVisibleFrame(of screen: NSScreen) -> CGRect {
+        let vf = screen.visibleFrame
+        return CGRect(x: vf.minX, y: primaryHeight - vf.maxY, width: vf.width, height: vf.height)
+    }
+
+    /// ウィンドウ中心を含む画面（Cocoa 空間で判定）。どれも含まなければ main。
     private func screen(containing frame: CGRect) -> NSScreen {
         let center = CGPoint(x: frame.midX, y: frame.midY)
         return NSScreen.screens.first { $0.frame.contains(center) } ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
-    /// ウィンドウ枠（Cocoa 全画面座標）→ 画面使用領域内の規格化枠（y=上起点）。
-    private func normalized(_ frame: CGRect, in screen: NSScreen) -> UnitRect {
-        let vf = screen.visibleFrame
-        return UnitRect(
-            x: (frame.minX - vf.minX) / vf.width,
-            y: (vf.maxY - frame.maxY) / vf.height,
-            w: frame.width / vf.width,
-            h: frame.height / vf.height
+    /// AX 空間の枠 → 使用領域内の規格化枠。AX も UnitRect も上起点なので反転なしで素直に書ける。
+    private func normalized(_ frame: CGRect, within visible: CGRect) -> UnitRect {
+        UnitRect(
+            x: (frame.minX - visible.minX) / visible.width,
+            y: (frame.minY - visible.minY) / visible.height,
+            w: frame.width / visible.width,
+            h: frame.height / visible.height
         )
     }
 
-    /// 規格化枠 → 画面使用領域上の Cocoa 矩形（左下原点）。
-    private func rect(for unit: UnitRect, in screen: NSScreen) -> CGRect {
-        let vf = screen.visibleFrame
-        return CGRect(
-            x: vf.minX + unit.x * vf.width,
-            y: vf.maxY - (unit.y + unit.h) * vf.height,
-            width: unit.w * vf.width,
-            height: unit.h * vf.height
+    /// 規格化枠 → AX 空間のターゲット矩形（そのまま AX に set できる）。
+    private func rect(for unit: UnitRect, in visible: CGRect) -> CGRect {
+        CGRect(
+            x: visible.minX + unit.x * visible.width,
+            y: visible.minY + unit.y * visible.height,
+            width: unit.w * visible.width,
+            height: unit.h * visible.height
         )
     }
 

@@ -13,6 +13,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-crash-triage.md` — クラッシュログ（.ips）の読み方と IUO 初回表示クラッシュの落とし穴
 - `doc/kb-signing-tcc.md` — 署名・鍵束・TCC の制約（開発シェルは login 鍵束を使えない 等）
 - `doc/kb-residency.md` — 常駐リソース実測（RSS 約95MB / CPU 0.0%、Debug・アイドル時）
+- `doc/kb-window-tiling.md` — ウィンドウタイルの落とし穴（**AX 座標は左上原点**で NSScreen と逆 等）
 - `doc/plan-m1-clipboard-history.md` — M1 クリップボード履歴記録の計画
 - `doc/plan-m2-history-panel.md` — M2 ⌘⌥V 履歴パネルの計画（⌘V 送出は D-10 により M4）
 - `doc/plan-m3-settings-launchagent.md` — M3 設定と LaunchAgent 常駐化の計画（D-11 / D-12）
