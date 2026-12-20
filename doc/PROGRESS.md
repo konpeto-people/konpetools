@@ -52,7 +52,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M9 タイル後クリックだけで浮元サイズへ戻る誤発火の修正 | `doc/plan-tiling-click-false-restore.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。ドラッグ復帰の実測遷移（変位 171/495/265pt で確定→set→復帰完了・即時）と無操作 10s の誤発火なしを確認。真因 3 件はいずれも基準を実測着地値に変える収束 — 系譜は kb-window-tiling） |
 | M10 ドラッグ時浮元サイズ復帰のオンオフチェックボックス（設定ウィンドウ） | `doc/plan-tiling-drag-restore-toggle.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。タイルタブ下部チェック・既定 ON。実測で off=アームしない/on=復帰、切り替え即反映を確認） |
 | M11 ヘルプ タブのデバッグログスイッチ（diag.log） | `doc/plan-debug-log-toggle.md` / kb-window-tiling | 🚧（DiagLog を恒久化。ON 時だけ `~/Library/Application Support/KonpeTools/diag.log` に追記・既定 OFF。build-check 緑・swift test 緑。ユーザー実機確認待ち） |
-| M12 バッテリー稼働時間メニューバー表示（設定タブ「メニューバー表示」→「バッテリー残量」） | `doc/plan-battery-menubar.md` / kb-battery-menubar | 🚧（表示自体は 2026-12-20 実機 OK。続く指摘対応: 設定幅拡張・充電完了予測（`充電中 h:mm`）・電池マーク内パーセントの自作アイコン。これらは実機確認待ち。開発機はバッテリー無し） |
+| M12 バッテリー稼働時間メニューバー表示（設定タブ「メニューバー表示」→「バッテリー残量」） | `doc/plan-battery-menubar.md` / kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。表示・トグル・充電予測・電池マーク内 %・枠/バー一体化・縁の太さまで実機往復で確定。開発機はバッテリー無しのため確認は MacBook 実機基準。IOPS が空/通知不達・TimeRemaining 強気は kb-battery-menubar） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る
