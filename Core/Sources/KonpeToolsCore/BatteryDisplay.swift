@@ -13,7 +13,8 @@ public enum BatteryDisplay {
         public let text: String
         /// 電池マーク内に描くパーセント。不明なら nil（マークだけ描く）。
         public let percent: Int?
-        /// 充電中か。シェルはアイコンに ⚡ を描く（推定有無に関係ない状態バッジ）。
+        /// ⚡ を出すか（状態バッジ）。充電中フラグに加え「AC 接続中かつ満タン未満」も true
+        /// （M15・Apple のメニューバーと同じ建て方。推定有無に関係ない）。
         public let isCharging: Bool
 
         public init(text: String, percent: Int?, isCharging: Bool = false) {
@@ -52,11 +53,42 @@ public enum BatteryDisplay {
             }
             return MenuDisplay(text: "バッテリー", percent: nil)
         }
-        // AC 接続・非充電（実質満充電か充電停止）: パーセントはアイコンが見せる。
+        // AC 接続・非充電（満充電・充電保留・**接続直後で IsCharging がまだ立っていない**
+        // 遷移の谷間）。⚡ は Apple のメニューバーと同じ建て方で「接続中かつ満タン未満」
+        // （M15・ユーザー実機報告。IsCharging 待ちだと接続直後に何も出ない谷間ができる）
         if let percent {
-            return MenuDisplay(text: "", percent: percent)
+            return MenuDisplay(text: "", percent: percent, isCharging: percent < 100)
         }
         return MenuDisplay(text: "AC", percent: nil)
+    }
+
+    /// クリックメニュー（情報表示・M13）の 1 表示。各行 nil は「その行を出さない」。
+    public struct MenuInfo: Equatable {
+        /// 例 `最大容量 94%`。健康度不明なら nil。
+        public let healthLine: String?
+        /// 例 `充電中 27.4 W`。充電中でない・実測不明・非常識値なら nil。
+        public let chargePowerLine: String?
+    }
+
+    /// クリックメニューの行を作る**表示規則（純関数）**。
+    /// - Parameters:
+    ///   - healthPercent: 最大容量（満充電容量÷設計容量、0...100）。不明なら nil。
+    ///   - isCharging: 充電中か。false ならワット行は出さない。
+    ///   - voltageMillivolts: バッテリー電圧（mV）。不明なら nil。
+    ///   - amperageMilliamps: バッテリー電流（mA・充電中は負値で渡っても絶対値で計算）。
+    ///     不明なら nil。
+    public static func menuInfo(healthPercent: Int?, isCharging: Bool,
+                                voltageMillivolts: Int?, amperageMilliamps: Int?) -> MenuInfo {
+        let healthLine = healthPercent.map { "最大容量 \($0)%" }
+        var powerLine: String?
+        if isCharging, let volts = voltageMillivolts, let amps = amperageMilliamps {
+            let watts = Double(abs(volts)) * Double(abs(amps)) / 1_000_000
+            // 常識域（0.05〜250W）外は単位疑いで行を出さない（実機で「出ない」ならここを疑う）
+            if watts > 0.05, watts < 250 {
+                powerLine = String(format: "充電中 %.1f W", watts)
+            }
+        }
+        return MenuInfo(healthLine: healthLine, chargePowerLine: powerLine)
     }
 
     /// 分数 → `h:mm`（1 時間未満も `0:45` の形でそろえる）。
