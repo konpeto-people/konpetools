@@ -182,27 +182,33 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     private static func icon(percent: Int?) -> NSImage? {
         let image = NSImage(size: NSSize(width: 34, height: 20), flipped: false) { _ in
             let body = CGRect(x: 1.5, y: 2.5, width: 26, height: 15)
+            let lineWidth: CGFloat = 1.6
             let ink = NSColor.black.withAlphaComponent(0.85)
-            let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
-            outline.lineWidth = 1.6
-            ink.setStroke()
-            outline.stroke()
             // +極（右出っ張り）
             ink.setFill()
             NSBezierPath(roundedRect: CGRect(x: body.maxX + 1, y: body.midY - 2.5,
                                              width: 2.4, height: 5),
                          xRadius: 1.2, yRadius: 1.2).fill()
-            guard let percent else { return true }
-            // 残量バー（内側の左から割合分・塗り潰し）。余白は塗らない = 公式風の
-            // 「見たまま残量」。塗り端は角丸で公式の充填キャップに寄せる。
-            let inner = body.insetBy(dx: 1.6, dy: 1.6)
-            let ratio = CGFloat(min(100, max(0, percent))) / 100
-            if ratio > 0 {
-                ink.setFill()
-                NSBezierPath(roundedRect: CGRect(x: inner.minX, y: inner.minY,
-                                                 width: inner.width * ratio, height: inner.height),
-                             xRadius: 2, yRadius: 2).fill()
+            if let percent {
+                // 残量バー（内側の左から割合分）。枠線ストロークの**半分下まで**伸ばして
+                // 先に塗り、後から枠線をなぞって覆う — 枠とバーの境目を一体化させる
+                // （内側へ 1.6 inset していた旧版は隙間が見えた — 実機指摘 2026-12-20）。
+                // 余白は塗らない = 公式風の「見たまま残量」。塗り端は角丸で充填キャップに寄せる。
+                let inner = body.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
+                let ratio = CGFloat(min(100, max(0, percent))) / 100
+                if ratio > 0 {
+                    ink.setFill()
+                    NSBezierPath(roundedRect: CGRect(x: inner.minX, y: inner.minY,
+                                                     width: inner.width * ratio, height: inner.height),
+                                 xRadius: 2.6, yRadius: 2.6).fill()
+                }
             }
+            // 枠線（最後に塗りの上からなぞるので境目が見えない）。
+            let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
+            outline.lineWidth = lineWidth
+            ink.setStroke()
+            outline.stroke()
+            guard let percent else { return true }
             let text = "\(percent)" as NSString
             let font = NSFont.systemFont(ofSize: text.length >= 3 ? 10 : 11, weight: .bold)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
