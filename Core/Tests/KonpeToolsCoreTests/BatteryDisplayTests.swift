@@ -5,11 +5,11 @@ import XCTest
 final class BatteryDisplayTests: XCTestCase {
     private func display(
         _ hasBattery: Bool, _ onBattery: Bool, _ charging: Bool = false,
-        percent: Int? = 50, minutes: Int? = nil
+        percent: Int? = 50, minutes: Int? = nil, toFull: Int? = nil
     ) -> BatteryDisplay.MenuDisplay? {
         BatteryDisplay.menuDisplay(
             hasBattery: hasBattery, isOnBattery: onBattery, isCharging: charging,
-            percent: percent, remainingMinutes: minutes
+            percent: percent, remainingMinutes: minutes, minutesToFull: toFull
         )
     }
 
@@ -18,29 +18,39 @@ final class BatteryDisplayTests: XCTestCase {
         XCTAssertNil(display(false, true, percent: 80, minutes: 120))
     }
 
-    func testChargingTakesPrecedence() {
-        let d = display(true, false, /* charging */ true, minutes: 30)
-        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "充電中", level: .charging))
+    func testChargingWithFullEstimate() {
+        let d = display(true, false, /* charging */ true, percent: 40, toFull: 80)
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "充電中 1:20", percent: 40))
+    }
+
+    func testChargingWithoutFullEstimate() {
+        let d = display(true, false, true, percent: 40)
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "充電中", percent: 40))
     }
 
     func testOnBatteryPrefersRemainingTime() {
         let d = display(true, true, percent: 50, minutes: 125)
-        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "2:05", level: .mid))
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "2:05", percent: 50))
     }
 
-    func testOnBatteryFallsBackToPercent() {
+    func testOnBatteryTimeUnknownIsIconOnly() {
         let d = display(true, true, percent: 87)
-        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "87%", level: .high))
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "", percent: 87))
     }
 
     func testOnBatteryNothingKnown() {
         let d = display(true, true, percent: nil)
-        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "バッテリー", level: .full))
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "バッテリー", percent: nil))
     }
 
-    func testOnACNotChargingShowsPercent() {
+    func testOnACNotChargingIsIconOnly() {
         let d = display(true, false, percent: 100)
-        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "100%", level: .full))
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "", percent: 100))
+    }
+
+    func testOnACPercentUnknown() {
+        let d = display(true, false, percent: nil)
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "AC", percent: nil))
     }
 
     func testDurationFormatting() {
@@ -48,18 +58,5 @@ final class BatteryDisplayTests: XCTestCase {
         XCTAssertEqual(BatteryDisplay.duration(45), "0:45")
         XCTAssertEqual(BatteryDisplay.duration(60), "1:00")
         XCTAssertEqual(BatteryDisplay.duration(125), "2:05")
-    }
-
-    func testPercentBuckets() {
-        XCTAssertEqual(BatteryDisplay.bucket(nil), .full)  // 不明は満タン扱い
-        XCTAssertEqual(BatteryDisplay.bucket(0), .empty)
-        XCTAssertEqual(BatteryDisplay.bucket(12), .empty)
-        XCTAssertEqual(BatteryDisplay.bucket(13), .low)
-        XCTAssertEqual(BatteryDisplay.bucket(37), .low)
-        XCTAssertEqual(BatteryDisplay.bucket(38), .mid)
-        XCTAssertEqual(BatteryDisplay.bucket(62), .mid)
-        XCTAssertEqual(BatteryDisplay.bucket(63), .high)
-        XCTAssertEqual(BatteryDisplay.bucket(87), .high)
-        XCTAssertEqual(BatteryDisplay.bucket(88), .full)
     }
 }

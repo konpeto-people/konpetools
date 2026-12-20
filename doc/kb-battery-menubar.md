@@ -30,3 +30,8 @@
 - Intel の `CurrentCapacity` は mAh・Apple Silicon は %（`MaxCapacity=100`）。
   割算式にしておけば両方でパーセントになる。
 - SF Symbols `battery.0/25/50/75/100/100.bolt` は macOS 27 SDK でも解決確認ずみ。
+  ただし **数字を焼いた電池マークは SF に存在しない**ため、メニューバーの
+  パーセント表示は自作 template 画像（`BatteryCenter.icon(percent:)`・drawingHandler 方式）。
+- 充電完了予測: IOPS 側は `TimeToFull`（分）。IORegistry 側は `AvgTimeToFull` だが
+  **単位・妥当性が機種でブレるため 1...360 分を超えたら不明扱い**にしている。
+  充電開始直後はどちらも未計算のことが多く、その間は `充電中` だけ見える（仕様）。

@@ -12,6 +12,7 @@ import KonpeToolsCore
 ///    doc/kb-battery-menubar.md）ため、`AppleSmartBattery` IORegistry を直接読む。
 /// 更新は IOPS 通知 + 60s フォールバックポーリング（`defaultBatteryPollInterval`。
 /// 通知が飛ぶ環境でも無駄の少ない間隔）。表示規則は Core の `BatteryDisplay` 純関数。
+/// アイコンはパーセントの数字を焼いた自作描画（`icon(percent:)`）。
 /// 設定タブ「メニューバー表示」OFF・バッテリー無し機械ではアイテムを非表示にする。
 /// メインスレッドからのみ触る前提（`@unchecked Sendable`）。
 final class BatteryCenter: Utility, @unchecked Sendable {
@@ -25,6 +26,7 @@ final class BatteryCenter: Utility, @unchecked Sendable {
         var isCharging = false
         var percent: Int?
         var remainingMinutes: Int?
+        var minutesToFull: Int?
     }
 
     private let settings: AppSettings
@@ -67,16 +69,17 @@ final class BatteryCenter: Utility, @unchecked Sendable {
         guard let display = BatteryDisplay.menuDisplay(
             hasBattery: raw.hasBattery, isOnBattery: raw.isOnBattery,
             isCharging: raw.isCharging, percent: raw.percent,
-            remainingMinutes: raw.remainingMinutes
+            remainingMinutes: raw.remainingMinutes, minutesToFull: raw.minutesToFull
         ), settings.batteryMenuBarEnabled else {
             item.isVisible = false
             return
         }
         item.isVisible = true
         guard let button = item.button else { return }
-        button.image = Self.icon(for: display.level)
-        button.imagePosition = .imageLeading
-        button.title = " \(display.text)"
+        // パーセントはアイコン（電池マーク内の数字）が担い、テキストは残り時間等だけ。
+        button.image = Self.icon(percent: display.percent)
+        button.imagePosition = display.text.isEmpty ? .imageOnly : .imageLeading
+        button.title = display.text.isEmpty ? "" : " \(display.text)"
     }
 
     // MARK: - 実測読み取り（二段構え）
@@ -103,6 +106,9 @@ final class BatteryCenter: Utility, @unchecked Sendable {
             reading.percent = percent(current: desc["CurrentCapacity"], capacity: desc["MaxCapacity"])
             if let minutes = desc["TimeRemaining"] as? Int, minutes > 0 {
                 reading.remainingMinutes = minutes
+            }
+            if let minutes = desc["TimeToFull"] as? Int, minutes > 0 {
+                reading.minutesToFull = minutes
             }
             return reading
         }
@@ -131,6 +137,11 @@ final class BatteryCenter: Utility, @unchecked Sendable {
         if let minutes = props["TimeRemaining"] as? Int, minutes > 0 {
             reading.remainingMinutes = minutes
         }
+        // 充電完了予測。AvgTimeToFull の単位・妥当性は機種でブレるため常識域（6 時間以内）
+        // を超えたら不明に落とす（実機で「出てない/変」なら kb-battery-menubar の単位疑い）。
+        if let minutes = props["AvgTimeToFull"] as? Int, (1...360).contains(minutes) {
+            reading.minutesToFull = minutes
+        }
         return reading
     }
 
@@ -145,20 +156,43 @@ final class BatteryCenter: Utility, @unchecked Sendable {
 
     // MARK: - アイコン
 
-    /// 残量段階 → SF Symbols のバッテリーアイコン（template。メニューバーの
-    /// 明暗に自動追従）。`Core` の `BatteryDisplay.Level` からの翻訳はシェルの責任（D-11）。
-    private static func icon(for level: BatteryDisplay.Level) -> NSImage? {
-        let name: String
-        switch level {
-        case .charging: name = "battery.100.bolt"
-        case .full: name = "battery.100"
-        case .high: name = "battery.75"
-        case .mid: name = "battery.50"
-        case .low: name = "battery.25"
-        case .empty: name = "battery.0"
+    /// 電池マーク内にパーセントの数字を焼いたバッテリーアイコン（ユーザー要望 2026-12-20）。
+    /// 数字入りバッテリーは SF Symbols に無いので**自作 template 画像**（tileDiagram と
+    /// 同じ drawingHandler 方式。メニューバーの明暗に自動追従）。
+    /// 枠・+極は薄め、塗り（残量バー）はさらに薄くし、数字を濃く重ねて読ませる。
+    /// percent 不明は枠だけ描く。
+    private static func icon(percent: Int?) -> NSImage? {
+        let image = NSImage(size: NSSize(width: 28, height: 16), flipped: false) { _ in
+            let body = CGRect(x: 1.5, y: 4, width: 22, height: 8)
+            let line = NSColor.black.withAlphaComponent(0.6)
+            let outline = NSBezierPath(roundedRect: body, xRadius: 2.2, yRadius: 2.2)
+            outline.lineWidth = 1
+            line.setStroke()
+            outline.stroke()
+            // +極（右出っ張り）
+            line.setFill()
+            NSBezierPath(roundedRect: CGRect(x: body.maxX + 0.8, y: 6, width: 2, height: 4),
+                         xRadius: 1, yRadius: 1).fill()
+            guard let percent else { return true }
+            // 残量バー（内側の左から割合分）。数字の読みやすさ優先で薄塗り。
+            let inner = body.insetBy(dx: 1.8, dy: 1.8)
+            let ratio = CGFloat(min(100, max(0, percent))) / 100
+            if ratio > 0 {
+                NSColor.black.withAlphaComponent(0.25).setFill()
+                NSBezierPath(rect: CGRect(x: inner.minX, y: inner.minY,
+                                          width: inner.width * ratio, height: inner.height)).fill()
+            }
+            // パーセント数字（中央寄せ）。"100" は狭いので 3 桁だけフォントを落とす。
+            let text = "\(percent)" as NSString
+            let font = NSFont.systemFont(ofSize: text.length >= 3 ? 6.5 : 8, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+            let textSize = text.size(withAttributes: attrs)
+            text.draw(at: CGPoint(x: body.midX - textSize.width / 2,
+                                  y: body.midY - textSize.height / 2 + 0.5),
+                      withAttributes: attrs)
+            return true
         }
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: "バッテリー稼働時間")
-        image?.isTemplate = true
+        image.isTemplate = true
         return image
     }
 }

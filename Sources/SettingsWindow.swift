@@ -76,7 +76,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func build() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 550),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 550),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -122,7 +122,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             // タブ高さはタイル 14 行ぶん＋下の余白（行 22pt×14 + spacing 8×13 + 内側の余白 + タブバー）。
             // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（9 行時代に実測）。
-            tabView.widthAnchor.constraint(equalToConstant: 388),
+            // 幅は 4 タブ（クリップボード履歴/タイルショートカット/メニューバー表示/ヘルプ）が
+            // タブとして読める広さ（388 ではラベルが詰まって潰れた — ユーザー実機指摘 2026-12-20）。
+            tabView.widthAnchor.constraint(equalToConstant: 520),
             tabView.heightAnchor.constraint(equalToConstant: 470),
         ])
         window.contentView = content

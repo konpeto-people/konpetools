@@ -2,31 +2,22 @@ import Foundation
 
 /// バッテリー稼働時間メニューバー表示の**表示規則（純関数）**。
 ///
-/// 電源の実測値（IOKit 等から取った生値）を渡すと「出すテキスト + アイコン段階」を
+/// 電源の実測値（IOKit 等から取った生値）を渡すと「出すテキスト + パーセント」を
 /// 返す。OS 固有の型・定数は受け取らない（D-11 — シェルが生値に翻訳して渡す）。
-/// nil を返したら**非表示**（バッテリーが無い機械など出すものがない状態）。
+/// パーセントは**アイコン（電池マーク内の数字）が担う**ので、テキストは残り時間と
+/// `充電中 h:mm` だけ。何も出すものがないなら nil（= 非表示、バッテリー無し機械など）。
 public enum BatteryDisplay {
-    /// メニューバーに出す 1 表示。テキストと、アイコンの残量段階。
+    /// メニューバーに出す 1 表示。
     public struct MenuDisplay: Equatable {
-        /// ボタンに出すテキスト（`2:05` / `87%` / `充電中` など）。
+        /// ボタンに出すテキスト。空ならアイコンのみ（パーセントはアイコン内に表示）。
         public let text: String
-        /// アイコンの残量段階（シェルが平台のアイコン名へ翻訳する）。
-        public let level: Level
+        /// 電池マーク内に描くパーセント。不明なら nil（マークだけ描く）。
+        public let percent: Int?
 
-        public init(text: String, level: Level) {
+        public init(text: String, percent: Int?) {
             self.text = text
-            self.level = level
+            self.percent = percent
         }
-    }
-
-    /// アイコンの残量段階。5 段階 + 充電中。
-    public enum Level: Equatable {
-        case charging
-        case full
-        case high
-        case mid
-        case low
-        case empty
     }
 
     /// - Parameters:
@@ -35,30 +26,33 @@ public enum BatteryDisplay {
     ///   - isCharging: 充電中か。
     ///   - percent: 残量パーセント（不明なら nil）。
     ///   - remainingMinutes: 残り使用可能時間の推定（分）。不明・0 以下は nil で渡す。
+    ///   - minutesToFull: 充電完了までの推定（分、充電中のみ）。不明・0 以下は nil。
     /// - Returns: 表示内容。出すものがないなら nil。
     public static func menuDisplay(
         hasBattery: Bool, isOnBattery: Bool, isCharging: Bool,
-        percent: Int?, remainingMinutes: Int?
+        percent: Int?, remainingMinutes: Int?, minutesToFull: Int? = nil
     ) -> MenuDisplay? {
         guard hasBattery else { return nil }
         if isCharging {
-            return MenuDisplay(text: "充電中", level: .charging)
+            // 充電完了予測が分かれば「充電中 1:20」、無ければ従来どおり「充電中」。
+            let text = minutesToFull.map { "充電中 \(duration($0))" } ?? "充電中"
+            return MenuDisplay(text: text, percent: percent)
         }
-        // バッテリー駆動: まず残り時間、無ければパーセント、それも無ければ「バッテリー」。
         if isOnBattery {
+            // バッテリー駆動: 残り時間。不明ならアイコンのパーセントだけで戦う。
             if let minutes = remainingMinutes, minutes > 0 {
-                return MenuDisplay(text: duration(minutes), level: bucket(percent))
+                return MenuDisplay(text: duration(minutes), percent: percent)
             }
             if let percent {
-                return MenuDisplay(text: "\(percent)%", level: bucket(percent))
+                return MenuDisplay(text: "", percent: percent)
             }
-            return MenuDisplay(text: "バッテリー", level: .full)
+            return MenuDisplay(text: "バッテリー", percent: nil)
         }
-        // AC 接続・非充電（実質満充電か充電停止）。パーセントだけ出す。
+        // AC 接続・非充電（実質満充電か充電停止）: パーセントはアイコンが見せる。
         if let percent {
-            return MenuDisplay(text: "\(percent)%", level: bucket(percent))
+            return MenuDisplay(text: "", percent: percent)
         }
-        return MenuDisplay(text: "AC", level: .full)
+        return MenuDisplay(text: "AC", percent: nil)
     }
 
     /// 分数 → `h:mm`（1 時間未満も `0:45` の形でそろえる）。
@@ -66,18 +60,5 @@ public enum BatteryDisplay {
         let h = minutes / 60
         let m = minutes % 60
         return m < 10 ? "\(h):0\(m)" : "\(h):\(m)"
-    }
-
-    /// パーセント → アイコン段階。ponytail: しきい値は SF Symbols の段階描画に寄せた概算。
-    /// 実機で「目盛と体感がズレる」ならここだけ調整する。percent 不明は満タン扱い。
-    public static func bucket(_ percent: Int?) -> Level {
-        guard let percent else { return .full }
-        switch percent {
-        case 88...: return .full
-        case 63...: return .high
-        case 38...: return .mid
-        case 13...: return .low
-        default: return .empty
-        }
     }
 }
