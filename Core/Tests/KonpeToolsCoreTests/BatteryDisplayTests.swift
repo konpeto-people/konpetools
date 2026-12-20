@@ -20,12 +20,13 @@ final class BatteryDisplayTests: XCTestCase {
 
     func testChargingWithFullEstimate() {
         let d = display(true, false, /* charging */ true, percent: 40, toFull: 80)
-        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "充電中 1:20", percent: 40))
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "1:20", percent: 40, isCharging: true))
     }
 
     func testChargingWithoutFullEstimate() {
+        // 推定なしでも表示は消えない（⚡ アイコンが充電中を示す）。テキストは空。
         let d = display(true, false, true, percent: 40)
-        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "充電中", percent: 40))
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "", percent: 40, isCharging: true))
     }
 
     func testOnBatteryPrefersRemainingTime() {

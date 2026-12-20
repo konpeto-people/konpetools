@@ -77,7 +77,7 @@ final class BatteryCenter: Utility, @unchecked Sendable {
         item.isVisible = true
         guard let button = item.button else { return }
         // パーセントはアイコン（電池マーク内の数字）が担い、テキストは残り時間等だけ。
-        button.image = Self.icon(percent: display.percent)
+        button.image = Self.icon(percent: display.percent, isCharging: display.isCharging)
         button.imagePosition = display.text.isEmpty ? .imageOnly : .imageLeading
         button.title = display.text.isEmpty ? "" : " \(display.text)"
     }
@@ -178,10 +178,16 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     /// 改訂履歴: 初版（薄塗りバー＋素の数字）は「バーが見えない」実機指摘 — 公式風に見た目を
     /// 寄せる（枠=濃い線・内側左から**濃い塗り**で残量、余白は空のまま）。数字は
     /// 太字 10-11pt、**一回り大きい字形で背景を抜いてから**描くので濃い塗りの上でも読める。
-    /// percent 不明は枠だけ描く。
-    private static func icon(percent: Int?) -> NSImage? {
-        let image = NSImage(size: NSSize(width: 34, height: 20), flipped: false) { _ in
-            let body = CGRect(x: 1.5, y: 2.5, width: 26, height: 15)
+    /// percent 不明は枠だけ描く。充電中はキャンバス左に ⚡（SF `bolt.fill`）を追加 —
+    /// 完了推定の有無に関わらず充電中の状態バッジ（ユーザー指示 2026-12-20）。
+    private static func icon(percent: Int?, isCharging: Bool) -> NSImage? {
+        // ⚡ 区画ぶんの幅は充電中のときだけ広げる（非充電時の横幅は無駄にしない）。
+        let boltZone: CGFloat = isCharging ? 10 : 0
+        let image = NSImage(size: NSSize(width: 34 + boltZone, height: 20), flipped: false) { _ in
+            if isCharging {
+                Self.drawBolt(in: CGRect(x: 1, y: 3.5, width: 8, height: 13))
+            }
+            let body = CGRect(x: 1.5 + boltZone, y: 2.5, width: 26, height: 15)
             let lineWidth: CGFloat = 1.6
             let ink = NSColor.black.withAlphaComponent(0.85)
             // +極（右出っ張り）
@@ -234,5 +240,16 @@ final class BatteryCenter: Utility, @unchecked Sendable {
         }
         image.isTemplate = true
         return image
+    }
+
+    /// ⚡ の充電中バッジ（SF `bolt.fill`）。template マスクを通常コンテキストへ描画すると
+    /// 黒インクになる（電池マークと同じ色・alpha も 0.85 に寄せる）。シンボル解決失敗時は
+    /// 描画なし（⚡ 抜きで表示は継続）。
+    private static func drawBolt(in rect: CGRect) {
+        guard let symbol = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: "充電中"),
+              let bolt = symbol.withSymbolConfiguration(
+                  NSImage.SymbolConfiguration(pointSize: 12, weight: .bold)) else { return }
+        bolt.isTemplate = true
+        bolt.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.85)
     }
 }

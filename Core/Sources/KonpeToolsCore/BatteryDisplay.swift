@@ -13,10 +13,13 @@ public enum BatteryDisplay {
         public let text: String
         /// 電池マーク内に描くパーセント。不明なら nil（マークだけ描く）。
         public let percent: Int?
+        /// 充電中か。シェルはアイコンに ⚡ を描く（推定有無に関係ない状態バッジ）。
+        public let isCharging: Bool
 
-        public init(text: String, percent: Int?) {
+        public init(text: String, percent: Int?, isCharging: Bool = false) {
             self.text = text
             self.percent = percent
+            self.isCharging = isCharging
         }
     }
 
@@ -34,9 +37,10 @@ public enum BatteryDisplay {
     ) -> MenuDisplay? {
         guard hasBattery else { return nil }
         if isCharging {
-            // 充電完了予測が分かれば「充電中 1:20」、無ければ従来どおり「充電中」。
-            let text = minutesToFull.map { "充電中 \(duration($0))" } ?? "充電中"
-            return MenuDisplay(text: text, percent: percent)
+            // 充電中はテキスト=充電完了予測のみ（`1:20`）。未推定ならテキストなし
+            // （⚡ はアイコン側が常に担う — ユーザー指示 2026-12-20）。
+            let text = minutesToFull.map { duration($0) } ?? ""
+            return MenuDisplay(text: text, percent: percent, isCharging: true)
         }
         if isOnBattery {
             // バッテリー駆動: 残り時間。不明ならアイコンのパーセントだけで戦う。
