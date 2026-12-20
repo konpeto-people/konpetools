@@ -13,7 +13,8 @@ public enum BatteryDisplay {
         public let text: String
         /// 電池マーク内に描くパーセント。不明なら nil（マークだけ描く）。
         public let percent: Int?
-        /// 充電中か。シェルはアイコンに ⚡ を描く（推定有無に関係ない状態バッジ）。
+        /// ⚡ を出すか（状態バッジ）。充電中フラグに加え「AC 接続中かつ満タン未満」も true
+        /// （M15・Apple のメニューバーと同じ建て方。推定有無に関係ない）。
         public let isCharging: Bool
 
         public init(text: String, percent: Int?, isCharging: Bool = false) {
@@ -52,9 +53,11 @@ public enum BatteryDisplay {
             }
             return MenuDisplay(text: "バッテリー", percent: nil)
         }
-        // AC 接続・非充電（実質満充電か充電停止）: パーセントはアイコンが見せる。
+        // AC 接続・非充電（満充電・充電保留・**接続直後で IsCharging がまだ立っていない**
+        // 遷移の谷間）。⚡ は Apple のメニューバーと同じ建て方で「接続中かつ満タン未満」
+        // （M15・ユーザー実機報告。IsCharging 待ちだと接続直後に何も出ない谷間ができる）
         if let percent {
-            return MenuDisplay(text: "", percent: percent)
+            return MenuDisplay(text: "", percent: percent, isCharging: percent < 100)
         }
         return MenuDisplay(text: "AC", percent: nil)
     }

@@ -49,6 +49,13 @@ final class BatteryDisplayTests: XCTestCase {
         XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "", percent: 100))
     }
 
+    func testOnACBelowFullShowsBolt() {
+        // M15: 接続直後は IsCharging がまだ立たない谷間。接続中かつ満タン未満なら ⚡ を出す
+        // （Apple のメニューバーと同じ建て方）。
+        let d = display(true, false, percent: 80)
+        XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "", percent: 80, isCharging: true))
+    }
+
     func testOnACPercentUnknown() {
         let d = display(true, false, percent: nil)
         XCTAssertEqual(d, BatteryDisplay.MenuDisplay(text: "AC", percent: nil))
