@@ -75,8 +75,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューのライブ表示用項目（デバッグ表示は Help タブへ移り、貼付権行のみ残った）。
     private var showHistoryItem: NSMenuItem!
     private var pastePermissionItem: NSMenuItem!
-    /// 「メニューバー表示」トグル項目（バッテリー稼働時間サブアイテムの ON/OFF・M12）。
-    private var batteryToggleItem: NSMenuItem!
 
     // 共有リソースは 1 instance を回す。
     private let pasteboard = MacPasteboard()
@@ -142,12 +140,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         showHistoryItem.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(withTitle: "設定…", action: #selector(openSettings), keyEquivalent: ",")
-        // バッテリー稼働時間サブアイテムの表示トグル（M12）。チェック状態は設定値と同期し、
-        // クリック即保存・即反映（バッテリーが無い機械では OFF と同じく何も出ない）。
-        batteryToggleItem = menu.addItem(
-            withTitle: "メニューバー表示", action: #selector(toggleBatteryMenuBar), keyEquivalent: ""
-        )
-        batteryToggleItem.state = settings.batteryMenuBarEnabled ? .on : .off
         // 貼付権限（アクセシビリティ）の状態表示と誘導。未許可クリックでシステム設定へ。
         // 初回構築時にも実態を見ておく（menuNeedsUpdate でも毎回更新）。
         pastePermissionItem = menu.addItem(
@@ -168,7 +160,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ライブ更新は貼付権限の状態行だけ。
     func menuNeedsUpdate(_ menu: NSMenu) {
         pastePermissionItem.title = pastePermissionTitle
-        batteryToggleItem.state = settings.batteryMenuBarEnabled ? .on : .off
     }
 
     /// 貼付権限メニュー項目のタイトル。初回構築と `menuNeedsUpdate` で共有する
@@ -462,13 +453,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - メニューアクション
 
-    /// 「メニューバー表示」トグル（M12）。即保存 → `BatteryCenter` が読み直して
-    /// アイテムを出す/隠す（表示可否の判定は Center 側の一箇所に寄せる）。
-    @objc private func toggleBatteryMenuBar() {
-        settings.batteryMenuBarEnabled.toggle()
-        battery.refresh()
-    }
-
     @objc private func showHistory() {
         toggleHistoryPanel()
     }
@@ -497,6 +481,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         window.onAutostartChange = { wantOn in
             wantOn ? LaunchAgent.install() : LaunchAgent.uninstall()
+        }
+        // タブ「メニューバー表示」のバッテリー残量チェック（M12）。値は settings に
+        // 即保存済み。`BatteryCenter` が読み直してアイテムを出す/隠す。
+        window.onBatteryMenuBarChange = { [weak self] _ in
+            self?.battery.refresh()
         }
         window.onTilingShortcutChange = { [weak self] id, keyCode, modifiers, display in
             self?.changeTilingShortcut(id: id, keyCode: keyCode, mods: modifiers, display: display) ?? false

@@ -185,6 +185,10 @@ extension AppSettings {
     /// バッテリー稼働時間メニューバー表示の既定値（M12）。甜品として既定 ON。
     public static let defaultBatteryMenuBarEnabled = true
 
+    /// バッテリー表示のフォールバックポーリング間隔（秒、M12）。主経路は IOPS 通知だが、
+    /// Apple Silicon で通知が飛ぶ保証がないため保険として併設（`BatteryCenter` が使用）。
+    public static let defaultBatteryPollInterval: TimeInterval = 60
+
     /// 履歴ファイル名（JSON 1 ファイル。D-4）。
     public static let historyFileName = "history.json"
 
