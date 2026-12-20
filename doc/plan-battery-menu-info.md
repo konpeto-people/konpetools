@@ -1,0 +1,64 @@
+# plan: バッテリーメニューバークリックメニュー（最大容量・充電 W）（M13）
+
+## 目的
+
+バッテリー残量メニューバーアイテムを**クリックしたときにメニュー**を開き、
+情報行として出す（ユーザー要望 2026-12-20）:
+
+1. バッテリーの**最大容量**（macOS の設定が表示する %。経年劣化後の満充電容量 ÷ 設計容量）
+2. **充電中なら充電ワット数**（バッテリーへ流れ込んでいる実power）
+
+メニューは情報表示のみ（操作項目は求められていない。追加しない）。
+
+## 調査で分かったこと（2026-12-20 ネット調査。開発機はバッテリー無しで実測不能）
+
+- macOS 設定の「最大容量」は **`NominalChargeCapacity / DesignCapacity`** を丸めた値に
+  一致するという実測報告が複数（`AppleRawMaxCapacity` は未平滑で数 % 低めに出る）。
+  → 優先順 `NominalChargeCapacity` → `AppleRawMaxCapacity` → `FullChargeCapacity`。
+  **`MaxCapacity` は Apple Silicon では常に 100 の正規化値で健康度ではない**（既存コードの
+  残量計算では使っているが、健康度の分子に使うと 1% 台になる事故の報告あり。使わない）
+- **容量キーの位置が OS/機種で動く**: 旧来は `AppleSmartBattery` top-level、
+  macOS 26 以降は `BatteryData` 辞書内、macOS 27 では `BatteryData` 自体が配下の
+  `AppleSmartBatteryPack` ノードへ移ったという報告（Stats/osquery の修正issueと同報告）。
+  → top-level → BatteryData → Pack の順に探す
+- 充電 power = **`Voltage`(mV) × `Amperage`(mA) / 1e6**。`Amperage` は負値が
+  **2 の補数の UInt64 で保存**（kb-battery-menubar にも既記。M12 で既に見ている癖）。
+  `as? Int` は桁あふれで nil になるので **NSNumber の uint64Value を bitcast** して戻す
+
+## 手順
+
+1. **Core `BatteryDisplay` に純関数を追加**（表示規則は Core の方針どおり）:
+   `menuInfo(healthPercent:isCharging:voltageMillivolts:amperageMilliamps:) -> MenuInfo`。
+   - 行テキストを作る: `最大容量 94%` / `充電中 27.4 W`（ワットは 0.1 位、`%.1f`）
+   - 不明入力は対応行 nil。charging で power ≤ 0 や非常識域は行なし
+   - `Core/Tests` に `menuInfo` のテスト追加（ワット計算・nil 分岐）
+2. **シェル `BatteryCenter`**:
+   - `Reading` に `healthPercent / voltageMillivolts / amperageMilliamps` を追加
+   - registry 読みを `registryProps(className)` ヘルパーに切り出し
+     （`AppleSmartBattery` と `AppleSmartBatteryPack` の 2 サービス）。
+     容量キーは top-level → `BatteryData` dict の順に探す `intProp` ヘルパー
+   - 健康度: `(Nominal→RawMax→FullCharge) × 100 ÷ DesignCapacity`（四捨五入・100 上限）。
+     `Amperage` は bitcast で符号復帰
+   - **メニューは `item.menu` を start 時に 1 回だけ付ける**。refresh では
+     **NSMenuItem の title / isHidden の書き換えのみ**（refresh 毎に menu を作り直すと
+     開いているメニューが閉じる）。項目は action なし＝自動でグレーのインフォ行
+   - IOPS 経路が成功した場合も補助項目（health/V/A）は registry からマージする
+     （IOPS 辞書には無い）。registry 読み 1 件は常駐コスト無視できる（kb 実測済）
+
+## 完了条件
+
+- `swift test --package-path Core` 緑（menuInfo のテスト含む）
+- 開発シェル build-check 緑
+- **ユーザー MacBook 実機**: アイテムクリックでメニューが開く・「最大容量」行が
+  macOS 設定の表示と（±1 程度で）一致・充電中に「充電中 x.x W」行が出て
+  プラグ抜差しで行が消える → OK が出てから ✅
+
+## リスク
+
+- **キー位置の推定が外れる**: 開発機では検証不能（バッテリー無し）なので、実機で
+  「最大容量」行が出なければ `ioreg -rn AppleSmartBattery -a` の dump を貰って
+  Pack ノード名/階層を確定する（`ponytail:` をコードに置く）
+- 設定の「最大容量」と ±1% ずれる可能性がある（macOS 側の平滑化と更新タイミング。
+  完全一致は約束しない）
+- macOS 設定の「最大容量」との一致報告は Apple Silicon 中心。Intel 機での分子候補の
+  挙動は未確認（当該機がなければ対応しない）

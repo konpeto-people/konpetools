@@ -56,3 +56,19 @@
   バッテリー駆動中は優先。unknown（負値）の時だけ素の `TimeRemaining` にフォールバック。
 - **まだ素値にフォールバックしているなら**（Apple Silicon で unknown の可能性）、次は
   `Amperage`（AS では負値が 2 の補数の癖あり）×残容量からの自前計算を検討すること。
+  → M13 で `Amperage` 実利用化。`NSNumber.uint64Value` を `Int(truncatingIfNeeded:)` で
+  そのままのビットパターンで符号付きへ戻して abs 使用（`as? Int` は桁あふれ nil。
+  `Int(bitPattern:)` は NSNumber 由来 UInt64 と no exact match で通らなかった・2026-12-20）
+
+## 最大容量（健康度）と充電ワット数のキー（M13・2026-12-20 ネット調査。開発機バッテリー無しで未実測）
+
+- macOS 設定の「最大容量」は **`NominalChargeCapacity ÷ DesignCapacity`** の丸めに一致するという
+  実測報告が複数（M4 Pro / macOS 26 ほか）。`AppleRawMaxCapacity` は未平滑で数 % 低め。
+  フォールバック順 Nominal → AppleRawMax → FullCharge
+- **`MaxCapacity` は Apple Silicon では常時 100 の正規化値**で健康度ではない。残量割算では
+  使えるが健康度の分子に使うと 1% 台になる事故の公開報告あり（Stats）。使わない
+- **容量キーの位置が OS/機種で引っ越し回る**: 旧 top-level → `BatteryData` 辞書内 →
+  macOS 27 では `BatteryData` が配下 `AppleSmartBatteryPack` ノードへ（Stats / osquery の
+  修正 issue と同報告）。`registryProps` で 2 サービス引き、top-level → BatteryData の順に探す
+- 充電 power = `Voltage`(mV) × `Amperage`(mA) / 1e6。Core 側で 0.05〜250 W 以外の非常識値は
+  行を出さない
