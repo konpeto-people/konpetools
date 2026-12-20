@@ -206,7 +206,7 @@ final class BatteryCenter: Utility, @unchecked Sendable {
             let inner = body.insetBy(dx: 2.6, dy: 2.6)
             let ratio = CGFloat(min(100, max(0, percent))) / 100
             if ratio > 0 {
-                NSColor.black.withAlphaComponent(0.22).setFill()
+                NSColor.black.withAlphaComponent(0.35).setFill()
                 NSBezierPath(rect: CGRect(x: inner.minX, y: inner.minY,
                                           width: inner.width * ratio, height: inner.height)).fill()
             }
