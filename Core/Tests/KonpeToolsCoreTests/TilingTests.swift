@@ -51,7 +51,7 @@ final class TilingTests: XCTestCase {
         XCTAssertFalse(Tiling.isMaximized(Tile.leftHalf.unit))
     }
 
-    // MARK: - 半分タイルの画面間巡回（plan-tiling-half-cycle）
+    // MARK: - 半分タイルの画面間巡回（kb-window-tiling M8）
 
     func test巡回表はメイン右から始まりメイン左で締める() {
         XCTAssertEqual(
