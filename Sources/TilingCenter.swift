@@ -78,8 +78,12 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 次/前歩目（画面を跨ぎ得る）へ進み、表の外（浮遊・4 分割・最大化）なら従来どおり
     /// 今いる画面の該当半分に適用する。4 分割・最大化はこの分岐に入らない。
     func apply(_ tile: Tile) {
+        DiagLog.log("apply \(String(describing: tile)) enter enabled=\(settings.tilingDragRestoreEnabled)")
         guard let app = NSWorkspace.shared.frontmostApplication,
-              let current = currentContext() else { return }
+              let current = currentContext() else {
+            DiagLog.log("apply ctx=nil（frontmost/AX 取得失敗 or フルスクリーン）")
+            return
+        }
         // まだ浮いている窓なら「浮元」をここに記録。既にタイル中の窓の貼り直しなら
         // 本物の浮元（前回の prevFrame）を守って上書きしない。
         var prev = current.frame
@@ -131,6 +135,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         // 設定ウィンドウのチェック off（M10）: 監視を張らない／走っていれば止める。
         // lastTile は消さない — ⌘↑ の最大化復元が同じ記録を使う。
         guard settings.tilingDragRestoreEnabled else {
+            DiagLog.log("drag: 設定 off — アームしない")
             stopDragWatch()
             return
         }
@@ -256,10 +261,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
     }
 
     /// ドラッグ監視の状態遷移ログ（遷移のみ・毎ティックでは出さない）。
-    /// `%{public}@` が必須 — 素の `%@` だと統一ログに `<private>` と伏せられて読めない（実測）。
-    /// 実機で見るとき: `log stream --predicate 'process == "KonpeTools"' --style compact`
+    /// 第一系統はファイル（`DiagLog`・開発側から直接読める）。NSLog は Console 用の
+    /// 副系統で、実機では統一ログが当てにならない（ %@ マスキング・書式化崩れ実測）。
     private func watchLog(_ message: String) {
-        NSLog("TilingCenter drag: %{public}@", message)
+        DiagLog.log("drag: \(message)")
+        NSLog("TilingCenter drag: %@", message)
     }
 
     /// サイズだけ AX set。ドラッグ中は位置の主導権がドラッグ側にあるので位置を触らない場面用

@@ -107,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        DiagLog.log("launch pid=\(getpid()) dragRestore=\(settings.tilingDragRestoreEnabled)")
 
         // ツール系アイコン（sf symbol）。画像リソースを持たない方針（軽量）。
         if let button = statusItem.button {
