@@ -189,27 +189,32 @@ final class BatteryCenter: Utility, @unchecked Sendable {
                 Self.drawBolt(in: CGRect(x: 1, y: 3.5, width: 8, height: 13))
             }
             let body = CGRect(x: 1.5 + boltZone, y: 2.5, width: 26, height: 15)
+            let lineWidth: CGFloat = 1.4
             let ink = NSColor.black.withAlphaComponent(0.6)
-            // 枠線（細め・薄め）。
-            let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
-            outline.lineWidth = 1.4
-            ink.setStroke()
-            outline.stroke()
             // +極（右出っ張り）
             ink.setFill()
             NSBezierPath(roundedRect: CGRect(x: body.maxX + 1, y: body.midY - 2.5,
                                              width: 2.4, height: 5),
                          xRadius: 1.2, yRadius: 1.2).fill()
-            guard let percent else { return true }
-            // 残量バーは**薄塗り**（「バー濃色+ハロー版は数字が見づらい」との最終実機指摘で
-            // 薄塗り版へ戻す — 2026-12-20。バーの視認性は数字優先で捨てた）。
-            let inner = body.insetBy(dx: 2.6, dy: 2.6)
-            let ratio = CGFloat(min(100, max(0, percent))) / 100
-            if ratio > 0 {
-                NSColor.black.withAlphaComponent(0.35).setFill()
-                NSBezierPath(rect: CGRect(x: inner.minX, y: inner.minY,
-                                          width: inner.width * ratio, height: inner.height)).fill()
+            if let percent {
+                // 薄塗りバー alpha 0.45（実機チューニング 2026-12-20）。バーは枠線
+                // ストロークの**半分下まで**伸ばして先に塗り、後から枠線をなぞって
+                // 境目を一体化する（余白なし）。
+                let inner = body.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
+                let ratio = CGFloat(min(100, max(0, percent))) / 100
+                if ratio > 0 {
+                    NSColor.black.withAlphaComponent(0.45).setFill()
+                    NSBezierPath(roundedRect: CGRect(x: inner.minX, y: inner.minY,
+                                                     width: inner.width * ratio, height: inner.height),
+                                 xRadius: 2.6, yRadius: 2.6).fill()
+                }
             }
+            // 枠線（塗りの上から最後になぞるのでバーとの境目が見えない）。
+            let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
+            outline.lineWidth = lineWidth
+            ink.setStroke()
+            outline.stroke()
+            guard let percent else { return true }
             // パーセント数字（素描き・ハローなし）。「100」だけ 1 段小さいフォント。
             let text = "\(percent)" as NSString
             let font = NSFont.systemFont(ofSize: text.length >= 3 ? 10 : 11, weight: .bold)
