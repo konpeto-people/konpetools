@@ -217,7 +217,10 @@ final class BatteryCenter: Utility, @unchecked Sendable {
                                  y: body.midY - textSize.height / 2 + 0.6)
             // 下地ハロー: 数字より一回り大きい字形で描画先を「透明に抜く」。
             // これにより濃い残量バーの上でも数字が背景色で浮いて読める。
-            let haloFont = NSFont.systemFont(ofSize: font.pointSize + 3, weight: .black)
+            // 縁の太さは +5（「もうちょい太く」実機指摘 2026-12-20）。3 桁は枠に
+            // 触れないよう +4 に落とす。
+            let haloFont = NSFont.systemFont(ofSize: font.pointSize + (text.length >= 3 ? 4 : 5),
+                                             weight: .black)
             let halo: [NSAttributedString.Key: Any] = [.font: haloFont, .foregroundColor: NSColor.black]
             let haloSize = text.size(withAttributes: halo)
             let haloOrigin = CGPoint(x: origin.x - (haloSize.width - textSize.width) / 2,
