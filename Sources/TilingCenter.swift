@@ -62,6 +62,10 @@ final class TilingCenter: Utility, @unchecked Sendable {
     private var lastWatchedOrigin: CGPoint?
     /// 直近静止時の origin。ドラッグ確定判定「累計変位 >24pt」の基準で、静止中に受け直す。
     private var anchorOrigin: CGPoint?
+    /// ドラッグ監視で受け入れている「実着地サイズ」。初回ティックと未確定中は実測で
+    /// 受け直し続ける — 目標タイル枠とは数 pt〜十数 pt ズレて着地することがあるため、
+    /// 目標照合で「対象外」にすると監視が死ぬ（改修 3 の真因・kb-window-tiling）。
+    private var landingSize: CGSize?
     /// ドラッグ確定済み（静止基準から累計変位 >24pt）。確定前はサイズに一切触らない。
     private var dragConfirmed = false
     /// 「焦点窓が別」見送りログの残り回数（CFEqual が不安定な環境で毎ティック流すのを防ぐ）。
@@ -127,6 +131,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         // 監視状態は毎回リセット（再タイルでは基準位置が変わる。タイマー継続中でも必須）。
         lastWatchedOrigin = nil
         anchorOrigin = nil
+        landingSize = nil
         watchWindow = nil
         dragConfirmed = false
         dragSettleTicks = 0
@@ -199,24 +204,15 @@ final class TilingCenter: Utility, @unchecked Sendable {
             forgetTile()  // 追跡窓が読めない（クローズ等）— 静かに手放す
             return
         }
-        let tileSized = abs(frame.width - tile.tileRect.width) <= 4 && abs(frame.height - tile.tileRect.height) <= 4
-        let floatSized = abs(frame.width - tile.prevFrame.width) <= 4 && abs(frame.height - tile.prevFrame.height) <= 4
-        if floatSized {
-            watchLog("浮元サイズ確認 — 復帰完了")
-            forgetTile()  // 浮元サイズへの戻し完了 — 役目終了
-            return
-        }
-        guard tileSized else {
-            watchLog("サイズがタイル枠外 \(Int(frame.width))x\(Int(frame.height)) vs \(Int(tile.tileRect.width))x\(Int(tile.tileRect.height)) — 対象外")
-            forgetTile()  // 手動リサイズ・ネイティブ ドラッグタイル — 対象外
-            return
-        }
-
-        guard let last = lastWatchedOrigin else {
-            // 初回ティック: 実着地位置を基準に採用（目標矩形とは比較しない）。
+        guard let last = lastWatchedOrigin, let landed = landingSize else {
+            // 初回ティック: 実着地（位置・サイズ）を基準に採用 — 目標矩形とは比較しない。
+            // 実着地は目標から十数 pt ズレることがあり（実測: 半分タイルがアプリ側 clamp
+            // で 12pt 短く着地）、目標枠照合で「対象外」即手放しが復帰不発の真因だった
+            // （M9 改修 3・kb-window-tiling）。
             lastWatchedOrigin = frame.origin
             anchorOrigin = frame.origin
-            watchLog("初回ティック sample origin=(\(Int(frame.minX)),\(Int(frame.minY))) size=\(Int(frame.width))x\(Int(frame.height))")
+            landingSize = frame.size
+            watchLog("初回ティック sample origin=(\(Int(frame.minX)),\(Int(frame.minY))) size=\(Int(frame.width))x\(Int(frame.height)) vs tile=\(Int(tile.tileRect.width))x\(Int(tile.tileRect.height))")
             return
         }
         lastWatchedOrigin = frame.origin
@@ -225,9 +221,12 @@ final class TilingCenter: Utility, @unchecked Sendable {
         let movedNow = hypot(frame.minX - last.x, frame.minY - last.y) >= 2
 
         if !dragConfirmed {
+            // 未確定の間はドリフトを全部吸収する: 静止なら位置基準を、サイズは毎ティック
+            // 実測で受け直す（自 setFrame リトライの遅れ着地・アプリ自己調整を覆盖）。
             if !movedNow {
-                anchorOrigin = frame.origin  // 静止 = 基準を受け直す（クリック微動・自己調整の吸収）
+                anchorOrigin = frame.origin
             }
+            landingSize = frame.size
             // ドラッグ確定 = 静止基準点からの**累計変位 >24pt**。移動ティックの
             // 連続性は要求しない — 実ドラッグは 2 サンプル（0.2s）以内で終わることが
             // 多く、連続要求だと着地後に永遠に確定せず戻らない（実機報告 2026-12-20）。
@@ -237,6 +236,22 @@ final class TilingCenter: Utility, @unchecked Sendable {
                   hypot(frame.minX - anchor.x, frame.minY - anchor.y) > 24 else { return }
             dragConfirmed = true
             watchLog("ドラッグ確定（変位 \(Int(hypot(frame.minX - anchor.x, frame.minY - anchor.y)))pt）")
+        }
+
+        // --- 確定後のサイズ処理 ---
+        let floatSized = abs(frame.width - tile.prevFrame.width) <= 4 && abs(frame.height - tile.prevFrame.height) <= 4
+        if floatSized {
+            watchLog("浮元サイズ確認 — 復帰完了")
+            forgetTile()  // 浮元サイズへの戻し完了 — 役目終了
+            return
+        }
+        // サイズ対象外は「着地サイズからのズレ」でのみ見る（確定後は着地サイズ凍結）。
+        let landedNow = landingSize ?? landed
+        let landingSized = abs(frame.width - landedNow.width) <= 4 && abs(frame.height - landedNow.height) <= 4
+        guard landingSized else {
+            watchLog("サイズ変化 \(Int(frame.width))x\(Int(frame.height)) vs 着地 \(Int(landedNow.width))x\(Int(landedNow.height)) — 対象外")
+            forgetTile()  // 手動リサイズ・ネイティブ ドラッグタイル — 対象外
+            return
         }
 
         // ドラッグ確定中: 左上を掴んだまま（= 現在位置で）サイズだけ即浮元へ。位置には触らない。
@@ -287,6 +302,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         stopDragWatch()
         lastWatchedOrigin = nil
         anchorOrigin = nil
+        landingSize = nil
         watchWindow = nil
         dragConfirmed = false
         dragSettleTicks = 0
