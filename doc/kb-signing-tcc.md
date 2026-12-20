@@ -10,6 +10,10 @@
 - 結果: **正式署名ビルドは GUI セッション（Terminal.app）で実行するのが正**
   （`xcodebuild`/`codesign` が鍵を使えるのは Aqua セッション側）。開発シェルからの
   ビルドは ad-hoc 署名のままになる
+- 同じ制約は **`gh` の認証にも効く**（2026-12-20 実測）: 開発シェルでは
+  `gh pr create` が 401（hosts.yml にトークン無く、鍵束検索から見えない）。
+  PR 作成・release アップロード等の `gh` 運用は GUI ターミナルで。
+  開発シェルから Aqua に届くのは **SSH の git push と `open` だけ**
 - Xcode の「Manage Certificates」で作った鍵は、状況により **Data Protection 鍵束側に
   行くと CLI だけ使えない**（Xcode GUI ビルドは通る）。「Not in Keychain」でなく
   「作れたのに CLI で no identity found」ならこれを疑う

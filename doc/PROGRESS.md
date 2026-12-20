@@ -11,7 +11,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-xcodeproj.md` — 手書き pbxproj / xcodebuild 運用の知見（scheme 必須・产物パス・リンク構造）
 - `doc/kb-crash-triage.md` — クラッシュログ（.ips）の読み方と IUO 初回表示クラッシュの落とし穴
 - `doc/kb-signing-tcc.md` — 署名・鍵束・TCC の制約と**他 Mac への配布（公証なし）**
-- `doc/kb-residency.md` — 常駐リソース実測（RSS 約95MB / CPU 0.0%、Debug・アイドル時）
+- `doc/kb-residency.md` — 常駐リソース実測（M4: RSS 約95MB / v0.3.0 再測: Footprint 12MB・RSS 44MB・CPU 0.03%、`scripts/measure-load.sh`）
 - `doc/kb-clipboard.md` — クリップボード記録とペースト（Concealed/Transient・自書き込み目印・CGEvent 送出）
 - `doc/kb-launchagent.md` — LaunchAgent 常駐化（launchctl 運用・ドメインの話）
 - `doc/kb-window-tiling.md` — ウィンドウタイルの落とし穴（**AX 座標は左上原点**で NSScreen と逆 等）
@@ -50,6 +50,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M10 ドラッグ時浮元サイズ復帰のオンオフチェックボックス（設定ウィンドウ） | kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。タイルタブ下部チェック・既定 ON。実測で off=アームしない/on=復帰、切り替え即反映を確認） |
 | M11 ヘルプ タブのデバッグログスイッチ（diag.log） | `doc/plan-debug-log-toggle.md` / kb-window-tiling | 🚧（DiagLog を恒久化。ON 時だけ `~/Library/Application Support/KonpeTools/diag.log` に追記・既定 OFF。build-check 緑・swift test 緑。ユーザー実機確認待ち） |
 | M12 バッテリー稼働時間メニューバー表示（設定タブ「メニューバー表示」→「バッテリー残量」） | kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。表示・トグル・充電予測・電池マーク内 %・枠/バー一体化・縁の太さまで実機往復で確定。開発機はバッテリー無しのため確認は MacBook 実機基準。IOPS が空/通知不達・TimeRemaining 強気は kb-battery-menubar） |
+| R5 常駐負荷実測の更新（v0.3.0・`scripts/measure-load.sh` 追加） | `doc/plan-measure-load.md` / kb-residency | ✅（2026-12-20 ユーザー実測 OK。Release 0.3.0 全モジュール ON: CPU アイドル avg 0.03%/max 0.85%、コピー流入 avg 0.35%/max 0.97%、Footprint 12MB・RSS 44〜45MB 横ばい。コピー位はユーザーが GUI ターミナルで `measure-load.sh --copy` 実行。pbcopy 不達の落とし穴は kb-residency） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る
