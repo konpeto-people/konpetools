@@ -71,3 +71,11 @@
      無いので自作 template 画像。tileDiagram の drawingHandler 前例どおり）。
      パーセントはアイコンが担うため、テキスト側は残り時間 / `充電中 h:mm` のみに
      なる（AC 時はテキストなし・アイコンのみ）。
+4. **実機フィードバック第 3 弾（2026-12-20）**:
+   - 初版アイコン（16pt 台・8pt の枠）は「数字が全く読めない」→ 枠 26×15・数字 太字
+     10-11pt（34×20 キャンバス）に作り直し。
+   - **残り時間が `pmset -g batt` と約 1 時間ズレた**（うち 4:53 / pmset 3:47）。
+     registry/IOPS の素の `TimeRemaining` は強気側の値。システム統一推定
+     `IOPSGetTimeRemainingEstimate()`（分。負値=不明）を優先し、素値は不明時のみ使用。
+     ※ この統一推定が Apple Silicon で unknown を返す場合は従来どおり素値にフォールバック
+       （ズレが残るなら次は Amperage×容量からの計算か — kb-battery-menubar）。

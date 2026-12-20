@@ -35,3 +35,11 @@
 - 充電完了予測: IOPS 側は `TimeToFull`（分）。IORegistry 側は `AvgTimeToFull` だが
   **単位・妥当性が機種でブレるため 1...360 分を超えたら不明扱い**にしている。
   充電開始直後はどちらも未計算のことが多く、その間は `充電中` だけ見える（仕様）。
+
+## 残り時間のズレ（実測 2026-12-20・バッテリー搭載 MacBook）
+
+- 同じ瞬間で **うち 4:53 / `pmset -g batt` 3:47**（約 66 分、素の `TimeRemaining` が強気）。
+- 対処: `IOPSGetTimeRemainingEstimate()`（システム統一推定・分。開発機 AC で -2 確認）を
+  バッテリー駆動中は優先。unknown（負値）の時だけ素の `TimeRemaining` にフォールバック。
+- **まだ素値にフォールバックしているなら**（Apple Silicon で unknown の可能性）、次は
+  `Amperage`（AS では負値が 2 の補数の癖あり）×残容量からの自前計算を検討すること。

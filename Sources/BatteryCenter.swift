@@ -85,7 +85,23 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     // MARK: - 実測読み取り（二段構え）
 
     private static func read() -> Reading {
-        readViaIOPS() ?? readViaAppleSmartBattery() ?? Reading()
+        var reading = readViaIOPS() ?? readViaAppleSmartBattery() ?? Reading()
+        // 残り時間はシステム統一推定（`pmset -g batt` と同じ系）を優先する。
+        // registry 素の TimeRemaining は実機で 4:53 vs pmset 3:47 と 1 時間近く強気に
+        // 出た（kb-battery-menubar）。システム推定が不明な時だけ素値に残る。
+        if reading.isOnBattery, let system = systemRemainingMinutes() {
+            reading.remainingMinutes = system
+        }
+        return reading
+    }
+
+    /// システム全体の残り時間推定（分）。充電中/不明時は負値（-1 不明 / -2 無制限）なので nil。
+    /// 単位は分の仕様だが、常識域（24h）超は秒とみなして換算する（ponytail: 実機で
+    /// おかしければここで疑う）。
+    private static func systemRemainingMinutes() -> Int? {
+        let raw = Int(IOPSGetTimeRemainingEstimate())
+        guard raw > 0 else { return nil }
+        return raw <= 1440 ? raw : raw / 60
     }
 
     /// 旧電源情報 API で internal 電源を探す。リストが空・internal 無しは nil
@@ -159,36 +175,39 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     /// 電池マーク内にパーセントの数字を焼いたバッテリーアイコン（ユーザー要望 2026-12-20）。
     /// 数字入りバッテリーは SF Symbols に無いので**自作 template 画像**（tileDiagram と
     /// 同じ drawingHandler 方式。メニューバーの明暗に自動追従）。
+    /// 初版（16pt 台に 8pt の枠）は数字が全く読めなかったとの実機指摘 — 枠をメニューバー
+    /// 高さいっぱいに太くし、数字は太字 10-11pt にした。
     /// 枠・+極は薄め、塗り（残量バー）はさらに薄くし、数字を濃く重ねて読ませる。
     /// percent 不明は枠だけ描く。
     private static func icon(percent: Int?) -> NSImage? {
-        let image = NSImage(size: NSSize(width: 28, height: 16), flipped: false) { _ in
-            let body = CGRect(x: 1.5, y: 4, width: 22, height: 8)
+        let image = NSImage(size: NSSize(width: 34, height: 20), flipped: false) { _ in
+            let body = CGRect(x: 1.5, y: 2.5, width: 26, height: 15)
             let line = NSColor.black.withAlphaComponent(0.6)
-            let outline = NSBezierPath(roundedRect: body, xRadius: 2.2, yRadius: 2.2)
-            outline.lineWidth = 1
+            let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
+            outline.lineWidth = 1.4
             line.setStroke()
             outline.stroke()
             // +極（右出っ張り）
             line.setFill()
-            NSBezierPath(roundedRect: CGRect(x: body.maxX + 0.8, y: 6, width: 2, height: 4),
-                         xRadius: 1, yRadius: 1).fill()
+            NSBezierPath(roundedRect: CGRect(x: body.maxX + 1, y: body.midY - 2.5,
+                                             width: 2.4, height: 5),
+                         xRadius: 1.2, yRadius: 1.2).fill()
             guard let percent else { return true }
             // 残量バー（内側の左から割合分）。数字の読みやすさ優先で薄塗り。
-            let inner = body.insetBy(dx: 1.8, dy: 1.8)
+            let inner = body.insetBy(dx: 2.6, dy: 2.6)
             let ratio = CGFloat(min(100, max(0, percent))) / 100
             if ratio > 0 {
-                NSColor.black.withAlphaComponent(0.25).setFill()
+                NSColor.black.withAlphaComponent(0.22).setFill()
                 NSBezierPath(rect: CGRect(x: inner.minX, y: inner.minY,
                                           width: inner.width * ratio, height: inner.height)).fill()
             }
-            // パーセント数字（中央寄せ）。"100" は狭いので 3 桁だけフォントを落とす。
+            // パーセント数字（中央寄せ）。「100」だけ 1 段小さいフォントで枠に収める。
             let text = "\(percent)" as NSString
-            let font = NSFont.systemFont(ofSize: text.length >= 3 ? 6.5 : 8, weight: .bold)
+            let font = NSFont.systemFont(ofSize: text.length >= 3 ? 10 : 11, weight: .bold)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
             let textSize = text.size(withAttributes: attrs)
             text.draw(at: CGPoint(x: body.midX - textSize.width / 2,
-                                  y: body.midY - textSize.height / 2 + 0.5),
+                                  y: body.midY - textSize.height / 2 + 0.6),
                       withAttributes: attrs)
             return true
         }
