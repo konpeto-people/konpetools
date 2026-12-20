@@ -111,3 +111,11 @@
   マスキングされ、「ログが 1 行も出ない」と誤認した（実際は出ていた）
 - 読むには書式を `%{public}@` にするか、`sudo log config --mode "private_data:on"`
   で伏せ字を解除してから再生産する（設定前の記録は遡って復元されない）
+
+## 統一ログは実機診断路として不可信（実測 2026-12-20・M9 切り分け）
+
+- `%{public}@` を使っても、別プロセスでの実験で NSLog の出力が `{public}@` と
+  書式化が崩れ、`log show --predicate eventMessage CONTAINS` でも検索ヒットせず
+  （stdout ミラーには出る）。「ログが 1 行も出ない」の真因の一部はログ機構側だった
+- 結論: 実機切り分けは `Application Support/KonpeTools/diag.log` への素の追記
+  （`DiagLog`）で行う。開発側シェルから直接読めて往復が要らない。診断終了後に外す
