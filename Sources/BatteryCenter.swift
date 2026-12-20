@@ -46,6 +46,9 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     /// メイン RunLoop に載せた通知ソース（生存確認用に保持）。
     private var notificationSource: CFRunLoopSource?
     private var pollTimer: Timer?
+    /// 前回表示内容のキー（M14）。0.5s ポーリングで無変化時にアイコンを再生成しないための
+    /// ガード用。非表示の時は空欄に落とす（次回表示時に必ず一度描き直すため）。
+    private var lastShownKey: String?
     /// システム情報が表示している「最大容量」%（M13）。IOKit フィールドの割り算では
     /// 再現できない Apple 内部平滑値なので、`system_profiler` から表示値そのものを拾う。
     /// ほぼ動かない値なので長間隔キャッシュ（`defaultBatteryHealthRefreshInterval`）。
@@ -115,14 +118,21 @@ final class BatteryCenter: Utility, @unchecked Sendable {
             remainingMinutes: raw.remainingMinutes, minutesToFull: raw.minutesToFull
         ), settings.batteryMenuBarEnabled else {
             item.isVisible = false
+            lastShownKey = nil
             return
         }
         item.isVisible = true
         guard let button = item.button else { return }
-        // パーセントはアイコン（電池マーク内の数字）が担い、テキストは残り時間等だけ。
-        button.image = Self.icon(percent: display.percent, isCharging: display.isCharging)
-        button.imagePosition = display.text.isEmpty ? .imageOnly : .imageLeading
-        button.title = display.text.isEmpty ? "" : " \(display.text)"
+        // 表示内容（テキスト・%・充電中）が無変化なら再描画しない（M14）。0.5s ポーリングで
+        // 毎回アイコンを再生成すると無駄で、メニューバーの実体交換が延々と続くことになる。
+        let key = "\(display.text)|\(display.percent ?? -1)|\(display.isCharging)"
+        if key != lastShownKey {
+            lastShownKey = key
+            // パーセントはアイコン（電池マーク内の数字）が担い、テキストは残り時間等だけ。
+            button.image = Self.icon(percent: display.percent, isCharging: display.isCharging)
+            button.imagePosition = display.text.isEmpty ? .imageOnly : .imageLeading
+            button.title = display.text.isEmpty ? "" : " \(display.text)"
+        }
         // 情報行（M13）。不明の行は隠す（空タイトルのにやにや表示防止）。
         // 最大容量はシステム情報の表示値（system_profiler・長間隔キャッシュ）を優先し、
         // 取れていない間だけ registry 割算値（Nominal ベース・数 % 低めに出る癖あり）で繋ぐ。
