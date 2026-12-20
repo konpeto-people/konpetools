@@ -46,6 +46,11 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     /// メイン RunLoop に載せた通知ソース（生存確認用に保持）。
     private var notificationSource: CFRunLoopSource?
     private var pollTimer: Timer?
+    /// システム情報が表示している「最大容量」%（M13）。IOKit フィールドの割り算では
+    /// 再現できない Apple 内部平滑値なので、`system_profiler` から表示値そのものを拾う。
+    /// ほぼ動かない値なので長間隔キャッシュ（`defaultBatteryHealthRefreshInterval`）。
+    private var systemHealthPercent: Int?
+    private var healthTimer: Timer?
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -77,7 +82,26 @@ final class BatteryCenter: Utility, @unchecked Sendable {
                                          repeats: true) { [weak self] _ in
             self?.refresh()
         }
+        // 「最大容量」のシステム情報直接取得（M13）。起動時 + 長間隔タイマー。
+        fetchSystemHealth()
+        healthTimer = Timer.scheduledTimer(withTimeInterval: AppSettings.defaultBatteryHealthRefreshInterval,
+                                           repeats: true) { [weak self] _ in
+            self?.fetchSystemHealth()
+        }
         refresh()
+    }
+
+    /// `system_profiler` の起動は数百 ms 〜 数秒かかるのでメインスレッドから離れて取り、
+    /// 取れた時だけ反映（失敗時は前の値を維持。Apple 側が時折不可能にする操作なので
+    /// 失敗を恐れて落とさない）。
+    private func fetchSystemHealth() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let pct = Self.readSystemHealthPercent() else { return }
+            DispatchQueue.main.async {
+                self?.systemHealthPercent = pct
+                self?.refresh()
+            }
+        }
     }
 
     /// 設定値と実測から表示を作り直す（起動時・電源イベント・ポーリング・トグル後から呼ぶ）。
@@ -100,8 +124,10 @@ final class BatteryCenter: Utility, @unchecked Sendable {
         button.imagePosition = display.text.isEmpty ? .imageOnly : .imageLeading
         button.title = display.text.isEmpty ? "" : " \(display.text)"
         // 情報行（M13）。不明の行は隠す（空タイトルのにやにや表示防止）。
+        // 最大容量はシステム情報の表示値（system_profiler・長間隔キャッシュ）を優先し、
+        // 取れていない間だけ registry 割算値（Nominal ベース・数 % 低めに出る癖あり）で繋ぐ。
         let info = BatteryDisplay.menuInfo(
-            healthPercent: raw.healthPercent, isCharging: display.isCharging,
+            healthPercent: systemHealthPercent ?? raw.healthPercent, isCharging: display.isCharging,
             voltageMillivolts: raw.voltageMillivolts, amperageMilliamps: raw.amperageMilliamps
         )
         menuHealthItem.title = info.healthLine ?? ""
@@ -245,6 +271,59 @@ final class BatteryCenter: Utility, @unchecked Sendable {
             if let data = props["BatteryData"] as? [String: Any],
                let n = data[key] as? NSNumber { return Int(truncatingIfNeeded: n.uint64Value) }
         }
+        return nil
+    }
+
+    /// システム情報 / 設定の「最大容量」% を `system_profiler SPPowerDataType -json` から
+    /// 拾う（M13）。Apple の表示値は内部平滑化された推定で、IOKit フィールドの割り算では
+    /// 再現できないことが実機で判明したため（ゲージ 87% に対しシステム情報 92%）、
+    /// Apple 自身が表示に使っている値をそのまま借りる。SP の JSON キーは英語定数なので
+    /// ロケールに依存しない。バッテリー無し / キー無し / 起動失敗は nil。
+    private static func readSystemHealthPercent() -> Int? {
+        let process = Process()
+        // 実体は /usr/sbin（開発機実測。/usr/bin 版は存在しない）
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+        process.arguments = ["SPPowerDataType", "-json"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = Pipe()
+        do { try process.run() } catch { return nil }
+        // 終了待ちの前にパイプを読み切る（出力がパイプバッファを超えるとデッドロック）。
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return firstMaximumCapacityPercent(in: json)
+    }
+
+    /// SP JSON を再帰走査して「maximum capacity」キー（`maximum_capacity` /
+    /// `Maximum Capacity` の両形。区切りを _ に正規化して照合）の % を拾う。
+    /// キーの正式名・位置は非公開 API なので表示用途の値として宽容に探す
+    /// （ponytail: 別キーを掴む事故が出たら here と実 JSON dump で絞り込む）。
+    private static func firstMaximumCapacityPercent(in value: Any) -> Int? {
+        // SP JSON は配下を配列でネストする（`SPPowerDataType` の値が配列）。配列も潜る。
+        if let array = value as? [Any] {
+            for element in array {
+                if let found = firstMaximumCapacityPercent(in: element) { return found }
+            }
+            return nil
+        }
+        guard let dict = value as? [String: Any] else { return nil }
+        for (key, v) in dict
+        where key.lowercased().replacingOccurrences(of: " ", with: "_").contains("maximum_capacity") {
+            if let pct = intLikePercent(v), (1...100).contains(pct) { return pct }
+        }
+        for (_, v) in dict {
+            if let found = firstMaximumCapacityPercent(in: v) { return found }
+        }
+        return nil
+    }
+
+    /// 数値らしき JSON スカラー → Int。文字列は数字以外の字を落として解釈
+    /// （`"92"` / `"92%"` のどちらの形でも対応）。
+    private static func intLikePercent(_ value: Any) -> Int? {
+        if let i = value as? Int { return i }
+        if let s = value as? String { return Int(s.filter(\.isNumber)) }
         return nil
     }
 

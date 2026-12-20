@@ -62,3 +62,12 @@
   完全一致は約束しない）
 - macOS 設定の「最大容量」との一致報告は Apple Silicon 中心。Intel 機での分子候補の
   挙動は未確認（当該機がなければ対応しない）
+
+## 追記（実機往復 2026-12-20・実装後）
+
+- 実機（MacBook Air）で registry 割算値 87% に対しシステム情報 92%。**92% はどの
+  フィールドの割り算でもない**ことが実数で判明（詳細・教訓は kb-battery-menubar）。
+  → ユーザー承認のもと方針変更: 「最大容量」行は `system_profiler SPPowerDataType -json`
+  の表示値そのものを優先（起動時 + 10 分・`defaultBatteryHealthRefreshInterval`。
+  取得失敗中は registry 割算値で繋ぐ）。上の「±1% ずれ」リスクは解消、代わりに
+  SP のキー名非公開リスクを宽容マッチで吸収（ponytail コメント箇所）

@@ -72,3 +72,19 @@
   修正 issue と同報告）。`registryProps` で 2 サービス引き、top-level → BatteryData の順に探す
 - 充電 power = `Voltage`(mV) × `Amperage`(mA) / 1e6。Core 側で 0.05〜250 W 以外の非常識値は
   行を出さない
+
+## Apple の「最大容量」は IOKit の割り算で再現できない（M13 実機実測・2026-12-20・MacBook Air bq40z651）
+
+- 同一機同時刻: `NominalChargeCapacity 3961 / DesignCapacity 4563` = **86.8% → 87%**、
+  `AppleRawMaxCapacity = FullChargeCapacity = 3834` → 84.0%、**システム情報の「最大容量」は 92%**。
+  どの分子/分母の組合せでも 92% にならず、このゲージには `FccComp1/FccComp2` も存在しない
+  → Apple の表示値は**公開フィールド外の内部平滑化推定**。一致を狙うのは放棄し、
+  **表示値そのものを `system_profiler SPPowerDataType -json` から拾う**方針にした
+  （10 分間隔・`defaultBatteryHealthRefreshInterval`。registry 割算値は取得までの繋ぎ）
+- `system_profiler` の実体は **`/usr/sbin`**（`/usr/bin` 版は存在しない・開発機実測）
+- SP の JSON は **配列でネスト**する（`SPPowerDataType` の値が配列）。再帰走査は dict だけ
+  潜る実装だと黙って nil になる（使い捨てスクリプトの合成 JSON で捕捉。本番前に似た
+  パーサを書くときの教訓）
+- SP JSON のキーはロケール非依存の英語固定だが正式名は非公開。`maximum_capacity` /
+  `Maximum Capacity`（正規化照合）・値は数値/`"92"`/`"92%"` 許容の宽容マッチにし、
+  1...100 範囲外は不採用（誤キー防御）

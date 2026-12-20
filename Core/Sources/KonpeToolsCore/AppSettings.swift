@@ -191,6 +191,11 @@ extension AppSettings {
     /// IORegistry 辞書 1 件の読み取りで、既存のクリップボード 0.5s ポーリングより安い。
     public static let defaultBatteryPollInterval: TimeInterval = 5
 
+    /// 「最大容量」のシステム情報直接取得の間隔（秒、M13）。Apple の表示値は内部平滑化で
+    /// ほぼ動かず、取得に `system_profiler` のプロセス起動（数百 ms 〜 数秒）が要るため
+    /// 残量ポーリングとは別に長く取る（`BatteryCenter` が使用）。
+    public static let defaultBatteryHealthRefreshInterval: TimeInterval = 600
+
     /// 履歴ファイル名（JSON 1 ファイル。D-4）。
     public static let historyFileName = "history.json"
 
