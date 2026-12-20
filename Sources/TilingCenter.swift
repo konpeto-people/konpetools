@@ -64,6 +64,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
     private var anchorOrigin: CGPoint?
     /// ドラッグ確定済み（静止基準から累計変位 >24pt）。確定前はサイズに一切触らない。
     private var dragConfirmed = false
+    /// 「焦点窓が別」見送りログの残り回数（CFEqual が不安定な環境で毎ティック流すのを防ぐ）。
+    private var identitySkipLogs = 3
     /// 確定後の「位置が据わった」連続ティック数。フォールバック（ドロップ時フル復元）の発火判定に使う。
     private var dragSettleTicks = 0
     /// ドラッグ中に試したサイズ set の回数。アプリがドラッグ中の AX set を無視することがあり、
@@ -125,11 +127,16 @@ final class TilingCenter: Utility, @unchecked Sendable {
         dragConfirmed = false
         dragSettleTicks = 0
         liveResizeTries = 0
+        identitySkipLogs = 3
         // 設定ウィンドウのチェック off（M10）: 監視を張らない／走っていれば止める。
         // lastTile は消さない — ⌘↑ の最大化復元が同じ記録を使う。
         guard settings.tilingDragRestoreEnabled else {
             stopDragWatch()
             return
+        }
+        if let rec = lastTile {
+            watchLog("監視開始 tile=\(Int(rec.tileRect.width))x\(Int(rec.tileRect.height)) "
+                   + "prev=\(Int(rec.prevFrame.width))x\(Int(rec.prevFrame.height))")
         }
         guard dragWatchTimer == nil else { return }
         // ドラッグ中の即時復帰を見るので 0.1s。タイル記録が無い間は動かないので常駐コストは 0。
@@ -173,7 +180,13 @@ final class TilingCenter: Utility, @unchecked Sendable {
             // ただし枠が追跡窓と連続（真裏に重なる窓・プロキシ入れ替わりで実は同一窓）
             // なら追跡を乗り換える。
             guard let last = lastWatchedOrigin, let freshFrame = frame(of: fresh),
-                  hypot(freshFrame.minX - last.x, freshFrame.minY - last.y) <= 4 else { return }
+                  hypot(freshFrame.minX - last.x, freshFrame.minY - last.y) <= 4 else {
+                if identitySkipLogs > 0 {
+                    identitySkipLogs -= 1
+                    watchLog("焦点窓が追跡窓と別 — ティック見送り（残りログ \(identitySkipLogs)）")
+                }
+                return
+            }
         }
         watchWindow = fresh
         guard let frame = frame(of: fresh) else {
@@ -198,6 +211,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
             // 初回ティック: 実着地位置を基準に採用（目標矩形とは比較しない）。
             lastWatchedOrigin = frame.origin
             anchorOrigin = frame.origin
+            watchLog("初回ティック sample origin=(\(Int(frame.minX)),\(Int(frame.minY))) size=\(Int(frame.width))x\(Int(frame.height))")
             return
         }
         lastWatchedOrigin = frame.origin
@@ -242,10 +256,10 @@ final class TilingCenter: Utility, @unchecked Sendable {
     }
 
     /// ドラッグ監視の状態遷移ログ（遷移のみ・毎ティックでは出さない）。
-    /// 実機切り分け用: 端末の Terminal で `.app/Contents/MacOS/KonpeTools` を直接起動すると
-    /// stderr に見える（通常運用では Console へ消えるので無害）。
+    /// `%{public}@` が必須 — 素の `%@` だと統一ログに `<private>` と伏せられて読めない（実測）。
+    /// 実機で見るとき: `log stream --predicate 'process == "KonpeTools"' --style compact`
     private func watchLog(_ message: String) {
-        NSLog("TilingCenter drag: %@", message)
+        NSLog("TilingCenter drag: %{public}@", message)
     }
 
     /// サイズだけ AX set。ドラッグ中は位置の主導権がドラッグ側にあるので位置を触らない場面用
