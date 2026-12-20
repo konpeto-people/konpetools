@@ -15,10 +15,11 @@ import KonpeToolsCore
 /// 同じ向きなので規格化・逆変換は素直に書ける。
 ///
 /// 付録機能: タイル済みウィンドウを**ドラッグし始めた瞬間から、サイズがタイル前のサイズへ
-/// 戻る**（ユーザー要望 2026-12-19・即時復帰版）。タイル実行時に 1 枠だけ「タイル前の枠」と
-/// タイルした窓そのものを覚え、窓が実際に動き続けている検出のたびにサイズだけ set する
-/// （位置はドラッグ側に譲る）。ドラッグ判定は目標矩形からの距離ではなくティック間の実移動
-/// （実機バグ: クリックだけで誤発火した — doc/kb-window-tiling.md）。
+/// 戻る**（ユーザー要望 2026-12-19・即時復帰版）。タイル実行時に 1 枠だけ「タイル前の枠」を
+/// 覚え、窓が実際に動き続けている検出のたびにサイズだけ set する（位置はドラッグ側に譲る）。
+/// ドラッグ判定は目標矩形からの距離ではなく静止基準からの実変位（実機バグ: クリックだけで
+/// 誤発火した — doc/kb-window-tiling.md）。監視窓は毎ティック焦点窓を再取得しつつ
+/// CFEqual の同一性ゲートで追跡窓固定（同じく kb）。
 /// ドラッグ中の set を無視するアプリには、据わった時点（ドロップ）のフル復元でフォールバック。
 /// メインスレッドからのみ触る前提（`@unchecked Sendable`）。
 final class TilingCenter: Utility, @unchecked Sendable {
@@ -38,10 +39,10 @@ final class TilingCenter: Utility, @unchecked Sendable {
     private struct TileRecord {
         /// タイルしたアプリの pid（生存確認に使う）。
         let pid: pid_t
-        /// タイルした窓そのもの（AX 要素）。監視は常にこの窓の枠だけを読む。
-        /// 「今のフォーカス窓」を都度解決すると、クリックでのフォーカス入れ替わりを
-        /// 別窓の幽霊枠としてドラッグと誤認した（実機バグ 2026-12-20）。
-        let window: AXUIElement
+        /// タイルしたアプリの AX 要素（保持しておく）。監視の焦点窓再取得は全部この
+        /// 要素経由 — 毎回 `AXUIElementCreateApplication` し直すと要素プロキシの
+        /// 同一性（CFEqual）が安定せず、追跡窓の照合がこわれる。
+        let appElement: AXUIElement
         /// 適用したタイル枠（AX 空間）。「まだタイルサイズのままか」のサイズ照合に使う。
         /// 位置は照合しない — 実位置が目標とズレて着地することは普通にある。
         let tileRect: CGRect
@@ -49,6 +50,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
         let prevFrame: CGRect
     }
     private var lastTile: TileRecord?
+
+    /// ドラッグ監視が「これがタイルした窓だ」と追跡している AX 要素。
+    /// 毎ティックの焦点窓再取得結果をこれと CFEqual 照合して、フォーカスが別窓へ
+    /// 移ったティック（幽霊枠）を判定から除外する。
+    private var watchWindow: AXUIElement?
 
     /// タイル記録がある間だけ回すドラッグ監視ポーリング（通常は停止 = 常駐コストなし）。
     private var dragWatchTimer: Timer?
@@ -93,7 +99,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         }
         let frame = rect(for: unit, in: axVisibleFrame(of: destination))
         setFrame(frame, to: current.window)
-        lastTile = TileRecord(pid: app.processIdentifier, window: current.window,
+        lastTile = TileRecord(pid: app.processIdentifier, appElement: current.appElement,
                               tileRect: frame, prevFrame: prev)
         startDragWatchIfNeeded()
     }
@@ -115,6 +121,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         // 監視状態は毎回リセット（再タイルでは基準位置が変わる。タイマー継続中でも必須）。
         lastWatchedOrigin = nil
         anchorOrigin = nil
+        watchWindow = nil
         dragConfirmed = false
         dragSettleTicks = 0
         liveResizeTries = 0
@@ -131,16 +138,17 @@ final class TilingCenter: Utility, @unchecked Sendable {
         dragWatchTimer = timer
     }
 
-    /// ドラッグ監視。**保存したタイル窓そのもの**の枠を読み、
-    /// 「静止基準点からの累計変位 >24pt」をドラッグと確定して、サイズだけ浮元へ戻す
-    /// （位置はドラッグ側に譲る）。着地後の検出（速いドラッグ）も拾う。
+    /// ドラッグ監視。**毎ティック焦点窓を再取得**し、追跡窓（`watchWindow`）と
+    /// CFEqual で同一な窓だけを判定に使う。その窓が「静止基準点から累計変位 >24pt」
+    /// でドラッグ確定、サイズだけ浮元へ戻す（位置はドラッグ側に譲る）。
+    /// 速いドラッグ（着地済み）も拾う。
     ///
-    /// 実機バグ修正（2026-12-20・doc/kb-window-tiling.md）: 旧方式は「フォーカス窓の
-    /// 実位置 vs 目標矩形のズレ」でドラッグを判定していたため、
-    /// - クリックでのフォーカス入れ替わり（別窓・windows[0] 代用）や
-    /// - 実位置が目標とズレて着地する（アプリの自己調整・clamp・自 set の遅れ着地）
-    /// をドラッグと誤認し、クリックだけで浮元サイズへ戻した。
-    /// 「ズレ」ではなく「動き」を見ることで、単発のドリフトは基準点の受け直しに吸収される。
+    /// 実機バグの系譜（doc/kb-window-tiling.md）:
+    /// - 旧々方式: 焦点窓の実位置 vs 目標矩形のズレで判定 → クリックや自己調整での
+    ///   ズレ着地・別窓の幽霊枠をドラッグと誤認（クリックだけで浮元に戻った）
+    /// - 旧方式（M9）: 一度取得した窓要素を持ち回りで読んだ → **実機でドラッグが
+    ///   検出されなかった**（持ち回りの窓要素の読みがliveでない疑い）→ 再取得方式に
+    ///   戻し、幽霊枠は CFEqual の同一性ゲートで排除する形にした
     ///
     /// アプリがドラッグ中の AX set を無視することがあるので、効かなければ再試行し、
     /// 確定後に位置が据わったら（ドロップ）位置・サイズ一括のフル復元で締める。
@@ -157,18 +165,31 @@ final class TilingCenter: Utility, @unchecked Sendable {
             forgetTile()  // アプリ終了
             return
         }
-        // 監視対象はタイルした窓固定。読み失敗（窓クローズ・要素無効化）は静かに手放す。
-        guard let frame = frame(of: tile.window) else {
-            forgetTile()
+        // 焦点窓を毎ティック再取得（M5 で live 実証済みの読み方）。取れないティック
+        // （シートフォーカス等の一瞬）はなにもせず見送り。
+        guard let fresh = focusedWindow(of: tile.appElement) else { return }
+        if let watched = watchWindow, !CFEqual(watched, fresh) {
+            // フォーカスが別窓へ移った → そのティックは見送り（幽霊枠を判定に入れない）。
+            // ただし枠が追跡窓と連続（真裏に重なる窓・プロキシ入れ替わりで実は同一窓）
+            // なら追跡を乗り換える。
+            guard let last = lastWatchedOrigin, let freshFrame = frame(of: fresh),
+                  hypot(freshFrame.minX - last.x, freshFrame.minY - last.y) <= 4 else { return }
+        }
+        watchWindow = fresh
+        guard let frame = frame(of: fresh) else {
+            watchLog("追跡窓が読めない — 監視終了")
+            forgetTile()  // 追跡窓が読めない（クローズ等）— 静かに手放す
             return
         }
         let tileSized = abs(frame.width - tile.tileRect.width) <= 4 && abs(frame.height - tile.tileRect.height) <= 4
         let floatSized = abs(frame.width - tile.prevFrame.width) <= 4 && abs(frame.height - tile.prevFrame.height) <= 4
         if floatSized {
+            watchLog("浮元サイズ確認 — 復帰完了")
             forgetTile()  // 浮元サイズへの戻し完了 — 役目終了
             return
         }
         guard tileSized else {
+            watchLog("サイズがタイル枠外 \(Int(frame.width))x\(Int(frame.height)) vs \(Int(tile.tileRect.width))x\(Int(tile.tileRect.height)) — 対象外")
             forgetTile()  // 手動リサイズ・ネイティブ ドラッグタイル — 対象外
             return
         }
@@ -196,12 +217,14 @@ final class TilingCenter: Utility, @unchecked Sendable {
             guard let anchor = anchorOrigin,
                   hypot(frame.minX - anchor.x, frame.minY - anchor.y) > 24 else { return }
             dragConfirmed = true
+            watchLog("ドラッグ確定（変位 \(Int(hypot(frame.minX - anchor.x, frame.minY - anchor.y)))pt）")
         }
 
         // ドラッグ確定中: 左上を掴んだまま（= 現在位置で）サイズだけ即浮元へ。位置には触らない。
         // set を無視するアプリには次ティックで再試行（上限後は据わりフォールバックに任せる）。
         if liveResizeTries < 3 {
-            setSizeOnly(tile.prevFrame.size, to: tile.window)
+            watchLog("サイズを浮元 \(Int(tile.prevFrame.width))x\(Int(tile.prevFrame.height)) へ set（\(liveResizeTries + 1) 回目）")
+            setSizeOnly(tile.prevFrame.size, to: fresh)
             liveResizeTries += 1
         }
         // フォールバック: 位置が据わる（≈0.4s 静止）まで残り、それでもタイルサイズのままなら
@@ -213,8 +236,16 @@ final class TilingCenter: Utility, @unchecked Sendable {
         dragSettleTicks += 1
         guard dragSettleTicks >= 4 else { return }
         let target = CGRect(origin: frame.origin, size: tile.prevFrame.size)
-        setFrame(target, to: tile.window)
+        watchLog("据わり — 位置+サイズ一括フル復元")
+        setFrame(target, to: fresh)
         forgetTile()
+    }
+
+    /// ドラッグ監視の状態遷移ログ（遷移のみ・毎ティックでは出さない）。
+    /// 実機切り分け用: 端末の Terminal で `.app/Contents/MacOS/KonpeTools` を直接起動すると
+    /// stderr に見える（通常運用では Console へ消えるので無害）。
+    private func watchLog(_ message: String) {
+        NSLog("TilingCenter drag: %@", message)
     }
 
     /// サイズだけ AX set。ドラッグ中は位置の主導権がドラッグ側にあるので位置を触らない場面用
@@ -236,6 +267,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         stopDragWatch()
         lastWatchedOrigin = nil
         anchorOrigin = nil
+        watchWindow = nil
         dragConfirmed = false
         dragSettleTicks = 0
         liveResizeTries = 0
@@ -244,11 +276,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
 
     // MARK: - 現ウィンドウ収集と座標変換
 
-    /// フォーカスウィンドウの実枠（AX 空間）・画面・規格化枠。
+    /// フォーカスウィンドウの実枠（AX 空間）・画面・規格化枠・アプリ AX 要素。
     /// 取得失敗・フルスクリーン（別 Space で AX 移動不可）は nil。
     /// nil のとき誘導ダイアログ等は出さない — 静かな no-op（権限導線はメニューの「貼付権限」が兼ねる）。
     private func currentContext()
-        -> (window: AXUIElement, frame: CGRect, screen: NSScreen, normalized: UnitRect)? {
+        -> (appElement: AXUIElement, window: AXUIElement, frame: CGRect, screen: NSScreen, normalized: UnitRect)? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
         guard let window = focusedWindow(of: appElement), !isFullScreen(window),
@@ -258,7 +290,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         // 画面選択だけ Cocoa 空間でやる（NSScreen.frame は左下原点なので AX 枠を変換して当てる）。
         let screen = screen(containing: cocoaFrame(fromAX: frame))
         let visible = axVisibleFrame(of: screen)
-        return (window, frame, screen, normalized(frame, within: visible))
+        return (appElement, window, frame, screen, normalized(frame, within: visible))
     }
 
     /// focused window。取れないとき（シートフォーカス等のごく少数）は windows 先頭で代用。
