@@ -87,13 +87,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var panel = HistoryPanel()
     private lazy var settingsWindow = SettingsWindow(settings: settings)
     private lazy var tiling = TilingCenter()
+    private lazy var battery = BatteryCenter(settings: settings)
     private let hotKeys = HotKeyCenter.shared
 
     /// 現在登録中のホットキー表示（ホットキー衝突時にもそのまま見せる）。
     private var hotkeyDisplay = HistoryToggleShortcut.display
 
     /// 登録済みモジュール。`Utility` として出稿された機能をここに積む。
-    private var utilities: [any Utility] { [historyModule, tiling] }
+    private var utilities: [any Utility] { [historyModule, tiling, battery] }
 
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -150,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         historyModule.start()
+        battery.start()
         applyInitialHotkey()
         applyTilingHotkeys()
     }
@@ -479,6 +481,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         window.onAutostartChange = { wantOn in
             wantOn ? LaunchAgent.install() : LaunchAgent.uninstall()
+        }
+        // タブ「メニューバー表示」のバッテリー残量チェック（M12）。値は settings に
+        // 即保存済み。`BatteryCenter` が読み直してアイテムを出す/隠す。
+        window.onBatteryMenuBarChange = { [weak self] _ in
+            self?.battery.refresh()
         }
         window.onTilingShortcutChange = { [weak self] id, keyCode, modifiers, display in
             self?.changeTilingShortcut(id: id, keyCode: keyCode, mods: modifiers, display: display) ?? false

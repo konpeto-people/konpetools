@@ -22,12 +22,11 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-refactoring.md` — ソース重複の調査と解消の運用（調査/修正分離・1 番号 1 コミット）
 - `doc/kb-text-lang.md` — 文章への中国語混入の実態と修正技法（Unicode エスケープ置換・語彙スキャン）
 - `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14・進行中）
-- `doc/plan-tiling-half-cycle.md` — 半分タイルの画面間巡回（⌘←/→ 連打でディスプレイ移動）
-- `doc/plan-tiling-click-false-restore.md` — タイル後クリックだけで浮元サイズへ戻る誤発火の修正（M9）
-- `doc/plan-tiling-drag-restore-toggle.md` — ドラッグ時浮元サイズ復帰のオンオフチェックボックス（M10）
 - `doc/plan-debug-log-toggle.md` — ヘルプ タブのデバッグログスイッチ diag.log（M11）
+- `doc/kb-battery-menubar.md` — バッテリー情報取得の落とし穴（**Apple Silicon で IOPS が空**・BatteryInstalled 判定）
 
-> 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
+> 完了済み plan md は知見を `kb-*.md` へ移管して都度削除する（2026-12-19・12-20 バッチ実施、
+> 原本は git 履歴）。
 
 ## 進捗サマリ
 
@@ -46,10 +45,11 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | R3 ソース重複の調査と解消（duplicate-code-cleanup） | kb-refactoring | ✅（2026-12-19 ユーザー実機確認 OK。一覧表 14 件中 11 件（#1〜3・5〜12）を修正、#4・13・14 は対象外指定。1 番号 1 コミット・各コミット build-check 緑・swift test 22 件緑。実機: メニュー・履歴パネル・録音・タイル変更/既定戻しまで確認） |
 | R4 UI・コメント・doc の日本語修正（language-rules-jp） | kb-text-lang | ✅（2026-12-19 ユーザー確認 OK。混入をコード側 12 箇所・doc 側 7 箇所修正、再スキャン 0 件・検証緑。UI 文字列の変更はゼロ） |
 | M7 タイル 1/3・2/3 とメニューバー グラフィカルタイルサブメニュー | D-15 / kb-menu-icons / kb-settings-ui / kb-window-tiling / kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。1/3・2/3 の 5 タイル（既定キーなし）、メニュー最上位＋「その他…」の間取りミニ図、設定ヘルプタブ、タイルタブの GridView ぞろえ・スクロールバー常時表示まで。アイコン空白の真因は macOS 27 SDK の既定隠し＝kb-menu-icons） |
-| M8 半分タイルの画面間巡回（⌘←/→ 連打でメイン右→サブ左/右→メイン左と周回） | `doc/plan-tiling-half-cycle.md` | ✅（2026-12-19 ユーザー実機確認 OK。周回・逆行・巡回外フォールバック・⌃⌥⇧←/→ 削除（代替）・巡回後のドラッグ浮元復帰まで通過） |
-| M9 タイル後クリックだけで浮元サイズへ戻る誤発火の修正 | `doc/plan-tiling-click-false-restore.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。ドラッグ復帰の実測遷移（変位 171/495/265pt で確定→set→復帰完了・即時）と無操作 10s の誤発火なしを確認。真因 3 件はいずれも基準を実測着地値に変える収束 — 系譜は kb-window-tiling） |
-| M10 ドラッグ時浮元サイズ復帰のオンオフチェックボックス（設定ウィンドウ） | `doc/plan-tiling-drag-restore-toggle.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。タイルタブ下部チェック・既定 ON。実測で off=アームしない/on=復帰、切り替え即反映を確認） |
+| M8 半分タイルの画面間巡回（⌘←/→ 連打でメイン右→サブ左/右→メイン左と周回） | kb-window-tiling | ✅（2026-12-19 ユーザー実機確認 OK。周回・逆行・巡回外フォールバック・⌃⌥⇧←/→ 削除（代替）・巡回後のドラッグ浮元復帰まで通過） |
+| M9 タイル後クリックだけで浮元サイズへ戻る誤発火の修正 | kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。ドラッグ復帰の実測遷移（変位 171/495/265pt で確定→set→復帰完了・即時）と無操作 10s の誤発火なしを確認。真因 3 件はいずれも基準を実測着地値に変える収束 — 系譜は kb-window-tiling） |
+| M10 ドラッグ時浮元サイズ復帰のオンオフチェックボックス（設定ウィンドウ） | kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。タイルタブ下部チェック・既定 ON。実測で off=アームしない/on=復帰、切り替え即反映を確認） |
 | M11 ヘルプ タブのデバッグログスイッチ（diag.log） | `doc/plan-debug-log-toggle.md` / kb-window-tiling | 🚧（DiagLog を恒久化。ON 時だけ `~/Library/Application Support/KonpeTools/diag.log` に追記・既定 OFF。build-check 緑・swift test 緑。ユーザー実機確認待ち） |
+| M12 バッテリー稼働時間メニューバー表示（設定タブ「メニューバー表示」→「バッテリー残量」） | kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。表示・トグル・充電予測・電池マーク内 %・枠/バー一体化・縁の太さまで実機往復で確定。開発機はバッテリー無しのため確認は MacBook 実機基準。IOPS が空/通知不達・TimeRemaining 強気は kb-battery-menubar） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

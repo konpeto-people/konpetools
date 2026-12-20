@@ -5,6 +5,7 @@ import KonpeToolsCore
 ///
 /// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）、
 /// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 14 行）、
+/// 「メニューバー表示」（バッテリー残量チェック・M12）、
 /// 「ヘルプ」（メニューバーから移設した情報表示・ユーザー指示 2026-12-19）。
 /// 値は変更即保存・即反映（OK ボタン方式にしない — 甜品は軽く）。
 /// 反映の口は AppDelegate がクロージャで渡す（モジュール同士 direct 結線を避ける）。
@@ -18,6 +19,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     var onShortcutChange: ((UInt32, UInt32, String) -> Bool)?
     /// ログイン時起動の切替。true=install。返り値は失敗文言（nil=成功）。
     var onAutostartChange: ((Bool) -> String?)?
+    /// タブ「メニューバー表示」のバッテリー残量チェック切替（M12）。true=表示。
+    var onBatteryMenuBarChange: ((Bool) -> Void)?
     /// タイルショートカット変更（id, keyCode, Carbon 修飾, 表示）。false を返すと失敗＝ロールバック。
     var onTilingShortcutChange: ((String, UInt32, UInt32, String) -> Bool)?
     /// タイルショートカットを既定に戻す。false を返すと失敗。
@@ -43,6 +46,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let helpLabel = NSTextField(wrappingLabelWithString: "")
     /// デバッグログスイッチ（M11）。ON の間だけ diag.log に書く。
     private let debugLogCheck = NSButton(checkboxWithTitle: "デバッグログを書く（diag.log）", target: nil, action: nil)
+    /// バッテリー残量のメニューバー表示チェック（M12・ユーザー指示 2026-12-20）。
+    private let batteryMenuBarCheck = NSButton(checkboxWithTitle: "バッテリー残量", target: nil, action: nil)
     private let settings: AppSettings
 
     init(settings: AppSettings) {
@@ -71,7 +76,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func build() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 550),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 550),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -92,8 +97,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let helpTab = NSTabViewItem(identifier: "help")
         helpTab.label = "ヘルプ"
         helpTab.view = helpContent()
+        // 「メニューバー表示」タブ: メニューバーに出す項目のオンオフ（M12）。
+        let menuBarTab = NSTabViewItem(identifier: "menubar")
+        menuBarTab.label = "メニューバー表示"
+        menuBarTab.view = menuBarContent()
         tabView.addTabViewItem(historyTab)
         tabView.addTabViewItem(tilingTab)
+        tabView.addTabViewItem(menuBarTab)
         tabView.addTabViewItem(helpTab)
 
         // 警告・報告はタブ共通の最下行ラベルに出す（どちらのタブからでも見える）。
@@ -112,7 +122,9 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             // タブ高さはタイル 14 行ぶん＋下の余白（行 22pt×14 + spacing 8×13 + 内側の余白 + タブバー）。
             // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（9 行時代に実測）。
-            tabView.widthAnchor.constraint(equalToConstant: 388),
+            // 幅は 4 タブ（クリップボード履歴/タイルショートカット/メニューバー表示/ヘルプ）が
+            // タブとして読める広さ（388 ではラベルが詰まって潰れた — ユーザー実機指摘 2026-12-20）。
+            tabView.widthAnchor.constraint(equalToConstant: 520),
             tabView.heightAnchor.constraint(equalToConstant: 470),
         ])
         window.contentView = content
@@ -287,6 +299,22 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return container(with: stack)
     }
 
+    /// タブ「メニューバー表示」（M12）。メニューバーに出す項目のオンオフ。
+    /// チェック即保存・即反映（バッテリーが無い機械では ON でも何も出ない）。
+    private func menuBarContent() -> NSView {
+        batteryMenuBarCheck.target = self
+        batteryMenuBarCheck.action = #selector(batteryMenuBarToggled)
+        let note = NSTextField(labelWithString: "※ メニューバーにバッテリーアイコンと残り時間（不明時はパーセント）を出します")
+        note.font = .systemFont(ofSize: 10)
+        note.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [batteryMenuBarCheck, note])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return container(with: stack)
+    }
+
     /// 「ラベル: ── コントロール」の横 1 行。コントロール列は均等に伸びる。
     private func row(leading: NSView, trailing: NSView) -> NSView {
         let stack = NSStackView(views: [leading, trailing])
@@ -315,6 +343,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         autostartCheck.state = LaunchAgent.isInstalled ? .on : .off
         dragRestoreCheck.state = settings.tilingDragRestoreEnabled ? .on : .off
         debugLogCheck.state = settings.debugLogEnabled ? .on : .off
+        batteryMenuBarCheck.state = settings.batteryMenuBarEnabled ? .on : .off
         recorder.setDisplay(settings.shortcutDisplay ?? "")
         let displays = tilingDisplaysProvider?() ?? [:]
         for binding in TilingShortcuts.bindings {
@@ -379,6 +408,17 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         statusLabel.stringValue = on
             ? "デバッグログを \(DiagLog.fileURL.path) に書き始めます"
             : "デバッグログを止めました（既存の diag.log はそのまま残ります）"
+    }
+
+    /// バッテリー残量のメニューバー表示チェック切替（M12）。即保存 → 反映口で
+    /// `BatteryCenter` が読み直す（表示可否の判定は Center 側の一箇所に寄せる）。
+    @objc private func batteryMenuBarToggled() {
+        let on = batteryMenuBarCheck.state == .on
+        settings.batteryMenuBarEnabled = on
+        onBatteryMenuBarChange?(on)
+        statusLabel.stringValue = on
+            ? "メニューバーにバッテリー残量を表示します（バッテリーが無い機械では出ません）"
+            : "メニューバーのバッテリー残量を隠しました"
     }
 
     /// 「ドラッグ時に元のウインドウサイズに戻す」切替（M10）。書き込みのみで、
