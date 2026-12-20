@@ -21,8 +21,10 @@
   1. IOPS（internal 電源 `__PSInternalPowerSource`）
   2. 無ければ `AppleSmartBattery` IORegistry 直接読み（`BatteryInstalled` / `IsCharging` /
      `ExternalConnected` / `CurrentCapacity`÷`MaxCapacity` / `TimeRemaining`）
-- 更新は IOPS 通知 **+ 60s フォールバックポーリング**（`AppSettings.defaultBatteryPollInterval`。
-  通知が飛ぶ環境で確認できたら外してよい — `ponytail:` コメントあり）。
+- 更新は IOPS 通知 **+ 60s フォールバックポーリング**（`AppSettings.defaultBatteryPollInterval`）。
+  - **60s は遅かった**（2026-12-20 実測: 充電開始のシステム音から ⚡ まで最大 1 分）。
+    Apple Silicon では IOPS 通知が実質飛ばないと見てフォールバックを **5s** に短縮。
+    IORegistry 辞書 1 件の読み取りなので常駐コストは無視できる（クリップボード 0.5s より安い）。
 - `TimeRemaining` は 0 / -1 を「不明」としてパーセント代替に回す。
 
 ## 雑記

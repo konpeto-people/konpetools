@@ -53,7 +53,8 @@ final class BatteryCenter: Utility, @unchecked Sendable {
         }, Unmanaged.passUnretained(self).toOpaque()).takeRetainedValue()
         notificationSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
-        // ponytail: 60s 保険のポーリング。通知だけで足りることが実機で確認できたら外す。
+        // ponytail: 保険のポーリング（既定 5s）。Apple Silicon で IOPS 通知が実質飛ぶとの
+        // 確認が取れたら外す（外せるならプラグ抜差しが即反映になるのは通知側）。
         pollTimer = Timer.scheduledTimer(withTimeInterval: AppSettings.defaultBatteryPollInterval,
                                          repeats: true) { [weak self] _ in
             self?.refresh()
@@ -175,9 +176,9 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     /// 電池マーク内にパーセントの数字を焼いたバッテリーアイコン（ユーザー要望 2026-12-20）。
     /// 数字入りバッテリーは SF Symbols に無いので**自作 template 画像**（tileDiagram と
     /// 同じ drawingHandler 方式。メニューバーの明暗に自動追従）。
-    /// 改訂履歴: 初版（薄塗りバー＋素の数字）は「バーが見えない」実機指摘 — 公式風に見た目を
-    /// 寄せる（枠=濃い線・内側左から**濃い塗り**で残量、余白は空のまま）。数字は
-    /// 太字 10-11pt、**一回り大きい字形で背景を抜いてから**描くので濃い塗りの上でも読める。
+    /// 見た目の最終形: 枠=細めの薄い線・残量バー=薄塗り・数字は素描き。バーを濃色化し
+    /// 数字にハローを敷いた版は「数字が見づらい」との最終実機指摘で薄塗り版へ戻した
+    /// （バーの視認性は数字優先で諦めた経緯は plan 追記）。
     /// percent 不明は枠だけ描く。充電中はキャンバス左に ⚡（SF `bolt.fill`）を追加 —
     /// 完了推定の有無に関わらず充電中の状態バッジ（ユーザー指示 2026-12-20）。
     private static func icon(percent: Int?, isCharging: Bool) -> NSImage? {
@@ -188,54 +189,35 @@ final class BatteryCenter: Utility, @unchecked Sendable {
                 Self.drawBolt(in: CGRect(x: 1, y: 3.5, width: 8, height: 13))
             }
             let body = CGRect(x: 1.5 + boltZone, y: 2.5, width: 26, height: 15)
-            let lineWidth: CGFloat = 1.6
-            let ink = NSColor.black.withAlphaComponent(0.85)
+            let ink = NSColor.black.withAlphaComponent(0.6)
+            // 枠線（細め・薄め）。
+            let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
+            outline.lineWidth = 1.4
+            ink.setStroke()
+            outline.stroke()
             // +極（右出っ張り）
             ink.setFill()
             NSBezierPath(roundedRect: CGRect(x: body.maxX + 1, y: body.midY - 2.5,
                                              width: 2.4, height: 5),
                          xRadius: 1.2, yRadius: 1.2).fill()
-            if let percent {
-                // 残量バー（内側の左から割合分）。枠線ストロークの**半分下まで**伸ばして
-                // 先に塗り、後から枠線をなぞって覆う — 枠とバーの境目を一体化させる
-                // （内側へ 1.6 inset していた旧版は隙間が見えた — 実機指摘 2026-12-20）。
-                // 余白は塗らない = 公式風の「見たまま残量」。塗り端は角丸で充填キャップに寄せる。
-                let inner = body.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
-                let ratio = CGFloat(min(100, max(0, percent))) / 100
-                if ratio > 0 {
-                    ink.setFill()
-                    NSBezierPath(roundedRect: CGRect(x: inner.minX, y: inner.minY,
-                                                     width: inner.width * ratio, height: inner.height),
-                                 xRadius: 2.6, yRadius: 2.6).fill()
-                }
-            }
-            // 枠線（最後に塗りの上からなぞるので境目が見えない）。
-            let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
-            outline.lineWidth = lineWidth
-            ink.setStroke()
-            outline.stroke()
             guard let percent else { return true }
+            // 残量バーは**薄塗り**（「バー濃色+ハロー版は数字が見づらい」との最終実機指摘で
+            // 薄塗り版へ戻す — 2026-12-20。バーの視認性は数字優先で捨てた）。
+            let inner = body.insetBy(dx: 2.6, dy: 2.6)
+            let ratio = CGFloat(min(100, max(0, percent))) / 100
+            if ratio > 0 {
+                NSColor.black.withAlphaComponent(0.22).setFill()
+                NSBezierPath(rect: CGRect(x: inner.minX, y: inner.minY,
+                                          width: inner.width * ratio, height: inner.height)).fill()
+            }
+            // パーセント数字（素描き・ハローなし）。「100」だけ 1 段小さいフォント。
             let text = "\(percent)" as NSString
             let font = NSFont.systemFont(ofSize: text.length >= 3 ? 10 : 11, weight: .bold)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
             let textSize = text.size(withAttributes: attrs)
-            let origin = CGPoint(x: body.midX - textSize.width / 2,
-                                 y: body.midY - textSize.height / 2 + 0.6)
-            // 下地ハロー: 数字より一回り大きい字形で描画先を「透明に抜く」。
-            // これにより濃い残量バーの上でも数字が背景色で浮いて読める。
-            // 縁の太さは +5（「もうちょい太く」実機指摘 2026-12-20）。3 桁は枠に
-            // 触れないよう +4 に落とす。
-            let haloFont = NSFont.systemFont(ofSize: font.pointSize + (text.length >= 3 ? 4 : 5),
-                                             weight: .black)
-            let halo: [NSAttributedString.Key: Any] = [.font: haloFont, .foregroundColor: NSColor.black]
-            let haloSize = text.size(withAttributes: halo)
-            let haloOrigin = CGPoint(x: origin.x - (haloSize.width - textSize.width) / 2,
-                                     y: origin.y - (haloSize.height - textSize.height) / 2)
-            let context = NSGraphicsContext.current
-            context?.compositingOperation = .clear
-            text.draw(at: haloOrigin, withAttributes: halo)
-            context?.compositingOperation = .sourceOver
-            text.draw(at: origin, withAttributes: attrs)
+            text.draw(at: CGPoint(x: body.midX - textSize.width / 2,
+                                  y: body.midY - textSize.height / 2 + 0.6),
+                      withAttributes: attrs)
             return true
         }
         image.isTemplate = true

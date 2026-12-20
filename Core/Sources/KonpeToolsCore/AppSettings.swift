@@ -187,7 +187,9 @@ extension AppSettings {
 
     /// バッテリー表示のフォールバックポーリング間隔（秒、M12）。主経路は IOPS 通知だが、
     /// Apple Silicon で通知が飛ぶ保証がないため保険として併設（`BatteryCenter` が使用）。
-    public static let defaultBatteryPollInterval: TimeInterval = 60
+    /// 60s だと充電開始の通知音から ⚡ 点灯まで最大 1 分遅れた（実測）ので 5s。
+    /// IORegistry 辞書 1 件の読み取りで、既存のクリップボード 0.5s ポーリングより安い。
+    public static let defaultBatteryPollInterval: TimeInterval = 5
 
     /// 履歴ファイル名（JSON 1 ファイル。D-4）。
     public static let historyFileName = "history.json"
