@@ -26,6 +26,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/plan-tiling-click-false-restore.md` — タイル後クリックだけで浮元サイズへ戻る誤発火の修正（M9）
 - `doc/plan-tiling-drag-restore-toggle.md` — ドラッグ時浮元サイズ復帰のオンオフチェックボックス（M10）
 - `doc/plan-debug-log-toggle.md` — ヘルプ タブのデバッグログスイッチ diag.log（M11）
+- `doc/plan-battery-menubar.md` — バッテリー稼働時間メニューバー表示（M12）
 
 > 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
 
@@ -50,6 +51,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M9 タイル後クリックだけで浮元サイズへ戻る誤発火の修正 | `doc/plan-tiling-click-false-restore.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。ドラッグ復帰の実測遷移（変位 171/495/265pt で確定→set→復帰完了・即時）と無操作 10s の誤発火なしを確認。真因 3 件はいずれも基準を実測着地値に変える収束 — 系譜は kb-window-tiling） |
 | M10 ドラッグ時浮元サイズ復帰のオンオフチェックボックス（設定ウィンドウ） | `doc/plan-tiling-drag-restore-toggle.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。タイルタブ下部チェック・既定 ON。実測で off=アームしない/on=復帰、切り替え即反映を確認） |
 | M11 ヘルプ タブのデバッグログスイッチ（diag.log） | `doc/plan-debug-log-toggle.md` / kb-window-tiling | 🚧（DiagLog を恒久化。ON 時だけ `~/Library/Application Support/KonpeTools/diag.log` に追記・既定 OFF。build-check 緑・swift test 緑。ユーザー実機確認待ち） |
+| M12 バッテリー稼働時間メニューバー表示（「メニューバー表示」トグル） | `doc/plan-battery-menubar.md` | 🚧（IOKit IOPS 通知駆動 + Core 純関数の表示規則。開発機は BatteryInstalled=No のため表示実機確認はバッテリー搭載機で必要） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

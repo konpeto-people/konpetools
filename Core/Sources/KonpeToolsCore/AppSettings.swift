@@ -18,6 +18,7 @@ public struct AppSettings: @unchecked Sendable {
         static let shortcutDisplay = "shortcutDisplay"
         static let tilingDragRestoreEnabled = "tilingDragRestoreEnabled"
         static let debugLogEnabled = "debugLogEnabled"
+        static let batteryMenuBarEnabled = "batteryMenuBarEnabled"
     }
 
     private let defaults: UserDefaults
@@ -97,6 +98,15 @@ public struct AppSettings: @unchecked Sendable {
         nonmutating set { defaults.set(newValue, forKey: Key.debugLogEnabled) }
     }
 
+    // MARK: - バッテリー稼働時間表示
+
+    /// バッテリー稼働時間をメニューバーに表示するか（メニュー「メニューバー表示」、M12）。
+    /// 既定 true。バッテリーが無い機械では値に関係なく非表示（`BatteryDisplay` が nil）。
+    public var batteryMenuBarEnabled: Bool {
+        get { (defaults.object(forKey: Key.batteryMenuBarEnabled) as? Bool) ?? Self.defaultBatteryMenuBarEnabled }
+        nonmutating set { defaults.set(newValue, forKey: Key.batteryMenuBarEnabled) }
+    }
+
     // MARK: - per-id ユーザー上書きショートカット（M6・タイル等。生値のみ — D-11）
 
     /// 機能ごとのユーザー設定ショートカット（生値 3 つ）。未設定なら nil（シェルが既定を使う）。
@@ -171,6 +181,9 @@ extension AppSettings {
 
     /// 診断ログ（diag.log）の既定値（M11）。通常は書かない。
     public static let defaultDebugLogEnabled = false
+
+    /// バッテリー稼働時間メニューバー表示の既定値（M12）。甜品として既定 ON。
+    public static let defaultBatteryMenuBarEnabled = true
 
     /// 履歴ファイル名（JSON 1 ファイル。D-4）。
     public static let historyFileName = "history.json"
