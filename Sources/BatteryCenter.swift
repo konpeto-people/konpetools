@@ -175,40 +175,52 @@ final class BatteryCenter: Utility, @unchecked Sendable {
     /// 電池マーク内にパーセントの数字を焼いたバッテリーアイコン（ユーザー要望 2026-12-20）。
     /// 数字入りバッテリーは SF Symbols に無いので**自作 template 画像**（tileDiagram と
     /// 同じ drawingHandler 方式。メニューバーの明暗に自動追従）。
-    /// 初版（16pt 台に 8pt の枠）は数字が全く読めなかったとの実機指摘 — 枠をメニューバー
-    /// 高さいっぱいに太くし、数字は太字 10-11pt にした。
-    /// 枠・+極は薄め、塗り（残量バー）はさらに薄くし、数字を濃く重ねて読ませる。
+    /// 改訂履歴: 初版（薄塗りバー＋素の数字）は「バーが見えない」実機指摘 — 公式風に見た目を
+    /// 寄せる（枠=濃い線・内側左から**濃い塗り**で残量、余白は空のまま）。数字は
+    /// 太字 10-11pt、**一回り大きい字形で背景を抜いてから**描くので濃い塗りの上でも読める。
     /// percent 不明は枠だけ描く。
     private static func icon(percent: Int?) -> NSImage? {
         let image = NSImage(size: NSSize(width: 34, height: 20), flipped: false) { _ in
             let body = CGRect(x: 1.5, y: 2.5, width: 26, height: 15)
-            let line = NSColor.black.withAlphaComponent(0.6)
+            let ink = NSColor.black.withAlphaComponent(0.85)
             let outline = NSBezierPath(roundedRect: body, xRadius: 4, yRadius: 4)
-            outline.lineWidth = 1.4
-            line.setStroke()
+            outline.lineWidth = 1.6
+            ink.setStroke()
             outline.stroke()
             // +極（右出っ張り）
-            line.setFill()
+            ink.setFill()
             NSBezierPath(roundedRect: CGRect(x: body.maxX + 1, y: body.midY - 2.5,
                                              width: 2.4, height: 5),
                          xRadius: 1.2, yRadius: 1.2).fill()
             guard let percent else { return true }
-            // 残量バー（内側の左から割合分）。数字の読みやすさ優先で薄塗り。
-            let inner = body.insetBy(dx: 2.6, dy: 2.6)
+            // 残量バー（内側の左から割合分・塗り潰し）。余白は塗らない = 公式風の
+            // 「見たまま残量」。塗り端は角丸で公式の充填キャップに寄せる。
+            let inner = body.insetBy(dx: 1.6, dy: 1.6)
             let ratio = CGFloat(min(100, max(0, percent))) / 100
             if ratio > 0 {
-                NSColor.black.withAlphaComponent(0.22).setFill()
-                NSBezierPath(rect: CGRect(x: inner.minX, y: inner.minY,
-                                          width: inner.width * ratio, height: inner.height)).fill()
+                ink.setFill()
+                NSBezierPath(roundedRect: CGRect(x: inner.minX, y: inner.minY,
+                                                 width: inner.width * ratio, height: inner.height),
+                             xRadius: 2, yRadius: 2).fill()
             }
-            // パーセント数字（中央寄せ）。「100」だけ 1 段小さいフォントで枠に収める。
             let text = "\(percent)" as NSString
             let font = NSFont.systemFont(ofSize: text.length >= 3 ? 10 : 11, weight: .bold)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
             let textSize = text.size(withAttributes: attrs)
-            text.draw(at: CGPoint(x: body.midX - textSize.width / 2,
-                                  y: body.midY - textSize.height / 2 + 0.6),
-                      withAttributes: attrs)
+            let origin = CGPoint(x: body.midX - textSize.width / 2,
+                                 y: body.midY - textSize.height / 2 + 0.6)
+            // 下地ハロー: 数字より一回り大きい字形で描画先を「透明に抜く」。
+            // これにより濃い残量バーの上でも数字が背景色で浮いて読める。
+            let haloFont = NSFont.systemFont(ofSize: font.pointSize + 3, weight: .black)
+            let halo: [NSAttributedString.Key: Any] = [.font: haloFont, .foregroundColor: NSColor.black]
+            let haloSize = text.size(withAttributes: halo)
+            let haloOrigin = CGPoint(x: origin.x - (haloSize.width - textSize.width) / 2,
+                                     y: origin.y - (haloSize.height - textSize.height) / 2)
+            let context = NSGraphicsContext.current
+            context?.compositingOperation = .clear
+            text.draw(at: haloOrigin, withAttributes: halo)
+            context?.compositingOperation = .sourceOver
+            text.draw(at: origin, withAttributes: attrs)
             return true
         }
         image.isTemplate = true
