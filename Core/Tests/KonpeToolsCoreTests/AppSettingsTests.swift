@@ -100,6 +100,13 @@ final class AppSettingsTests: XCTestCase {
         settings.tilingDragRestoreEnabled = false
         XCTAssertFalse(AppSettings(defaults: defaults).tilingDragRestoreEnabled, "off が保存・再読込で保持")
     }
+
+    func testDebugLog既定offと書き込み往復() {
+        XCTAssertFalse(AppSettings(defaults: defaults).debugLogEnabled, "既定 OFF（通常は書かない）")
+        let settings = AppSettings(defaults: defaults)
+        settings.debugLogEnabled = true
+        XCTAssertTrue(AppSettings(defaults: defaults).debugLogEnabled, "ON が保存・再読込で保持")
+    }
 }
 
 /// 設定からの上限その場反映（縮小時に尾を落として save するか）。

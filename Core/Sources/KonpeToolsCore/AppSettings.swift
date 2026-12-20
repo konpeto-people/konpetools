@@ -17,6 +17,7 @@ public struct AppSettings: @unchecked Sendable {
         static let shortcutModifiers = "shortcutModifiers"
         static let shortcutDisplay = "shortcutDisplay"
         static let tilingDragRestoreEnabled = "tilingDragRestoreEnabled"
+        static let debugLogEnabled = "debugLogEnabled"
     }
 
     private let defaults: UserDefaults
@@ -87,6 +88,13 @@ public struct AppSettings: @unchecked Sendable {
     public var tilingDragRestoreEnabled: Bool {
         get { (defaults.object(forKey: Key.tilingDragRestoreEnabled) as? Bool) ?? Self.defaultTilingDragRestoreEnabled }
         nonmutating set { defaults.set(newValue, forKey: Key.tilingDragRestoreEnabled) }
+    }
+
+    /// 診断ログ（diag.log）を書くか（設定 UI「ヘルプ」タブのデバッグスイッチ、M11）。
+    /// 既定 false。ON の間だけ `DiagLog` がファイルへ追記する。
+    public var debugLogEnabled: Bool {
+        get { (defaults.object(forKey: Key.debugLogEnabled) as? Bool) ?? Self.defaultDebugLogEnabled }
+        nonmutating set { defaults.set(newValue, forKey: Key.debugLogEnabled) }
     }
 
     // MARK: - per-id ユーザー上書きショートカット（M6・タイル等。生値のみ — D-11）
@@ -160,6 +168,9 @@ extension AppSettings {
 
     /// ドラッグ時浮元サイズ復帰の既定値（M10）。甜品として既定 ON。
     public static let defaultTilingDragRestoreEnabled = true
+
+    /// 診断ログ（diag.log）の既定値（M11）。通常は書かない。
+    public static let defaultDebugLogEnabled = false
 
     /// 履歴ファイル名（JSON 1 ファイル。D-4）。
     public static let historyFileName = "history.json"

@@ -41,6 +41,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private var tilingRecorders: [String: ShortcutRecorder] = [:]
     /// タブ「ヘルプ」の表示行（AppDelegate の helpLines を改行連結して写す）。
     private let helpLabel = NSTextField(wrappingLabelWithString: "")
+    /// デバッグログスイッチ（M11）。ON の間だけ diag.log に書く。
+    private let debugLogCheck = NSButton(checkboxWithTitle: "デバッグログを書く（diag.log）", target: nil, action: nil)
     private let settings: AppSettings
 
     init(settings: AppSettings) {
@@ -268,14 +270,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     /// タブ 3「ヘルプ」。ステータスメニューから移設したデバッグ表示（バージョン・モジュール・
-    /// 履歴件数・ホットキー）。操作は無く、`refreshFromSettings`（開くたび）で内容を更新する。
+    /// 履歴件数・ホットキー）。加えてデバッグログスイッチ（M11・ユーザー要望 2026-12-20）。
+    /// 表示行は `refreshFromSettings`（開くたび）で更新する。
     private func helpContent() -> NSView {
         helpLabel.font = .systemFont(ofSize: 12)
         helpLabel.textColor = .secondaryLabelColor
         helpLabel.setContentHuggingPriority(.defaultHigh, for: .vertical)
-        let stack = NSStackView(views: [helpLabel])
+        debugLogCheck.target = self
+        debugLogCheck.action = #selector(debugLogToggled)
+        let stack = NSStackView(views: [helpLabel, debugLogCheck])
         stack.orientation = .vertical
         stack.alignment = .leading
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
         helpLabel.widthAnchor.constraint(equalToConstant: 340).isActive = true  // wrapping に幅が必要
         return container(with: stack)
@@ -308,6 +314,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         stepper.integerValue = settings.maxHistoryCount
         autostartCheck.state = LaunchAgent.isInstalled ? .on : .off
         dragRestoreCheck.state = settings.tilingDragRestoreEnabled ? .on : .off
+        debugLogCheck.state = settings.debugLogEnabled ? .on : .off
         recorder.setDisplay(settings.shortcutDisplay ?? "")
         let displays = tilingDisplaysProvider?() ?? [:]
         for binding in TilingShortcuts.bindings {
@@ -362,6 +369,16 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             statusLabel.stringValue = "既定に戻せませんでした（既定キーが他機能に割当済みの可能性）"
         }
         refreshFromSettings()
+    }
+
+    /// デバッグログスイッチ切替（M11）。書き込み可否は `DiagLog` が呼ばれる度読むので
+    /// 即反映・追加の結線は不要。ファイルは消さない（残した方が後で読める）。
+    @objc private func debugLogToggled() {
+        let on = debugLogCheck.state == .on
+        settings.debugLogEnabled = on
+        statusLabel.stringValue = on
+            ? "デバッグログを \(DiagLog.fileURL.path) に書き始めます"
+            : "デバッグログを止めました（既存の diag.log はそのまま残ります）"
     }
 
     /// 「ドラッグ時に元のウインドウサイズに戻す」切替（M10）。書き込みのみで、
