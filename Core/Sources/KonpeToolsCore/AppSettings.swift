@@ -187,10 +187,11 @@ extension AppSettings {
 
     /// バッテリー表示のフォールバックポーリング間隔（秒、M12/M14）。主経路は IOPS 通知だが、
     /// Apple Silicon では通知がサードパーティに不達（M12 実測）なので実質このポーリングが
-    /// 表示ラグを決める。5s の時点充電中 ⚡ の遅れがユーザー体感でラグ（M14 指摘）のため、
-    /// クリップボード 0.5s の前例に合わせた。IORegistry 辞書 1 件の読み取りは
+    /// 表示ラグを決める。5s の時点充電中 ⚡ の遅れがユーザー体感でラグ（M14 指摘）のため
+    /// 0.5s まで下げたが、M15 完了後の実機運用で「もう少し長くできる」との要望により 1s に
+    /// 緩和（ラグ ≤1s で体感ラグなし・ウェイクアップ半減）。IORegistry 辞書 1 件の読み取りは
     /// クリップボードポーリングより安い（kb-battery-menubar 実測）。
-    public static let defaultBatteryPollInterval: TimeInterval = 0.5
+    public static let defaultBatteryPollInterval: TimeInterval = 1
 
     /// 「最大容量」のシステム情報直接取得の間隔（秒、M13）。Apple の表示値は内部平滑化で
     /// ほぼ動かず、取得に `system_profiler` のプロセス起動（数百 ms 〜 数秒）が要るため
