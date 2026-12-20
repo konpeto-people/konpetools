@@ -54,11 +54,9 @@ final class TilingCenter: Utility, @unchecked Sendable {
     private var dragWatchTimer: Timer?
     /// 直近ティックの実測 origin（ティック間の移動検出用）。nil = 未サンプリング。
     private var lastWatchedOrigin: CGPoint?
-    /// 直近静止時の origin。ドラッグ確定判定の「累計変位」基準で、未確定・静止中に受け直す。
+    /// 直近静止時の origin。ドラッグ確定判定「累計変位 >24pt」の基準で、静止中に受け直す。
     private var anchorOrigin: CGPoint?
-    /// 「今ティック ≥2pt 動いた」の連続数。ドラッグ確定（2 以上）の発火判定に使う。
-    private var movedTicks = 0
-    /// ドラッグ確定済み（連続移動 + 基準から 10pt 超変位）。確定前はサイズに一切触らない。
+    /// ドラッグ確定済み（静止基準から累計変位 >24pt）。確定前はサイズに一切触らない。
     private var dragConfirmed = false
     /// 確定後の「位置が据わった」連続ティック数。フォールバック（ドロップ時フル復元）の発火判定に使う。
     private var dragSettleTicks = 0
@@ -117,7 +115,6 @@ final class TilingCenter: Utility, @unchecked Sendable {
         // 監視状態は毎回リセット（再タイルでは基準位置が変わる。タイマー継続中でも必須）。
         lastWatchedOrigin = nil
         anchorOrigin = nil
-        movedTicks = 0
         dragConfirmed = false
         dragSettleTicks = 0
         liveResizeTries = 0
@@ -135,8 +132,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
     }
 
     /// ドラッグ監視。**保存したタイル窓そのもの**の枠を読み、
-    /// 「ティック間の移動が 2 ティック以上連続し、かつ静止基準から累計 10pt 超変位」した
-    /// ときだけドラッグと確定して、サイズだけ浮元へ戻す（位置はドラッグ側に譲る）。
+    /// 「静止基準点からの累計変位 >24pt」をドラッグと確定して、サイズだけ浮元へ戻す
+    /// （位置はドラッグ側に譲る）。着地後の検出（速いドラッグ）も拾う。
     ///
     /// 実機バグ修正（2026-12-20・doc/kb-window-tiling.md）: 旧方式は「フォーカス窓の
     /// 実位置 vs 目標矩形のズレ」でドラッグを判定していたため、
@@ -183,21 +180,21 @@ final class TilingCenter: Utility, @unchecked Sendable {
             return
         }
         lastWatchedOrigin = frame.origin
-        // ponytail: ティック間 2pt / 連続 2 ティック / 累計 10pt は実測なき既定値。
-        // クリック揺さぶりで誤発火・遅ドラッグで不発が出たらこの 3 つを調整する。
+        // ponytail: 2pt（移動見なし）/ 24pt（ドラッグ確定変位）は実測なき既定値。
+        // クリックでまだ誤発火するなら 24 を上げる／小さなドラッグで不発なら下げる。
         let movedNow = hypot(frame.minX - last.x, frame.minY - last.y) >= 2
 
         if !dragConfirmed {
-            if movedNow {
-                movedTicks += 1
-            } else {
-                movedTicks = 0
+            if !movedNow {
                 anchorOrigin = frame.origin  // 静止 = 基準を受け直す（クリック微動・自己調整の吸収）
             }
-            // 連続移動 + 基準からの変位で初めてドラッグ確定。単発ドリフトはここで消える。
-            guard movedTicks >= 2,
-                  let anchor = anchorOrigin,
-                  hypot(frame.minX - anchor.x, frame.minY - anchor.y) > 10 else { return }
+            // ドラッグ確定 = 静止基準点からの**累計変位 >24pt**。移動ティックの
+            // 連続性は要求しない — 実ドラッグは 2 サンプル（0.2s）以内で終わることが
+            // 多く、連続要求だと着地後に永遠に確定せず戻らない（実機報告 2026-12-20）。
+            // 着地済みでも変位が大到着ならドラッグ確定で即復帰させる。
+            // クリック揺れ・アプリ自己調整の一発 ≤10pt 級は閾値未満で取りこぼす。
+            guard let anchor = anchorOrigin,
+                  hypot(frame.minX - anchor.x, frame.minY - anchor.y) > 24 else { return }
             dragConfirmed = true
         }
 
@@ -239,7 +236,6 @@ final class TilingCenter: Utility, @unchecked Sendable {
         stopDragWatch()
         lastWatchedOrigin = nil
         anchorOrigin = nil
-        movedTicks = 0
         dragConfirmed = false
         dragSettleTicks = 0
         liveResizeTries = 0
