@@ -23,6 +23,9 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-text-lang.md` — 文章への中国語混入の実態と修正技法（Unicode エスケープ置換・語彙スキャン）
 - `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14・進行中）
 - `doc/plan-tiling-half-cycle.md` — 半分タイルの画面間巡回（⌘←/→ 連打でディスプレイ移動）
+- `doc/plan-tiling-click-false-restore.md` — タイル後クリックだけで浮元サイズへ戻る誤発火の修正（M9）
+- `doc/plan-tiling-drag-restore-toggle.md` — ドラッグ時浮元サイズ復帰のオンオフチェックボックス（M10）
+- `doc/plan-debug-log-toggle.md` — ヘルプ タブのデバッグログスイッチ diag.log（M11）
 
 > 完了済み plan md は 2026-12-19 に知見を `kb-*.md` へ移管して削除した（原本は git 履歴）。
 
@@ -44,6 +47,9 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | R4 UI・コメント・doc の日本語修正（language-rules-jp） | kb-text-lang | ✅（2026-12-19 ユーザー確認 OK。混入をコード側 12 箇所・doc 側 7 箇所修正、再スキャン 0 件・検証緑。UI 文字列の変更はゼロ） |
 | M7 タイル 1/3・2/3 とメニューバー グラフィカルタイルサブメニュー | D-15 / kb-menu-icons / kb-settings-ui / kb-window-tiling / kb-hotkey-recorder | ✅（2026-12-19 ユーザー実機確認 OK。1/3・2/3 の 5 タイル（既定キーなし）、メニュー最上位＋「その他…」の間取りミニ図、設定ヘルプタブ、タイルタブの GridView ぞろえ・スクロールバー常時表示まで。アイコン空白の真因は macOS 27 SDK の既定隠し＝kb-menu-icons） |
 | M8 半分タイルの画面間巡回（⌘←/→ 連打でメイン右→サブ左/右→メイン左と周回） | `doc/plan-tiling-half-cycle.md` | ✅（2026-12-19 ユーザー実機確認 OK。周回・逆行・巡回外フォールバック・⌃⌥⇧←/→ 削除（代替）・巡回後のドラッグ浮元復帰まで通過） |
+| M9 タイル後クリックだけで浮元サイズへ戻る誤発火の修正 | `doc/plan-tiling-click-false-restore.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。ドラッグ復帰の実測遷移（変位 171/495/265pt で確定→set→復帰完了・即時）と無操作 10s の誤発火なしを確認。真因 3 件はいずれも基準を実測着地値に変える収束 — 系譜は kb-window-tiling） |
+| M10 ドラッグ時浮元サイズ復帰のオンオフチェックボックス（設定ウィンドウ） | `doc/plan-tiling-drag-restore-toggle.md` / kb-window-tiling | ✅（2026-12-20 ユーザー実機確認 OK。タイルタブ下部チェック・既定 ON。実測で off=アームしない/on=復帰、切り替え即反映を確認） |
+| M11 ヘルプ タブのデバッグログスイッチ（diag.log） | `doc/plan-debug-log-toggle.md` / kb-window-tiling | 🚧（DiagLog を恒久化。ON 時だけ `~/Library/Application Support/KonpeTools/diag.log` に追記・既定 OFF。build-check 緑・swift test 緑。ユーザー実機確認待ち） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

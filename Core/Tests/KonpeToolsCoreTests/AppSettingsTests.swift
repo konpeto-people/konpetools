@@ -93,6 +93,20 @@ final class AppSettingsTests: XCTestCase {
         defaults.removeObject(forKey: "shortcut.tile-left.display")
         XCTAssertNil(AppSettings(defaults: defaults).userShortcut(id: "tile-left"), "表示欠けは設定済みと見なさない")
     }
+
+    func testTilingDragRestore既定trueと書き込み往復() {
+        XCTAssertTrue(AppSettings(defaults: defaults).tilingDragRestoreEnabled, "既定は ON（甜品）")
+        let settings = AppSettings(defaults: defaults)
+        settings.tilingDragRestoreEnabled = false
+        XCTAssertFalse(AppSettings(defaults: defaults).tilingDragRestoreEnabled, "off が保存・再読込で保持")
+    }
+
+    func testDebugLog既定offと書き込み往復() {
+        XCTAssertFalse(AppSettings(defaults: defaults).debugLogEnabled, "既定 OFF（通常は書かない）")
+        let settings = AppSettings(defaults: defaults)
+        settings.debugLogEnabled = true
+        XCTAssertTrue(AppSettings(defaults: defaults).debugLogEnabled, "ON が保存・再読込で保持")
+    }
 }
 
 /// 設定からの上限その場反映（縮小時に尾を落として save するか）。
