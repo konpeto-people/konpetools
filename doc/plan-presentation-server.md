@@ -1,0 +1,89 @@
+# 計画: プレゼンツール（LT-System）サーバ実装と同居統合（M17・D-16/D-17/D-18）
+
+**仕様書の位置づけ**: LT-System `doc/plan-swift-menubar.md`（P23・2026-12-21 確定）が
+サーバ側の仕様書。HTTP/1.1 の切り方・SSE ワイヤフォーマット・認可の 404 同型・
+delivers 7 分岐・検証文言など**詳細は P23 を正とし、ここには KonpeTools への
+マッピングと差分だけ書く**。リポジトリ同居（フロント・成果物・検査器）は
+`doc/plan-lt-port.md`（フェーズ A）が済んでいる前提。
+
+## P23（単体 `lts.app` 前提）→ KonpeTools（単一アプリ）の差分マッピング
+
+| P23 の形 | KonpeTools での形 | 理由 |
+|---|---|---|
+| 別アプリ `lts.app`（MenuBarExtra + popover） | **KonpeTools の Utility モジュール**。既存 NSStatusItem メニューに「プレゼンツール起動」トグル + 稼働時項目を追加。設定は**設定ウィンドウの新タブ** | D-9（1 アプリ集約）/ D-18。TCC・ファイアウォール許可・LaunchAgent が 1 セットで済む |
+| `MenuBarExtra(.window)` popover（SwiftUI） | **不採用**。メニュー項目化（参加者 URL コピー・司会画面を開く・funnel 開閉・続きを再開・保存）。**URL/QR の完全体は司会画面のモーダルが唯一の面**（★QR 拡大は既に実装済み）。メニューに QR を重複実装しない | D-3（AppKit 固定）・P20 の「ボタン 2 個病」教訓 |
+| `apps/menubar/` SwiftPM 実行ファイル + `scripts/build-app.sh` | `Core/Sources/KonpeToolsCore/`（LTCore 相当）+ `Sources/`（LTServer・UI 相当、同期グループ）。ビルドは既存 `scripts/build.sh` のみ | 二重のビルド系を作らない。`swift test --package-path Core` が唯一のテスト口 |
+| 終了時保存の終了経路 3 つ（SIGTERM・メニュー・applicationShouldTerminate） | 同じ 3 経路 + **トグル OFF** を加えた 1 関数集約。多重発火ガード `closing` | LSUIElement 常駐でも SIGTERM/終了は来る。加えて**クラッシュ時は funnel が開いたまま残る**ので、funnel 開試行を UserDefaults に残し次回起動時に赤警告（P23 §7.2 の app 版強化） |
+| 起動ブロック（tty のとき stdout） | 維持。加えて **`--lt-serve` ヘッドレスモード**（メニュー UI なしでサーバのみ）。`check:start` の `CHECK_BIN` とデバッグ裏口は `.app/Contents/MacOS/KonpeTools --lt-serve` を叩く | 単一アプリなので検査が「lts 単体実行」ができない。同じ契約を守る入口を作る |
+| 既定保存先 `~/Library/Application Support/LTSystem/` | `~/Library/Application Support/KonpeTools/presentation/autosave.json`（**既定値は Core に集約**・散在リテラル禁止） | agents.md 規約 |
+| スリープ対策を常時 | **トグル ON 期間だけ** `IOPMAssertion ×2` + `beginActivity(.latencyCritical)`。OFF で解除 | KonpeTools は常駐甜品。プレゼンしていない時に会場 Mac を眠らせない理由がない |
+| `THIRD-PARTY-NOTICES.md`（lts.zip 用） | `Resources/THIRD-PARTY-NOTICES.md` を .app に同梱。**KonpeTools の zip 配布（R1/R6・repo public）で react 系 MIT の表記は必須になった** | D-17。同梱物が増えたときの表記口もここで固定 |
+| 環境変数（PORT / AUTOSAVE / PUBLIC_BASE_URL 等） | env 上書きは**検査互換のため維持**（env > 設定 > Core 既定）。運用者の設定は**プレゼンツールタブ**（ポート・base URL・funnel・autosave・自動で司会を開く・レート制限） | ユーザー方針「オプションは全部設定画面のタブ」。env は検査・上級者用に残す |
+
+## 配置（D-7 の境界）
+
+```
+Core（AppKit/ネットワーク非 import・swift test で検証）
+├─ PresentationModels.swift     … Session/Topic/Item/Onair/Control/Share/Snapshot + Codable（JSON キーは shared/index.ts と一致必須・P23 §1.1）
+├─ PresentationValidate.swift   … line() 1 本 + LIMITS。grapheme 数え・エラー文言ごと移植（P23 §1.2）
+├─ PresentationState.swift      … emit/relay/framesSince + 変更関数一式 + toSnapshot/fromSnapshot。**関数名は仕様書なのでリネームしない**（P23 §1.3）
+├─ PresentationAuth.swift       … roleOf・定数時間比較（XOR 畳み込み自前）（P23 §1.4）
+├─ PresentationQR.swift         … QR 行列（[[Bool]]）を受け取る**SVG 文字列生成のみ**（純粋。生成自体はシェル）
+├─ PresentationSettings.swift   … タブのオプション群（AppSettings の生値保持・clamp・既定値集約）
+└─ Tests: state.test.ts + shared/index.test.ts の 1:1 ポート + snapshot golden（TS 実出力を読み込ませる）
+
+Sources（シェル: OS 統合・UI）
+├─ PresentationModule.swift     … Utility 実装（id `presentation`）。メニュー出稿 + 設定タブ出稿 + ライフサイクル（トグル→サーバ start/stop→アサーション張替）
+├─ PresentationServer.swift     … NWListener + 自作 HTTP/1.1（keep-alive なし・404 同型・ヘッダ 8KB・body 4096/32768）（P23 §2）
+├─ PresentationRouter.swift     … (method, pattern, roles) テーブル。split("/") だけで素片を取る（P23 §2.2）
+├─ PresentationSSE.swift        … chunked frame・heartbeat 20s・relay 無 id・delivers 7 分岐（P23 §3）
+├─ PresentationStatic.swift     … Bundle の PresentationWeb 3 個 + WEB_DIST 上書き + gzip（Compression）（P23 §4.4）
+├─ PresentationQRImage.swift    … CIQRCodeGenerator → 行列 →（SVG 文字列は Core へ／NSImage はシェル）（P23 §4.3）
+└─ PresentationSystem.swift     … tailscale 探索順・open・LAN IP（getifaddrs）・IOPM/ION、起動ブロック printf（P23 §4.1/§4.2/§7）
+```
+
+**スレッドモデル**: P23 どおり**直列 dispatch queue 1 本**（ロック禁止）。メニュー更新・
+ラベルの状態点だけはメインスレッドへ hop。前提は「参加者 30 台 + 上映 + 司会」。
+
+## フェーズと完了条件（各フェーズ末に緑）
+
+- **P-A（S0 spike・~1 日）ゲート**: NWListener 最小 HTTP（healthz+静的+SSE）で現フロント
+  3 画面が動き、funnel を 30 分無音で通す。CIQRCodeGenerator の行列抽出（extent==モジュール数）。
+  App Nap 30 分 heartbeat。**初回 listen のファイアウォール/ローカルネットワーク許可の実測**
+  （正式署名の KonpeTools で）。結果は `doc/kb-presentation.md` に追記して確定。崩れたら撤退案（P23 §9）
+- **P-B（S1 LTCore）**: Core の Presentation* + XCTest 全ケース緑 + snapshot golden。`swift test` 緑
+- **P-C（S2 API）**: シェルの Server/Router/SSE/Static/QR。トグルは仮置きで起動可能にする。
+  `scripts/lt-check/check-api.sh` **168 項目緑**（QR byte 一致 1 項目のみ `check-qr-decode`（Vision 復号）に差し替え）
+- **P-D（S3 ライフサイクル）**: base 解決・funnel・autosave/resume・終了 1 経路（+トグル OFF）・
+  起動ブロック・`--lt-serve`。**`check:start` 50 項目緑** + **interop 往復**（TS→Swift resume・Swift→TS）
+- **P-E（S4 統合 UI）**: メニュー項目化 + **プレゼンツール設定タブ** + 司会画面 localhost 自動 open。
+  `check:browser` を Swift サーバに対して緑。 THIRD-PARTY-NOTICES.md 同梱
+- **P-F（S5 実働・切替）**: 当日相当 1 座談会を KonpeTools で通す（load.ts・30 分共有・字幕込み・
+  SSE drift ±300ms）→ LT-System の TS サーバ退役・**LT-System リポジトリアーカイブ**。
+  知見の写し残しを `kb-presentation.md` に最終反映
+
+✅ はユーザー実機確認 OK を受けてから（progress-flow）。
+
+## リスク
+
+- **会場 Mac と deployment target**: konpetools は **macOS 15.0 固定**。P23 は「会場 Mac は全部 14」
+  と想定していた。**会場 Mac が 15+ か要確認**。14 しかないと「会場に置く道具」は成立しない
+  （bun 版 `lts` の並行運用がフォールバックになる）。P-A までに確認
+- **ポート 8787 競合**: bun 版 `lts` や他アプリとの衝突。トグルはバインド失敗を赤で出す
+  （HotKeyCenter の failedIDs と同じ発想）。設定タブでポート変更可
+- **クラッシュ時 funnel 取り残し**: 唯一の公共安全側。終了 1 経路を通らない死亡経路は
+  「開いた試行」の永続フラグ + 次回起動時赤警告 + `tailscale funnel --reset` 手順表示で受ける
+- **初回ファイアウォール/ローカルネットワーク許可**: 正式署名 + 安定 bundle ID で 1 回許可は
+  永続する見込み（D-16 の利点）。実測して手順を README に書く（S0-4 相当）
+- **Core 境界（D-7）**: NWListener/CoreImage はシェル側のみ。Core は行列と SVG 文字列しか知らない。
+  「LTServer を Core に入れたい」欲が出たら却下して記録する
+- **XCTest 移植の取りこぼし**: P23 §6 の interop（同一 fixture で TS/Swift 同出力）で受ける。
+  `bun test` は TS サーバ退役まで併走
+- **表記漏れ**: react 系 MIT を THIRD-PARTY-NOTICES.md に入れないまま zip 配布しない
+  （P-E の完了条件に明記済み）
+
+## 参照
+
+- LT-System `doc/plan-swift-menubar.md`（P23）= サーバ仕様の正
+- LT-System `doc/kb-auth-url-token.md` / `kb-start-script.md` / `kb-tailscale-funnel.md`（P23 §11 のとおり Swift 版でもそのまま効く。フェーズ A で `doc/kb-presentation.md` に写す）
+- `doc/plan-lt-port.md`（フェーズ A・同居）/ D-16 / D-17 / D-18
