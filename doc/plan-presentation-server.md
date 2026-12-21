@@ -47,15 +47,21 @@ Sources（シェル: OS 統合・UI）
 
 ## フェーズと完了条件（各フェーズ末に緑）
 
-- **P-A（S0 spike・~1 日）ゲート**: NWListener 最小 HTTP（healthz+静的+SSE）で現フロント
-  3 画面が動き、funnel を 30 分無音で通す。CIQRCodeGenerator の行列抽出（extent==モジュール数）。
-  App Nap 30 分 heartbeat。**初回 listen のファイアウォール/ローカルネットワーク許可の実測**
-  （正式署名の KonpeTools で）。結果は `doc/kb-presentation.md` に追記して確定。崩れたら撤退案（P23 §9）
+**S0 spike は作らない（ユーザー決定 2026-12-22）**。設計を変えるほど安い QR 行列計測は
+実施済み（`kb-presentation.md` §7・PASS）。funnel / App Nap / 初回許可は「実物でしか忠実に
+測れない」ので、対応フェーズで**実装した実サーバ**で測る（spike は作って測る対象をズラす）。
+
+- **P-A（設計ゲート）— 済**: QR 行列 extent を実測（1 extent=1px=1モジュール・quiet zone 内蔵、
+  PNG 撤退案は不要と確定 → `kb-presentation.md` §7）。会場 Mac は macOS 15+ 確認済み（下記リスク）。
+  NWListener 最小 HTTP の「3 画面が動くか」は P-C に畳む（最小 HTTP が実装本体とほぼ同じ）
 - **P-B（S1 LTCore）**: Core の Presentation* + XCTest 全ケース緑 + snapshot golden。`swift test` 緑
 - **P-C（S2 API）**: シェルの Server/Router/SSE/Static/QR。トグルは仮置きで起動可能にする。
-  `scripts/lt-check/check-api.sh` **168 項目緑**（QR byte 一致 1 項目のみ `check-qr-decode`（Vision 復号）に差し替え）
+  `scripts/lt-check/check-api.sh` **176 項目緑**（QR byte 一致 1 項目のみ `check-qr-decode`（Vision 復号）に差し替え）。
+  ここで**初回 listen のアプリファイアウォール/ローカルネットワーク許可**を正式署名ビルドで実測
+  （`--lt-serve` があれば GUI で叩ける。結果と手順を README へ）
 - **P-D（S3 ライフサイクル）**: base 解決・funnel・autosave/resume・終了 1 経路（+トグル OFF）・
-  起動ブロック・`--lt-serve`。**`check:start` 50 項目緑** + **interop 往復**（TS→Swift resume・Swift→TS）
+  起動ブロック・`--lt-serve`。**`check:start` 50 項目緑** + **interop 往復**（TS→Swift resume・Swift→TS）。
+  **実 funnel 越し 30 分無音 SSE 生存**と**App Nap 30 分 heartbeat**をここで実測（実サーバが唯一の正直な測定器）
 - **P-E（S4 統合 UI）**: メニュー項目化 + **プレゼンツール設定タブ** + 司会画面 localhost 自動 open。
   `check:browser` を Swift サーバに対して緑。 THIRD-PARTY-NOTICES.md 同梱
 - **P-F（S5 実働・切替）**: 当日相当 1 座談会を KonpeTools で通す（load.ts・30 分共有・字幕込み・
@@ -66,9 +72,8 @@ Sources（シェル: OS 統合・UI）
 
 ## リスク
 
-- **会場 Mac と deployment target**: konpetools は **macOS 15.0 固定**。P23 は「会場 Mac は全部 14」
-  と想定していた。**会場 Mac が 15+ か要確認**。14 しかないと「会場に置く道具」は成立しない
-  （bun 版 `lts` の並行運用がフォールバックになる）。P-A までに確認
+- **会場 Mac と deployment target**: konpetools は **macOS 15.0 固定**。ユーザー確認済み（2026-12-22
+  「15.0 でよい」）→ **リスク解消**。P23 の「会場 Mac は全部 14」想定は起用側が 15+ なので問題ない
 - **ポート 8787 競合**: bun 版 `lts` や他アプリとの衝突。トグルはバインド失敗を赤で出す
   （HotKeyCenter の failedIDs と同じ発想）。設定タブでポート変更可
 - **クラッシュ時 funnel 取り残し**: 唯一の公共安全側。終了 1 経路を通らない死亡経路は
