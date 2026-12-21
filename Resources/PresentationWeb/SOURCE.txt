@@ -1,0 +1,6 @@
+LT-System apps/web + packages/shared からのビルド成果物（触手工事不要）
+
+source repo : ~/github/LT-System (git@github.com:konpeto-people/LT-System)
+source commit: 765ebd2b4e206112e903ae4a5cfd2c85517cef0e
+build        : cd Web/presentation && bun install && STABLE_ASSET_NAMES=1 bun run build
+sync         : dist/{index.html,assets/index.js,assets/index.css} をここへコピーし、上の commit を更新する（plan-lt-port.md 手順2）

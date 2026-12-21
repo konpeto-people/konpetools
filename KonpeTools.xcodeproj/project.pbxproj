@@ -8,10 +8,12 @@
 
 /* Begin PBXBuildFile section */
 		BB0000000000000000000010 /* KonpeToolsCore in Frameworks */ = {isa = PBXBuildFile; productRef = BB0000000000000000000012 /* KonpeToolsCore */; };
+		BB0000000000000000000014 /* PresentationWeb in Resources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000013 /* PresentationWeb */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		BB0000000000000000000001 /* KonpeTools.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = KonpeTools.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000000000000000000013 /* PresentationWeb */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Resources/PresentationWeb; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -34,6 +36,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000000000000000000002 /* Sources */,
+				BB0000000000000000000013 /* PresentationWeb */,
 				BB0000000000000000000006 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -115,6 +118,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB0000000000000000000014 /* PresentationWeb in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
