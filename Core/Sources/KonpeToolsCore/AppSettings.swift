@@ -198,6 +198,10 @@ extension AppSettings {
     /// 残量ポーリングとは別に長く取る（`BatteryCenter` が使用）。
     public static let defaultBatteryHealthRefreshInterval: TimeInterval = 600
 
+    /// アップデート確認ポーリング間隔（秒、R6）。1 日 1 回 + メニュー手動確認。
+    /// 認証なし GitHub API の rate limit（60/h/IP）に対して桁違いに余裕のある頻度。
+    public static let defaultUpdateCheckInterval: TimeInterval = 24 * 60 * 60
+
     /// 履歴ファイル名（JSON 1 ファイル。D-4）。
     public static let historyFileName = "history.json"
 

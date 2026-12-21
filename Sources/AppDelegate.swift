@@ -88,13 +88,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var settingsWindow = SettingsWindow(settings: settings)
     private lazy var tiling = TilingCenter()
     private lazy var battery = BatteryCenter(settings: settings)
+    private lazy var updater = Updater()
     private let hotKeys = HotKeyCenter.shared
 
     /// 現在登録中のホットキー表示（ホットキー衝突時にもそのまま見せる）。
     private var hotkeyDisplay = HistoryToggleShortcut.display
 
     /// 登録済みモジュール。`Utility` として出稿された機能をここに積む。
-    private var utilities: [any Utility] { [historyModule, tiling, battery] }
+    /// `updater` は設定タブを出さないが、モジュール登録の規約どおりここ数に含める
+    /// （ヘルプタブの「モジュール: N 件」の実態と一致させる）。
+    private var utilities: [any Utility] { [historyModule, tiling, battery, updater] }
 
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -146,12 +149,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             withTitle: pastePermissionTitle,
             action: #selector(openPastePermissionSettings), keyEquivalent: ""
         )
+        // 自己アップデートの手動確認（R6）。自動確認（1 日 1 回）は Updater 内部。
+        menu.addItem(withTitle: "アップデートを確認…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
 
         historyModule.start()
         battery.start()
+        updater.start()
         applyInitialHotkey()
         applyTilingHotkeys()
     }
@@ -469,6 +475,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// 更新確認の手動発火（R6）。結果・失敗ともに Updater がダイアログで答える。
+    @objc private func checkForUpdates() {
+        updater.checkFromMenu()
     }
 
     @objc private func openSettings() {

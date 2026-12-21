@@ -25,7 +25,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/plan-debug-log-toggle.md` — ヘルプ タブのデバッグログスイッチ diag.log（M11）
 - `doc/kb-battery-menubar.md` — バッテリー情報取得の落とし穴（**Apple Silicon で IOPS が空**・BatteryInstalled 判定）
 - `doc/plan-battery-menu-info.md` — バッテリークリックメニューの計画（最大容量・充電 W・M13）
-- `doc/plan-tile-settle-drag-misfire.md` — タイル直後の自己収束移動をドラッグと誤認する誤復帰の修正計画（M16）
+- `doc/feasibility-self-update.md` — GitHub Release zip 感知の自己アップデート調査（**可能・障害は repo private のみ**。PAT か public 化が分岐）
 
 > 完了済み plan md は知見を `kb-*.md` へ移管して都度削除する（2026-12-19・12-20 バッチ実施、
 > 原本は git 履歴）。
@@ -55,8 +55,8 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M13 バッテリーメニューバークリックメニュー（最大容量 %・充電中ワット数） | `doc/plan-battery-menu-info.md` / kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。メニュー表示・最大容量がシステム情報と一致（system_profiler 直接取得）・充電 W 表示まで。87% vs 92% の切り分けと方針切替の経緯は kb-battery-menubar。残課題の ⚡ ラグは M14） |
 | M14 充電中 ⚡ の表示ラグ改善（ポーリング 0.5s 化 + 無変化時の再描画ガード） | `doc/plan-battery-menu-info.md`（追記）/ kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。その後の実機運用で「間隔はもう少し長くできる」との要望により 1s へ緩和（ラグ ≤1s・ウェイクアップ半減）。無変化時再描画ガードは維持） |
 | M15 接続直後に ⚡ が出ない谷間の修正（AC 接続・満タン未満で ⚡） | `doc/plan-battery-menu-info.md`（追記 3）/ kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。接続直後の谷間に ⚡ が出ることを確認） |
-| M16 タイル直後の自己収束移動をドラッグと誤認する誤復帰の修正（下 1/4 の縦が大きい） | `doc/plan-tile-settle-drag-misfire.md` / kb-window-tiling | ✅（2026-12-21 ユーザー実機確認 OK。下 1/4 直貼り・上経由・半分・最大化↔復元・ドラッグ浮元復帰すべて正常。真因: 自己セットの収束引き戻しを変位ゲートがドラッグ誤認。系譜は kb-window-tiling） |
 | R5 常駐負荷実測の更新（v0.3.0・`scripts/measure-load.sh` 追加） | `doc/plan-measure-load.md` / kb-residency | ✅（2026-12-20 ユーザー実測 OK。Release 0.3.0 全モジュール ON: CPU アイドル avg 0.03%/max 0.85%、コピー流入 avg 0.35%/max 0.97%、Footprint 12MB・RSS 44〜45MB 横ばい。コピー位はユーザーが GUI ターミナルで `measure-load.sh --copy` 実行。pbcopy 不達の落とし穴は kb-residency） |
+| R6 自己アップデート（GitHub Release zip 感知 → 署名検証 → 差し替え → 再起動） | `doc/plan-self-update.md` / feasibility-self-update | ✅（2026-12-21 ユーザー実機確認 OK「とてもよい」。①メニュー手動確認で「最新です」②`MARKETING_VERSION=0.3.0` 装いビルドで v0.4.0 への更新フル経路 — 検出→確認→ダウンロード→検証→mv 差し替え→再起動、TCC 権限維持を実測。swift test 51 緑・build-check 緑） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る
