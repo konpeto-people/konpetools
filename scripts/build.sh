@@ -6,7 +6,9 @@
 set -e
 cd "$(dirname "$0")/.."
 CONFIG="${1:-Debug}"
-xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration "$CONFIG" -derivedDataPath build build
+# 検証用に env で版数を上書きできる（例: MARKETING_VERSION=0.3.0 ./scripts/build.sh Release
+# → 古い版数を装うビルドで自己アップデートのフル経路を試す。通常は指定しない = pbxproj の版数）
+xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration "$CONFIG" -derivedDataPath build build ${MARKETING_VERSION:+"MARKETING_VERSION=$MARKETING_VERSION"}
 APP="build/Build/Products/$CONFIG/KonpeTools.app"
 codesign -dv "$APP" 2>&1 | grep -E "Identifier=|TeamIdentifier"
 codesign --verify --strict "$APP"
