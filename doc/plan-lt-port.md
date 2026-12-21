@@ -53,11 +53,11 @@
 
 ## 完了条件
 
-- [ ] `Web/presentation` で `bun run build` 緑（STABLE_ASSET_NAMES で 3 個・名前固定）
-- [ ] build-check 緑。成果物 .app の `Contents/Resources/PresentationWeb/` に 3 個が構造付きで入ることを確認
-- [ ] `swift test --package-path Core` 緑（本フェーズは Core 変更なし。回帰確認）
-- [ ] `scripts/lt-check/check-api.sh` が bun サーバに向けて流れて通る（検査器移植の検証）
-- [ ] `doc/kb-presentation.md` 作成 + PROGRESS 登記
+- [x] `Web/presentation` で `bun run build` 緑（STABLE_ASSET_NAMES で 3 個・名前固定）
+- [x] build-check 緑。成果物 .app の `Contents/Resources/PresentationWeb/` に 3 個が構造付きで入ることを確認（folder reference で配線）
+- [x] `swift test --package-path Core` 緑（本フェーズは Core 変更なし。回帰確認）
+- [x] `scripts/lt-check/check-api.sh` が bun サーバに向けて流れて通る（検査器移植の検証: pass=176 fail=0。`check-start.ts` も pass=50 skip=1 fail=0）
+- [x] `doc/kb-presentation.md` 作成 + PROGRESS 登記
 - [ ] ✅ はユーザー実機確認 OK を受けてから（progress-flow）
 
 ## リスク・スコープ外

@@ -26,6 +26,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-battery-menubar.md` — バッテリー情報取得の落とし穴（**Apple Silicon で IOPS が空**・BatteryInstalled 判定）
 - `doc/plan-battery-menu-info.md` — バッテリークリックメニューの計画（最大容量・充電 W・M13）
 - `doc/feasibility-self-update.md` — GitHub Release zip 感知の自己アップデート調査（**可能・障害は repo private のみ**。PAT か public 化が分岐）
+- `doc/kb-presentation.md` — プレゼンツール（LT-System 移植）で Swift 実装に効く知見の集約（認可/SSE/funnel/終了/env）
 - `doc/plan-lt-port.md` — LT-System 移植フェーズ A（リポジトリ同居・D-16）の計画。サーバ実装は次計画
 - `doc/plan-presentation-server.md` — プレゼンツールサーバ実装と同居統合（M17・D-17/D-18）。仕様は LT-System の P23（`plan-swift-menubar.md`）が正
 
@@ -59,7 +60,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M15 接続直後に ⚡ が出ない谷間の修正（AC 接続・満タン未満で ⚡） | `doc/plan-battery-menu-info.md`（追記 3）/ kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。接続直後の谷間に ⚡ が出ることを確認） |
 | R5 常駐負荷実測の更新（v0.3.0・`scripts/measure-load.sh` 追加） | `doc/plan-measure-load.md` / kb-residency | ✅（2026-12-20 ユーザー実測 OK。Release 0.3.0 全モジュール ON: CPU アイドル avg 0.03%/max 0.85%、コピー流入 avg 0.35%/max 0.97%、Footprint 12MB・RSS 44〜45MB 横ばい。コピー位はユーザーが GUI ターミナルで `measure-load.sh --copy` 実行。pbcopy 不達の落とし穴は kb-residency） |
 | R6 自己アップデート（GitHub Release zip 感知 → 署名検証 → 差し替え → 再起動） | `doc/plan-self-update.md` / feasibility-self-update | ✅（2026-12-21 ユーザー実機確認 OK「とてもよい」。①メニュー手動確認で「最新です」②`MARKETING_VERSION=0.3.0` 装いビルドで v0.4.0 への更新フル経路 — 検出→確認→ダウンロード→検証→mv 差し替え→再起動、TCC 権限維持を実測。swift test 51 緑・build-check 緑） |
-| M16 LT-System 移植 A: リポジトリ同居（フロントソース移植・成果物コミット・検査と知見の移管） | `doc/plan-lt-port.md` / D-16 | ⬜（着手前。submodule 不採用・ソース移植で確定。トグル・設定タブはサーバ計画側） |
+| M16 LT-System 移植 A: リポジトリ同居（フロントソース移植・成果物コミット・検査と知見の移管） | `doc/plan-lt-port.md` / D-16 | 🚧（自動検証まで完了・ユーザー実機確認待ち。ブランチ `feature/lt-port`。bun build 3 個緑・build-check 緑で .app 内 `PresentationWeb/` 構造確認・swift test 緑・`scripts/lt-check` を bun サーバに向けて流し check-api 176/0・check-start 50/skip1/0・kb-presentation.md 作成） |
 | M17 プレゼンツールサーバ実装と同居統合（P23 の KonpeTools マッピング・S0 ゲート→LTCore→API→ライフサイクル→UI 統合→実働切替） | `doc/plan-presentation-server.md` / D-17 / D-18 / LT-System `plan-swift-menubar.md`（P23） | ⬜（着手前。P-A spike がゲート。会場 Mac の macOS 15 要否を P-A までに確認） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
