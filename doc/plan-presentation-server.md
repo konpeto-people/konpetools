@@ -54,7 +54,7 @@ Sources（シェル: OS 統合・UI）
 - **P-A（設計ゲート）— 済**: QR 行列 extent を実測（1 extent=1px=1モジュール・quiet zone 内蔵、
   PNG 撤退案は不要と確定 → `kb-presentation.md` §7）。会場 Mac は macOS 15+ 確認済み（下記リスク）。
   NWListener 最小 HTTP の「3 画面が動くか」は P-C に畳む（最小 HTTP が実装本体とほぼ同じ）
-- **P-B（S1 LTCore）**: Core の Presentation* + XCTest 全ケース緑 + snapshot golden。`swift test` 緑
+- **P-B（S1 LTCore）— 済（2026-12-22）**: Core の Presentation*（Models/State/Validate/Random/JSONEncode）+ XCTest 全ケース緑（`swift test` 113 個 0 失敗）+ snapshot golden（TS `JSON.stringify` と byte 一致）。state.ts 実測差分は `kb-presentation.md` §8
 - **P-C（S2 API）**: シェルの Server/Router/SSE/Static/QR。トグルは仮置きで起動可能にする。
   `scripts/lt-check/check-api.sh` **176 項目緑**（QR byte 一致 1 項目のみ `check-qr-decode`（Vision 復号）に差し替え）。
   ここで**初回 listen のアプリファイアウォール/ローカルネットワーク許可**を正式署名ビルドで実測

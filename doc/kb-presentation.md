@@ -97,6 +97,13 @@ Swift 実装（P23 §4.1/§7）でそのまま仕様に落ちるもの:
 | 同期保存 | 436KB 同期書き込みは体感なし（終了処理に使える） |
 | SSE drift 合格線 | 込み合い試験（5 件/秒）で ±300ms（P23 §6） |
 
+## 6. フロント側の不変契約（サーバが守るべき面）
+
+フロント（`Web/presentation/`）は無修正で置く前提なので、以下の**フロント前提**が
+サーバ仕様に化す: クリップボード API は secure context（https か localhost）にしか
+存在しない → 司会・上映は localhost 誘導 / funnel は https。export は Blob で落とす
+（`?t=` を増やさない）。WebRTC 共有・字幕・拍手はサーバは中継と lease のみ（P23 §4.6）。
+
 ## 7. QR 生成の実測（2026-12-22・S0-2 クリア）
 
 `CIQRCodeGenerator`（ECC=M）に参加者 URL（約 50 字）を食わせて実測:
@@ -110,9 +117,31 @@ Swift 実装（P23 §4.1/§7）でそのまま仕様に落ちるもの:
   （反転有無の両方で (1,1)/(27,1)/(1,27) にヒットした）で検証してから採用する
 - **PNG 撤退案（S0-2 の保険）は不要と確定**。行列 → SVG 文字列（Core）で進めてよい
 
-## 6. フロント側の不変契約（サーバが守るべき面）
+## 8. P-B 実測: state.ts の細部と JSON byte 契約（2026-12-22・実物を読んで確定）
 
-フロント（`Web/presentation/`）は無修正で置く前提なので、以下の**フロント前提**が
-サーバ仕様に化す: クリップボード API は secure context（https か localhost）にしか
-存在しない → 司会・上映は localhost 誘導 / funnel は https。export は Blob で落とす
-（`?t=` を増やさない）。WebRTC 共有・字幕・拍手はサーバは中継と lease のみ（P23 §4.6）。
+P23 のスケッチは要所が古い/簡略だった。**仕様の正は `state.ts` の実コード**として読み直した結果:
+
+- `SHARE_CONNECT_TIMEOUT_MS = 60_000`（20 秒ではない）で**厳密 `>`**。`CLAP_LEASE_MS = 4_000`
+- `setShare(patch)` は **patch merge + `updatedAt = now` 上書き**。状態遷移の禁止（off 直書き等）は
+  ルートの仕事で state 側に guard は無い。「やめて」は `setShare({ ...offShare() })` なので
+  **updatedAt は now（0 ではない）**
+- `setPaused` は**同じ値でも毎回配信**。変化したときだけ配信は `setClap`/`setSubtitles`/`setTheme`/`setIdleNote` の 4 つ
+- `hideItem` は**対象が見つからなくても `hide` を配信**する。`clearScreen` は `clear` を配信するだけで
+  **onair にも items にも触れない**（P23 §3 の「onair を nil にする」は実コードと違い、実コードに寄せた）
+- `questionToTopic` は質問を**消さない／隠さない**。title は質問本文そのまま（最初の行には切らない）
+- `charLen` は JS スプレッドと同じ**コードポイント数**（書記素クラスタではない）。JS の `trim()` は
+  NBSP・全角スペースも落とすので Swift の `.whitespacesAndNewlines` では不一致（`jsTrim` 自前集合）
+- `newToken` は 16 バイト→base64url 22 字。`newId` は 6 バイトを 1 バイト 2 桁 base36（字母 [0-9a-z]）で 12 字
+
+**JSON byte 契約の落とし穴（実測）**: Swift `JSONEncoder` は
+
+- **キー順が宣言順にならない**（`{"text":...,"nickname":...,"createdAt":...,"seq":...}` のように並ぶ）
+- **`/` を `\/` にエスケープする**
+
+`JSON.stringify` はキー順=記述順で `/` をそのまま出すため、Codable encode では
+autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシリアライザ
+`PresentationJSONEncode` を置き、JS と同じエスケープ（`"` とバックスラッシュと 0x20 未満のみ。
+制御文字は短縮形と小文字 hex の u エスケープ、非 ASCII と `/` は素出し）で出している。
+証憑は `PresentationStateTests.testSnapshotのJSONバイト列がTSと一致する`
+（bun で `fromSnapshot → toSnapshot → JSON.stringify` した 1 行を金色固定）。
+デコード側は JSONDecoder のまま TS 形式も Swift の旧形式も読めるので問題ない
