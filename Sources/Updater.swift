@@ -18,6 +18,10 @@ final class Updater: Utility, @unchecked Sendable {
     /// ダウンロード・確認ダイアログ中の重入ガード（メニュー連打と自動チェックの重複防止）。
     private var isBusy = false
 
+    /// 「あとで」を押した版数。**メモリのみ・再起動で消える**。
+    /// 同一プロセスの生存中は同じ版数を自動で再通知しない（手動確認は常に答える）。
+    private var declinedVersion: String?
+
     // MARK: - 起動
 
     /// 起動 10s 後に 1 回自動確認し、以後 `defaultUpdateCheckInterval`（1 日）ごと。
@@ -102,6 +106,8 @@ final class Updater: Utility, @unchecked Sendable {
             }
         case .update(let target):
             DiagLog.log("update: v\(current) → v\(target.version)")
+            // 同一プロセスで「あとで」済みの版数は自動チェックでは再通知しない
+            if auto, target.version == declinedVersion { return }
             confirmUpdate(target, current: current)
         case .failed(let reason):
             DiagLog.log("update check failed: \(reason)")
@@ -109,7 +115,7 @@ final class Updater: Utility, @unchecked Sendable {
         }
     }
 
-    /// 更新のユーザー確認。「あとで」は次回確認（1 日後 / 次の手動）まで黙る。
+    /// 更新のユーザー確認。「あとで」はその版数をメモリ保持し、自動チェックでは再通知しない。
     private func confirmUpdate(_ target: SelfUpdate.UpdateTarget, current: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -119,6 +125,8 @@ final class Updater: Utility, @unchecked Sendable {
         alert.addButton(withTitle: "あとで")
         if alert.runModal() == .alertFirstButtonReturn {
             downloadAndApply(target)
+        } else {
+            declinedVersion = target.version
         }
     }
 
