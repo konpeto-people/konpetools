@@ -75,6 +75,13 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// ドラッグ中に試したサイズ set の回数。アプリがドラッグ中の AX set を無視することがあり、
     /// 効かなければ次のティックで再試行（上限超過後は据わりフォールバックに任せる）。
     private var liveResizeTries = 0
+    /// タイルアーム後の猶予窓の期限。`setFrame` の自己収束（位置→サイズの 2 段 set での
+    /// 中間ズレと 50ms 読み戻しリトライの引き戻し）は「窓が自分で動く」動きで、
+    /// これを累计変位ゲート（>24pt）がドラッグと誤認すると浮元サイズ誤復帰になる
+    /// （下 1/4 の縦が大きいバグ・M16）。窓内は判定せず基準の受け直しだけ行う。
+    /// ponytail: 固定 0.3s。リトライ 3 回使い切り worst ~200ms + 余裕。
+    /// 収束完了イベントで明けるほど密にするのは今のところ過剰。
+    private var dragWatchGraceUntil: Date?
 
     /// 指定タイルをフォーカスウィンドウへ適用する（⌘←/→・4 隅系）。位置・サイズの一括適用。
     /// 半分タイルは**画面間巡回の入口**（ユーザー指定 2026-12-19・kb-window-tiling M8）:
@@ -137,6 +144,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         dragSettleTicks = 0
         liveResizeTries = 0
         identitySkipLogs = 3
+        dragWatchGraceUntil = Date().addingTimeInterval(0.3)
         // 設定ウィンドウのチェック off（M10）: 監視を張らない／走っていれば止める。
         // lastTile は消さない — ⌘↑ の最大化復元が同じ記録を使う。
         guard settings.tilingDragRestoreEnabled else {
@@ -203,6 +211,19 @@ final class TilingCenter: Utility, @unchecked Sendable {
             watchLog("追跡窓が読めない — 監視終了")
             forgetTile()  // 追跡窓が読めない（クローズ等）— 静かに手放す
             return
+        }
+        // タイル直後の猶予窓: 自分の setFrame 収束（中間ズレ着地→読み戻しリトライの
+        // 引き戻し）をドラッグと誤認しない。窓内のティックは基準を現在着地に
+        // 受け直すだけで判定しない — 窓明けの基準が収束後の位置になる（M16）。
+        if let grace = dragWatchGraceUntil {
+            if Date() < grace {
+                lastWatchedOrigin = frame.origin
+                anchorOrigin = frame.origin
+                landingSize = frame.size
+                return
+            }
+            dragWatchGraceUntil = nil  // 窓明け初ティック: ここから判定、基準は収束後着地
+            watchLog("猶予窓明け origin=(\(Int(frame.minX)),\(Int(frame.minY))) size=\(Int(frame.width))x\(Int(frame.height))")
         }
         guard let last = lastWatchedOrigin, let landed = landingSize else {
             // 初回ティック: 実着地（位置・サイズ）を基準に採用 — 目標矩形とは比較しない。
@@ -307,6 +328,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         dragConfirmed = false
         dragSettleTicks = 0
         liveResizeTries = 0
+        dragWatchGraceUntil = nil
         lastTile = nil
     }
 
@@ -438,6 +460,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 一括 set がまれに効き切る前に終わる（実測: 最大化で左に余白）の対策。
     /// 最小サイズ制約のあるウィンドウは相手側で clamp され、リトライも同じ結果になる（仕様）。
     private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0) {
+        DiagLog.log("setFrame a\(attempt) target=(\(Int(frame.minX)),\(Int(frame.minY)))"
+            + " \(Int(frame.width))x\(Int(frame.height))")
         var origin = frame.origin
         if let positionValue = AXValueCreate(.cgPoint, &origin) {
             AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, positionValue)
@@ -448,6 +472,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
             guard let now = self?.frame(of: window) else { return }
             if abs(now.minX - frame.minX) > 1 || abs(now.minY - frame.minY) > 1
                 || abs(now.width - frame.width) > 1 || abs(now.height - frame.height) > 1 {
+                DiagLog.log("setFrame a\(attempt) 読戻し=(\(Int(now.minX)),\(Int(now.minY)))"
+                    + " \(Int(now.width))x\(Int(now.height)) — 再適用")
                 self?.setFrame(frame, to: window, attempt: attempt + 1)
             }
         }
