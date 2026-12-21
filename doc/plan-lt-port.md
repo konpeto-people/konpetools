@@ -58,7 +58,7 @@
 - [x] `swift test --package-path Core` 緑（本フェーズは Core 変更なし。回帰確認）
 - [x] `scripts/lt-check/check-api.sh` が bun サーバに向けて流れて通る（検査器移植の検証: pass=176 fail=0。`check-start.ts` も pass=50 skip=1 fail=0）
 - [x] `doc/kb-presentation.md` 作成 + PROGRESS 登記
-- [ ] ✅ はユーザー実機確認 OK を受けてから（progress-flow）
+- [x] ✅ はユーザー実機確認 OK を受けてから（progress-flow）→ **2026-12-22 OK**（Debug .app の `PresentationWeb/` 収録とハッシュ一致を実測）
 
 ## リスク・スコープ外
 
