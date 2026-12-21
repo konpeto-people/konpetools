@@ -2,9 +2,9 @@ import Foundation
 
 /// GitHub Releases API（`/releases/latest`）応答の最小フィールドだけのデコード（R6 自己アップデート）。
 ///
-/// 1 アセットの URL が壊れていて応答全体を落とさないよう、`browser_download_url` は
-/// String のまま受け、選出時に https を要求して URL 化する（フェイルセーフ:
-/// 壊れていたらそのアセットを無視して「更新見送り」にする）。
+/// `browser_download_url` は String のまま受け、選出時に https を要求して URL 化する
+/// （非 TLS の URL は信用しない）。`assets` や `browser_download_url` キーそのものが
+/// 無い応答はデコード失敗 → チェック失敗扱い（判定不能なら更新しない。実 GitHub 応答では常に揃う）。
 /// 未知の JSON フィールドは Decodable が無視するので、API の拡張に影響されない。
 public struct ReleaseInfo: Equatable, Sendable, Decodable {
     /// リリースアセット。名前で配布 zip を完全一致選出する。

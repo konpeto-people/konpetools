@@ -15,7 +15,9 @@ final class Updater: Utility, @unchecked Sendable {
     let id = "self-update"
     let displayName = "自己アップデート"
 
-    /// ダウンロード・確認ダイアログ中の重入ガード（メニュー連打と自動チェックの重複防止）。
+    /// 確認・適用フロー進行中のガード。**ダイアログを開んでいる間も true のまま**
+    /// （モーダル中に自動チェックが走って確認ダイアログが多重表示 → 二重適用になるのを防ぐ）。
+    /// 解くのは「結果をユーザーに伝え終わった後」か「適用失敗」のときだけ（`handle` が持つ）。
     private var isBusy = false
 
     /// 「あとで」を押した版数。**メモリのみ・再起動で消える**。
@@ -59,7 +61,7 @@ final class Updater: Utility, @unchecked Sendable {
         Task.detached(priority: .background) { [weak self] in
             let result = await Self.fetchDecision(currentVersion: current)
             await MainActor.run {
-                self?.isBusy = false
+                // isBusy は handle が解く（ダイアログ表示中は握ったままにする）
                 self?.handle(result, current: current, auto: auto)
             }
         }
@@ -68,7 +70,8 @@ final class Updater: Utility, @unchecked Sendable {
     /// `/releases/latest` を GET して Core の `SelfUpdate.decide` にかける。
     /// 認証なし・ETag なし（1 日 1 回 + 手動確認で rate limit 60/h は消費し尽くせない）。
     private static func fetchDecision(currentVersion: String) async -> CheckResult {
-        // dev ビルド等非標準 bundle（版数文字列が parse 不能）は更新そのものを対象外にする
+        // dev ビルド等非標準 bundle（版数文字列が parse 不能）は更新しない。
+        // 「失敗」として扱う = 手動確認では理由を表示、自動確認は黙る（フェイルセーフ）
         guard SelfUpdate.parseVersion(currentVersion) != nil else {
             return .failed("現行版数を特定できません（\(currentVersion)）")
         }
@@ -94,28 +97,37 @@ final class Updater: Utility, @unchecked Sendable {
         }
     }
 
+    /// 確認結果の分岐。**すべての終端で isBusy を解く**（適用に進んだ時を除く —
+    /// それは適用失敗か terminate まで true のまま）。
     private func handle(_ result: CheckResult, current: String, auto: Bool) {
         switch result {
         case .upToDate:
             if !auto { presentNotice("KonpeTools v\(current) は最新です。") }
+            isBusy = false
         case .waitingAsset(let version):
             // Publish 後・zip upload 前の谷間（D-14 のリリースフロー）。次回確認まで見送り。
             DiagLog.log("update: v\(version) が見つかったが zip はまだ。見送り")
             if !auto {
                 presentNotice("新バージョン v\(version) が見つかりましたが、更新 zip のアップロードがまだ完了していません。少し後に再確認してください。")
             }
+            isBusy = false
         case .update(let target):
             DiagLog.log("update: v\(current) → v\(target.version)")
             // 同一プロセスで「あとで」済みの版数は自動チェックでは再通知しない
-            if auto, target.version == declinedVersion { return }
+            if auto, target.version == declinedVersion {
+                isBusy = false
+                return
+            }
             confirmUpdate(target, current: current)
         case .failed(let reason):
             DiagLog.log("update check failed: \(reason)")
             if !auto { presentNotice("アップデート確認に失敗しました。\n\(reason)") }
+            isBusy = false
         }
     }
 
     /// 更新のユーザー確認。「あとで」はその版数をメモリ保持し、自動チェックでは再通知しない。
+    /// 「今アップデート」は isBusy を握ったまま適用へ進む（ terminate まで他フロー不可）。
     private func confirmUpdate(_ target: SelfUpdate.UpdateTarget, current: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
@@ -127,6 +139,7 @@ final class Updater: Utility, @unchecked Sendable {
             downloadAndApply(target)
         } else {
             declinedVersion = target.version
+            isBusy = false
         }
     }
 
@@ -143,20 +156,21 @@ final class Updater: Utility, @unchecked Sendable {
         var errorDescription: String? { message }
     }
 
+    /// `confirmUpdate` の「今アップデート」からのみ呼ばれる（isBusy は既に true）。
     private func downloadAndApply(_ target: SelfUpdate.UpdateTarget) {
-        isBusy = true
         Task.detached(priority: .userInitiated) { [weak self] in
             let outcome = await Self.apply(target)
             await MainActor.run {
                 guard let self else { return }
-                self.isBusy = false
                 switch outcome {
                 case .relaunching:
                     // 差し替えスクリプトが旧プロセスの終了を待って再起動する。ここでは terminate するだけ。
+                    // isBusy はtrue のまま終了する（再起動まで他フローを受け付けない）
                     DiagLog.log("update: swap script spawned. terminating")
                     NSApp.terminate(nil)
                 case .failed(let reason):
                     DiagLog.log("update failed: \(reason)")
+                    self.isBusy = false
                     self.presentNotice("アップデートに失敗しました。\n\(reason)\n現行版のまま継続します。")
                 }
             }
@@ -170,14 +184,19 @@ final class Updater: Utility, @unchecked Sendable {
         let bundle = Bundle.main.bundleURL
         // 展開先は bundle と**同一ボリューム**の隠しディレクトリ。mv（rename）で差し替えるため、
         // 巻跨ぎコピーの「無い状態」窓を作らない。
-        let work = bundle.deletingLastPathComponent()
-            .appendingPathComponent(".konpetools-update-\(target.version)", isDirectory: true)
+        let parent = bundle.deletingLastPathComponent()
+        let work = parent.appendingPathComponent(".konpetools-update-\(target.version)", isDirectory: true)
         // パスがスクリプトのシングルクォートを壊す場所（`it's` 等）なら着手しない
         if [bundle.path, work.path].contains(where: { $0.contains("'") }) {
             return .failed("アプリのパスにクォート文字が含まれるため自動更新できません")
         }
         do {
-            try? fm.removeItem(at: work) // 前回失敗残骸
+            // 過去の中断残骸を接頭辞で掃く（対象版数が移ると個別の名前は二度と消えない）
+            if let siblings = try? fm.contentsOfDirectory(atPath: parent.path) {
+                for name in siblings where name.hasPrefix(".konpetools-update-") {
+                    try? fm.removeItem(at: parent.appendingPathComponent(name))
+                }
+            }
             try fm.createDirectory(at: work, withIntermediateDirectories: true)
             var request = URLRequest(url: target.downloadURL)
             request.timeoutInterval = 120
@@ -199,7 +218,10 @@ final class Updater: Utility, @unchecked Sendable {
             // 検証 2: 署名。未公証配布ではこれが信頼アンカー（kb-signing-tcc の機械検証と同じ口）
             try runTool("/usr/bin/codesign", ["--verify", "--strict", staged.path])
             let signatureInfo = try runTool("/usr/bin/codesign", ["-dvv", staged.path])
-            guard signatureInfo.contains("TeamIdentifier=\(AppIdentity.signingTeamID)") else {
+            // 行頭一致で判定する（他の行に混入した文字列での化け防止）
+            guard signatureInfo.split(separator: "\n").contains(where: {
+                $0.hasPrefix("TeamIdentifier=\(AppIdentity.signingTeamID)")
+            }) else {
                 throw ApplyError(message: "署名の TeamID が正式署名（\(AppIdentity.signingTeamID)）と一致しません")
             }
 
@@ -212,27 +234,39 @@ final class Updater: Utility, @unchecked Sendable {
     }
 
     /// 使い捨ての差し替えスクリプトを書いて切り離し実行する。
-    /// 手順: 旧プロセス終了待ち → 同一ボリューム mv 二段（失敗時 mv で旧を復元）→ `open` 再起動。
-    /// `mv` なので「bundle が無い状態」の実質窓は 2 つの mv の間の短時間だけ。
+    /// 手順: 旧プロセス終了待ち（最大 60s）→ 同一ボリューム mv 二段 → `open` 再起動。
+    /// 失敗時は「退避に成功した場合だけ」旧を復元する（最初の mv が失敗しているとき
+    /// bundle を触ったら復元物もなくアプリが消える）。成否は必ず
+    /// `.konpetools-update.log`（bundle 隣）へ残す — DiagLog はデバッグログ ON のとき
+    /// しか書けないので、差し替え失敗の事後調査にこの経路が要る。
     private static func spawnSwapScript(staged: URL, bundle: URL, work: URL) throws {
-        let old = bundle.deletingLastPathComponent()
-            .appendingPathComponent(".konpetools-old-\(getpid()).app", isDirectory: true)
+        let parent = bundle.deletingLastPathComponent()
+        let old = parent.appendingPathComponent(".konpetools-old-\(getpid()).app", isDirectory: true)
         let scriptURL = work.appendingPathComponent("apply.sh")
         let script = """
         #!/bin/sh
-        # KonpeTools 自己アップデート差し替え（Updater.swift 生成・使い捨て）
-        while kill -0 \(getpid()) 2>/dev/null; do sleep 0.2; done
+        # KonpeTools 自己アップデート差し替え（Updater.swift 生成・使い捨て・アプリの外で走る）
+        LOG='\(parent.path)/.konpetools-update.log'
+        say() { echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') $1" >>"$LOG"; }
+        say "swap begin (pid \(getpid()))"
+        # 旧プロセス終了待ち。最大 60s（同一 uid の PID 再利用等で無限待ちにならないよう上限）
+        i=0
+        while kill -0 \(getpid()) 2>/dev/null && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done
         rm -rf '\(old.path)'
         if mv '\(bundle.path)' '\(old.path)' && mv '\(staged.path)' '\(bundle.path)'; then
-          rm -rf '\(old.path)'
-        else
+          say "swap ok"
+          rm -rf '\(old.path)' '\(work.path)'
+        elif [ -d '\(old.path)' ]; then
+          # 二段目の mv が落ちた状態。退避済みの旧を戻す
           rm -rf '\(bundle.path)' 2>/dev/null
-          mv '\(old.path)' '\(bundle.path)' 2>/dev/null
+          if mv '\(old.path)' '\(bundle.path)'; then say "swap failed, old bundle restored"; \\
+          else say "swap failed, RESTORE FAILED (staged kept at \(work.path))"; fi
+        else
+          # 第一段の mv が失敗。live bundle は無傷。検証済み staged は work に残す
+          say "swap failed before evict. live bundle untouched (staged kept at \(work.path))"
         fi
         xattr -dr com.apple.quarantine '\(bundle.path)' 2>/dev/null
-        /usr/bin/open '\(bundle.path)'
-        rm -rf '\(work.path)'
-        rm -f "$0"
+        if /usr/bin/open '\(bundle.path)' 2>>"$LOG"; then say "relaunch ok"; else say "relaunch FAILED"; fi
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         let process = Process()
@@ -264,7 +298,7 @@ final class Updater: Utility, @unchecked Sendable {
 
     // MARK: - 補助
 
-    /// Info.plist の MARKETING_VERSION（読めず "development" なら更新対象外になる）。
+    /// Info.plist の MARKETING_VERSION（読めず "development" ならチェック失敗扱いにして更新しない）。
     private static var currentVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development"
     }

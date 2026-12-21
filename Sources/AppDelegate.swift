@@ -95,7 +95,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotkeyDisplay = HistoryToggleShortcut.display
 
     /// 登録済みモジュール。`Utility` として出稿された機能をここに積む。
-    private var utilities: [any Utility] { [historyModule, tiling, battery] }
+    /// `updater` は設定タブを出さないが、モジュール登録の規約どおりここ数に含める
+    /// （ヘルプタブの「モジュール: N 件」の実態と一致させる）。
+    private var utilities: [any Utility] { [historyModule, tiling, battery, updater] }
 
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
