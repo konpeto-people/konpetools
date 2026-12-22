@@ -239,3 +239,9 @@ banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参�
   `resolveBase` に `origin` を渡して「設定タブの base URL」を表示するようにした
 - **check-start の一時揺れ**: 1 回だけ 45/4 を観測（SIGINT 待ち合わせの时序とみられる）。
   再実行で 49/0 に戻る。同じ形が頻発するなら SIGINT 後の待ちを待つ対象付きに変える
+- **資源実測（idle / SSE 30 本・各 5 分・正式 build 品 `--lt-serve`・5 秒間隔サンプリング）**:
+  idle RSS 10,080KB・CPU 合計 60ms・スレッド 4。SSE 30 接続で RSS +0.8MB
+  （**約 27KB/本**）・5 分で CPU +40ms（heartbeats 込み avg 0.00%）・**スレッド増なし**
+  （NWListener のイベント駆動。接続数に対してスレッドは増えない）。5 分間フラットでリーク兆しなし、
+  終了は autosave 経路込みで正常。200 接続でも +5.5MB 程度の外挿 → サーバ側資源は実用上無問題。
+  未測: 実イベント量（投稿/拍手の符号化）、tailscale edge 越し、App Nap（GUI モード固有）
