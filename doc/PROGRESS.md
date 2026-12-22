@@ -27,6 +27,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/plan-battery-menu-info.md` — バッテリークリックメニューの計画（最大容量・充電 W・M13）
 - `doc/feasibility-self-update.md` — GitHub Release zip 感知の自己アップデート調査（**可能・障害は repo private のみ**。PAT か public 化が分岐）
 - `doc/kb-presentation.md` — プレゼンツール（LT-System 移植）で Swift 実装に効く知見の集約（認可/SSE/funnel/終了/env）
+- `doc/kb-swift64.md` — このツールチェーン（Swift 6.4.4 / macOS 27 SDK）の実測はまり所（配列 pattern の `_` 不可・Network `SendCompletion` 改版・Vision `payloadStringValue`）
 - `doc/plan-lt-port.md` — LT-System 移植フェーズ A（リポジトリ同居・D-16）の計画。サーバ実装は次計画
 - `doc/plan-presentation-server.md` — プレゼンツールサーバ実装と同居統合（M17・D-17/D-18）。仕様は LT-System の P23（`plan-swift-menubar.md`）が正
 
@@ -61,7 +62,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | R5 常駐負荷実測の更新（v0.3.0・`scripts/measure-load.sh` 追加） | `doc/plan-measure-load.md` / kb-residency | ✅（2026-12-20 ユーザー実測 OK。Release 0.3.0 全モジュール ON: CPU アイドル avg 0.03%/max 0.85%、コピー流入 avg 0.35%/max 0.97%、Footprint 12MB・RSS 44〜45MB 横ばい。コピー位はユーザーが GUI ターミナルで `measure-load.sh --copy` 実行。pbcopy 不達の落とし穴は kb-residency） |
 | R6 自己アップデート（GitHub Release zip 感知 → 署名検証 → 差し替え → 再起動） | `doc/plan-self-update.md` / feasibility-self-update | ✅（2026-12-21 ユーザー実機確認 OK「とてもよい」。①メニュー手動確認で「最新です」②`MARKETING_VERSION=0.3.0` 装いビルドで v0.4.0 への更新フル経路 — 検出→確認→ダウンロード→検証→mv 差し替え→再起動、TCC 権限維持を実測。swift test 51 緑・build-check 緑） |
 | M16 LT-System 移植 A: リポジトリ同居（フロントソース移植・成果物コミット・検査と知見の移管） | `doc/plan-lt-port.md` / D-16 | ✅（2026-12-22 ユーザー実機確認 OK。Debug .app の `Contents/Resources/PresentationWeb/` に 3 個が構造保持で入り、コミット済み成果物とハッシュ一致を実測。自動検証: bun build 3 個緑・build-check 緑・swift test 緑・`scripts/lt-check` を bun サーバに向けて流し check-api 176/0・check-start 50/skip1/0・kb-presentation.md 作成） |
-| M17 プレゼンツールサーバ実装と同居統合（P23 の KonpeTools マッピング・LTCore→API→ライフサイクル→UI 統合→実働切替） | `doc/plan-presentation-server.md` / D-17 / D-18 / LT-System `plan-swift-menubar.md`（P23） | 🚧（P-A 済・QR extent 実測 PASS。P-B LTCore 済: `swift test` 113 個 0 失敗・autosave golden が TS と byte 一致（`kb-presentation.md` §7 §8）。次: P-C HTTP サーバ + check-api 176） |
+| M17 プレゼンツールサーバ実装と同居統合（P23 の KonpeTools マッピング・LTCore→API→ライフサイクル→UI 統合→実働切替） | `doc/plan-presentation-server.md` / D-17 / D-18 / LT-System `plan-swift-menubar.md`（P23） | 🚧（P-A 済・QR extent 実測 PASS。P-B LTCore 済: `swift test` 113 個 0 失敗・autosave golden が TS と byte 一致（`kb-presentation.md` §7 §8）。P-C 済（自動検証・2026-12-22）: `--lt-serve` ヘッドレス起動で `check-api.sh` **176/0 緑**（QR は Vision 復号検査へ差し替え済み `check-qr-decode.swift`）。ツールチェーンの罠は `kb-swift64.md`。残実測: 初回 listen のファイアウォール/ローカルネットワーク許可（正式署名ビルド・実機）。次: P-D ライフサイクル） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

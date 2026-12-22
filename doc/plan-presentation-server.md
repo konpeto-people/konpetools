@@ -55,10 +55,11 @@ Sources（シェル: OS 統合・UI）
   PNG 撤退案は不要と確定 → `kb-presentation.md` §7）。会場 Mac は macOS 15+ 確認済み（下記リスク）。
   NWListener 最小 HTTP の「3 画面が動くか」は P-C に畳む（最小 HTTP が実装本体とほぼ同じ）
 - **P-B（S1 LTCore）— 済（2026-12-22）**: Core の Presentation*（Models/State/Validate/Random/JSONEncode）+ XCTest 全ケース緑（`swift test` 113 個 0 失敗）+ snapshot golden（TS `JSON.stringify` と byte 一致）。state.ts 実測差分は `kb-presentation.md` §8
-- **P-C（S2 API）**: シェルの Server/Router/SSE/Static/QR。トグルは仮置きで起動可能にする。
-  `scripts/lt-check/check-api.sh` **176 項目緑**（QR byte 一致 1 項目のみ `check-qr-decode`（Vision 復号）に差し替え）。
-  ここで**初回 listen のアプリファイアウォール/ローカルネットワーク許可**を正式署名ビルドで実測
-  （`--lt-serve` があれば GUI で叩ける。結果と手順を README へ）
+- **P-C（S2 API）— 済（自動検証 2026-12-22）**: シェルの Server/Router/SSE/Static/QR + `--lt-serve`。
+  `scripts/lt-check/check-api.sh` **176 項目緑**（QR byte 一致 1 項目は `check-qr-decode.swift`（Vision 復号）へ差し替え済み）。
+  この際の実測はまり所（配列 pattern・Network API 改版等）は `kb-swift64.md`。
+  **残実測（実機）**: 初回 listen のアプリファイアウォール/ローカルネットワーク許可を
+  正式署名ビルドで実測し、結果と手順を README へ（`--lt-serve` があれば GUI で叩ける）
 - **P-D（S3 ライフサイクル）**: base 解決・funnel・autosave/resume・終了 1 経路（+トグル OFF）・
   起動ブロック・`--lt-serve`。**`check:start` 50 項目緑** + **interop 往復**（TS→Swift resume・Swift→TS）。
   **実 funnel 越し 30 分無音 SSE 生存**と**App Nap 30 分 heartbeat**をここで実測（実サーバが唯一の正直な測定器）

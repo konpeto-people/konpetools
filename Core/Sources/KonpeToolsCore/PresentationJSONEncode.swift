@@ -92,6 +92,70 @@ public enum PresentationJSONEncode {
         "{\"version\":\(v.version),\"exportedAt\":\(v.exportedAt),\"session\":\(encode(v.session))}"
     }
 
+    // --- 射影（API 応答。キー順は TS の spread 展開順）---
+
+    public static func encode(_ v: PresentationDisplayState) -> String {
+        "{\"seq\":\(v.seq),\"onair\":\(encode(v.onair)),\"control\":\(encode(v.control)),\"share\":\(encode(v.share)),\"theme\":\(encode(v.theme)),\"idleNote\":\(string(v.idleNote))}"
+    }
+
+    /// `{...displayState, topics, items}` — displayState のキーの後に topics, items が並ぶ
+    public static func encode(_ v: PresentationHostState) -> String {
+        "{\"seq\":\(v.seq),\"onair\":\(encode(v.onair)),\"control\":\(encode(v.control)),\"share\":\(encode(v.share)),\"theme\":\(encode(v.theme)),\"idleNote\":\(string(v.idleNote)),\"topics\":\(topics(v.topics)),\"items\":\(items(v.items))}"
+    }
+
+    public static func encode(_ v: PresentationPadState) -> String {
+        "{\"seq\":\(v.seq),\"onair\":\(encode(v.onair))}"
+    }
+
+    public static func encode(_ v: PresentationURLs) -> String {
+        "{\"base\":\(string(v.base)),\"local\":\(string(v.local)),\"participant\":\(string(v.participant)),\"display\":\(string(v.display)),\"host\":\(string(v.host)),\"mic\":\(string(v.mic))}"
+    }
+
+    /// export の `JSON.stringify(x, null, 2)` 相当。コンパクト 1 行 JSON を 2 空格インデントへ展開する。
+    /// 文字列の中の `{ } : ,` を誤爆させないため文字列内を状態管理でスキップする
+    public static func pretty(_ compact: String, indent: String = "  ") -> String {
+        var out = ""
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var justOpened = false
+        for ch in compact {
+            if inString {
+                out.append(ch)
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { inString = false }
+                continue
+            }
+            switch ch {
+            case "\"":
+                out.append(ch); inString = true; justOpened = false
+            case "{", "[":
+                out.append(ch); depth += 1; justOpened = true
+                out.append("\n" + String(repeating: indent, count: depth))
+            case "}", "]":
+                depth -= 1
+                if justOpened { removeLastNewline(&out, indent: indent, depth: depth + 1) } // 空の {} [] は 1 行のまま
+                else { out.append("\n" + String(repeating: indent, count: depth)) }
+                out.append(ch); justOpened = false
+            case ",":
+                out.append(",\n" + String(repeating: indent, count: depth)); justOpened = false
+            case ":":
+                out.append(": ") // JSON.stringify の区切りはコロン + 1 空格
+                justOpened = false
+            default:
+                out.append(ch); justOpened = false
+            }
+        }
+        return out
+    }
+
+    /// 直前に appended した「改行 + インデント」を取り消す（空オブジェクト/配列の 1 行維持）
+    private static func removeLastNewline(_ out: inout String, indent: String, depth: Int) {
+        let tail = "\n" + String(repeating: indent, count: depth)
+        if out.hasSuffix(tail) { out = String(out.dropLast(tail.count)) }
+    }
+
     /// JSON 生値の透過（WebRTC signal 中継など）。オブジェクトのキー順は TS の入力順を
     /// 保持しない（`[String: PresentationJSON]` のため）**アルファベット順で出す** — 決定性は保つ。
     /// signal の byte 一致を検査している検査はない（count / parse ベース）ので契約に響かない

@@ -345,6 +345,27 @@ public struct PresentationPadState: Codable, Equatable, Sendable {
     }
 }
 
+/// 司会が URL を配るための射影（P10）。バンドルには埋めず `/api/h/urls` の応答にだけ載る。
+/// `local` はこの Mac で開く用の origin（P18）。QR と配る URL は base 版のまま（トグルの影響を受けない）
+public struct PresentationURLs: Codable, Equatable, Sendable {
+    public var base: String
+    public var local: String
+    public var participant: String
+    public var display: String
+    public var host: String
+    /// マイク画面（P22 字幕）。https か localhost でしか開けないのでコピー元として置く
+    public var mic: String
+
+    public init(base: String, local: String, participant: String, display: String, host: String, mic: String) {
+        self.base = base
+        self.local = local
+        self.participant = participant
+        self.display = display
+        self.host = host
+        self.mic = mic
+    }
+}
+
 /// 保存スナップショット（autosave.json の中身）。`version` は 1 固定
 public struct PresentationSnapshot: Codable, Equatable, Sendable {
     public var version: Int
@@ -473,6 +494,9 @@ public enum PresentationFrameData: Equatable, Sendable {
     case theme(PresentationTheme)
     case idleNote(String)
     case subtitle(PresentationSubtitleFrame)
+    /// SSE の data に載る型付き射影（snapshot フレーム用）。キー順は TS の spread 展開順を守る
+    case displayState(PresentationDisplayState)
+    case hostState(PresentationHostState)
     case json(PresentationJSON)
 }
 
@@ -506,6 +530,8 @@ extension PresentationFrameData {
         case .theme(let v): text = PresentationJSONEncode.encode(v)
         case .idleNote(let v): text = PresentationJSONEncode.string(v)
         case .subtitle(let v): text = PresentationJSONEncode.encode(v)
+        case .displayState(let v): text = PresentationJSONEncode.encode(v)
+        case .hostState(let v): text = PresentationJSONEncode.encode(v)
         case .json(let v): text = PresentationJSONEncode.encode(v)
         }
         return Data(text.utf8)

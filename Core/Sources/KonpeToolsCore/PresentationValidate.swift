@@ -42,6 +42,14 @@ public enum PresentationValidate {
     /// 空を許す（`text: ""` は消去指示）。長さだけ見て改行を潰すのは投稿と同じ
     public static func subtitle(_ v: PresentationJSON?) -> PresentationValidated<String> { line(v, field: "text", max: PresentationLimits.subtitle, required: false) }
 
+    /// 共有ラベルの正規化（TS `shareLabel`）。非文字列は空、改行/NUL は空白 1 個に潰し
+    /// trim 後 **コードポイント max 字**で切る（SSE data 行と上映 DOM を壊さない）
+    public static func label(_ value: PresentationJSON?, max: Int = 80) -> String {
+        guard case .string(let s)? = value else { return "" }
+        let v = jsTrim(collapseLineBreaks(s))
+        return String(String.UnicodeScalarView(v.unicodeScalars.prefix(max)))
+    }
+
     static func line(_ value: PresentationJSON?, field: String, max: Int, required: Bool) -> PresentationValidated<String> {
         if value == nil || value == .null {
             return required ? .ng("\(field) は空にできない") : .ok("")

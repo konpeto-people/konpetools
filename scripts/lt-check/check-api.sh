@@ -3,8 +3,8 @@
 # **Phase A の対象は `../LT-System` の bun サーバ**。事前に起動しておく:
 #   cd ../LT-System && PORT=8791 AUTOSAVE=0 bun apps/server/src/main.ts > /tmp/rt.log 2>&1 &
 #   BASE=http://localhost:8791 LOG=/tmp/rt.log bash scripts/lt-check/check-api.sh
-# M17（plan-presentation-server.md P-C）で対象は KonpeTools（`--lt-serve`）へ切り替わる。
-# その際、QR の byte 一致 1 項目は npm qrcode 前提なので Vision 復号検査に差し替える予定（P23 §4.3）
+# M17（plan-presentation-server.md P-C）で対象は KonpeTools（`--lt-serve`）へ切り替わった。
+# QR の中身検査は npm qrcode との byte 一致をやめ、Vision 復号（check-qr-decode.swift）に差し替え済み（P23 §4.3）。
 #
 # ⚠ macOS の bash は 3.2 で、"$( ... )" の中で \" を扱うと本文が壊れる（実測済み・LT-System doc/kb-dev-loop.md）。
 #    よって JSON 本文は必ず**行独立の代入**で変数に作り、検査には "$VAR" だけを渡す。
@@ -237,13 +237,13 @@ check "/api/h/qr.svg は SVG" "image/svg+xml" "$(curl -sI "$BASE/api/h/qr.svg?t=
 check "/api/h/qr.svg は ?t= で開く（<img> 用）" "200" "$(code "$BASE/api/h/qr.svg?t=$HT")"
 check "/api/h/qr.svg に上映トークンは効かない（認可の分離）" "404" "$(code "$BASE/api/h/qr.svg?t=$DT")"
 check "/api/h/qr.svg は無認証 404" "404" "$(code "$BASE/api/h/qr.svg")"
-# QR の中身は SVG に符号化されてしまうので、同じ文字列から独立に生成して一致で確かめる
-# （司会 URL を誤って載せていても HTTP 200 なので、この検査でないと分からない）
-LT_DIR=${LT_DIR:-$(cd "$(dirname "$0")/../../../LT-System" && pwd)}
-bun -e 'const q=(await import("qrcode")).default;process.stdout.write(await q.toString(process.argv[1],{type:"svg",margin:2,errorCorrectionLevel:"M"}))' "$PARTI" > /tmp/rt-qr-expected.svg 2>/dev/null || \
-  (cd "$LT_DIR/apps/server" && bun -e 'const q=(await import("qrcode")).default;process.stdout.write(await q.toString(process.argv[1],{type:"svg",margin:2,errorCorrectionLevel:"M"}))' "$PARTI") > /tmp/rt-qr-expected.svg
+# QR の中身は SVG に符号化されるので、ラスタ化して Vision で復号し「実際に読める形で参加者 URL が
+# 載っているか」を確かめる（司会 URL を誤って載せていても HTTP 200 なのでこの検査でないと分からない）。
+# KonpeTools の生成器は CIQRCodeGenerator + 自作 SVG なので npm qrcode との byte 一致は契約しない（P23 §4.3）。
+# 余白が欠けていれば Vision は読めない → margin 2 の正確さも同時に検査になっている
 curl -s "$BASE/api/h/qr.svg?t=$HT" > /tmp/rt-qr-got.svg
-check "★司会 QR の中身は参加者 URL（司会 URL じゃない）" "yes" "$(cmp -s /tmp/rt-qr-expected.svg /tmp/rt-qr-got.svg && echo yes || echo no)"
+check "★司会 QR の中身は参加者 URL（Vision 復号・司会 URL じゃない）" "yes" \
+  "$(swift "$(dirname "$0")/check-qr-decode.swift" /tmp/rt-qr-got.svg "$PARTI")"
 # トークン漏れは「実際に配布されるバンドル」で見る → 本リポジトリにコミット済みの成果物
 WEBRES=$(cd "$(dirname "$0")/../.." && pwd)/Resources/PresentationWeb
 if [ -d "$WEBRES/assets" ]; then
