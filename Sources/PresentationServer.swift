@@ -75,6 +75,12 @@ final class PresentationServer {
     /// ブラウザ側 watchdog が誤発火する — kb-presentation §2）
     private static let heartbeatBytes = Data("event: \(PresentationEvent.heartbeat)\ndata: {}\n\n".utf8)
 
+    /// listen 失敗（`NWListener` の `.failed`）の通知。**server.queue 上で呼ばれる** —
+    /// 受け手はブロックせず、UI 操作なら自前でメインへ投げる（レビュー#3:
+    /// `NWListener(using:on:)` はバインド失敗を throw しない。失敗はここに非同期で着くため、
+    /// `do/catch` 側のエラー文は実質死んでいて「動いていないのに稼働中」表示が残った）
+    var onListenFailure: ((String) -> Void)?
+
     init(port: UInt16, state: PresentationState) {
         self.port = port
         self.state = state
@@ -88,9 +94,12 @@ final class PresentationServer {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw NWError.posix(.EINVAL) }
         let listener = try NWListener(using: params, on: nwPort)
         listener.newConnectionHandler = { [weak self] conn in self?.begin(conn) }
-        listener.stateUpdateHandler = { state in
+        listener.stateUpdateHandler = { [weak self] state in
             switch state {
-            case .failed(let error): FileHandle.standardError.write(Data("listen 失敗: \(error)\n".utf8))
+            case .failed(let error):
+                FileHandle.standardError.write(Data("listen 失敗: \(error)\n".utf8))
+                // ヘッドレス（--lt-serve）でも stderr は出す。GUI 側はコールバックで受取って停止する
+                self?.onListenFailure?(String(describing: error))
             default: break
             }
         }

@@ -24,6 +24,9 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
         settings = AppSettings()
         runtime = PresentationRuntime(settings: settings)
         super.init()
+        // サーバの異常停止（bind 失敗・listen 死 — レビュー#3）。沈黙して「動いていないのに
+        // 稼働中」表示のままなのが最悪なので、アラートで人に伝える
+        runtime.onAbnormalStop = { [weak self] message in self?.alert(message) }
     }
 
     // MARK: - メニュー（開く直前に実態見て再構築。情報表示行は作らない — 横長化防止）

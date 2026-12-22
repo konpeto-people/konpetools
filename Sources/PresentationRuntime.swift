@@ -33,6 +33,20 @@ final class PresentationRuntime: @unchecked Sendable {
     /// 直近の起動警告（電源・base）。**起動ダイアログ**で表示する（メニューには出さない — 横長化防止）
     private(set) var lastWarnings: [String] = []
 
+    /// listen 失敗など**異常停止**を Module へ合図する（メインで呼ばれる）。
+    /// Module 側はアラートで「動いていないのに稼働中」を人に伝える（レビュー#3）
+    var onAbnormalStop: ((String) -> Void)?
+
+    /// `NWListener` の `.failed` をメインで受けて停止を確定させる。
+    /// 保存・funnel 確認まで通常の `stop()` と同じ契約を通す（稼働中に listen が死んだ場合の
+    /// 保険）。stop() は server を nil にするので、以後メニューは「起動」表示に戻る
+    private func handleListenFailure(_ message: String) {
+        guard server != nil else { return } // すでに停止済み
+        DiagLog.log("lt listen failed: \(message)")
+        stop()
+        onAbnormalStop?("プレゼンサーバが停止しました\n\(message)\n\nポート競合やネットワークエラーの可能性があります。\nメニューから起動し直してください")
+    }
+
     init(settings: AppSettings) {
         self.settings = settings
     }
@@ -83,6 +97,14 @@ final class PresentationRuntime: @unchecked Sendable {
             try srv.start()
         } catch {
             return "ポート \(port) を取れません（`--lt-serve` や他アプリが起動していませんか？）\n\(error.localizedDescription)"
+        }
+        // bind 失敗は start() の**後**に非同期で届くことがある（NWListener はバインドを throw しない）。
+        // その場で失敗を知れたときと同じ扱いにする（レビュー#3）
+        srv.onListenFailure = { [weak self, weak srv] message in
+            DispatchQueue.main.async {
+                guard let self, self.server === srv else { return } // 旧サーバの遅延イベントは無視
+                self.handleListenFailure(message)
+            }
         }
         server = srv
         state = st
