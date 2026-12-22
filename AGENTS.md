@@ -21,6 +21,18 @@
   `xcodebuild -project KonpeTools.xcodeproj -scheme KonpeTools -configuration Debug -derivedDataPath build-check CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="" build`
   （**scheme 経由必須**。`-target` だと `KonpeToolsCore` が解決できない。知見: `doc/kb-xcodeproj.md`）
 - コアテスト: `swift test --package-path Core`（**唯一のユニットテストの口**。シェル側に XCTest は作らない）
+- プレゼン検査台（`scripts/lt-check/`・bun/python3 前提。実行口と依存 runtime）:
+  - `bash scripts/lt-check/check-api.sh` — API 黒箱。`--lt-serve` を**新しい LOG ファイル**へ
+    出してから `BASE=... LOG=... bash ...`（ヘッダに例。curl 完結 + python3。`timeout` 不要）
+  - `bun scripts/lt-check/check-start.ts` — 起動/funnel/終了の Lifecycle 台（偽 tailscale/pmset を
+    差し替えて決定的に検証）。bun 必須
+  - `bun scripts/lt-check/check-browser.ts <司会URL>` — 司会モーダルのブラウザ検査。
+    **Terminal.app の GUI セッション**で実行（Chrome の CDP 起動が開発シェルから不可）
+  - `bash scripts/lt-check/check-interop.sh` — TS バンク ⇄ Swift 往復。`LT_DIR`（LT-System）と
+    `BUN`（既定 PATH）と `KONPE_BIN`（既定 build-check の Debug バイナリ）で指す。
+    無い環境は preflight で exit 2（走らない口を正直に出す）
+  - `bash scripts/check-web-artifact.sh` — コミット済みフロント成果物（`Resources/PresentationWeb`）の
+    再ビルド差分検証。bun 必須
 - 起動: `open build/Build/Products/Debug/KonpeTools.app`（LSUIElement。終了はメニューバーメニューから）
 - 共有 scheme `xcshareddata/xcschemes/KonpeTools.xcscheme` を置く（Core のローカルパッケージ依存が scheme ビルド記述を要するため。M0 で必要化した）
 

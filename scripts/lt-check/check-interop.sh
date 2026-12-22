@@ -7,10 +7,14 @@
 #   3. Swift にさらに投稿させ SIGTERM → autosave（Swift が書く）→ export が読める form
 #   4. そのファイルを bun TS が --resume → state が一致
 # 比較は d/state（上映側の実体）＋ h/state（topics / items はこっちに入っている）。
-# LT-System の場所を LT_DIR、ビルドを KONPE_BIN で指す。
+# LT-System の場所を LT_DIR、ビルドを KONPE_BIN、bun を BUN で指す（既定は PATH の bun）。
+# 実行: bash scripts/lt-check/check-interop.sh   （LT-System と bun が必要。無い環境は走らない前提）
 set -uo pipefail
-LT_DIR=${LT_DIR:-$(cd "$(dirname "$0")/../../../LT-System" && pwd)}
+LT_DIR=${LT_DIR:-$(cd "$(dirname "$0")/../../../LT-System" 2>/dev/null && pwd)}
 KONPE=${KONPE_BIN:-$(cd "$(dirname "$0")/../.." && pwd)/build-check/Build/Products/Debug/KonpeTools.app/Contents/MacOS/KonpeTools}
+# bun の所在をハードコードしない（Intel Mac の /usr/local/bin や pyenv/asdf 環境で死んだ — レビュー#11）。
+# BUN 環境変数 > PATH 上の bun > homebrew 既定。無ければ後段の [ -x ] でエラー終了
+BUN=${BUN:-$(command -v bun || echo /opt/homebrew/bin/bun)}
 TMP=/tmp/rt-interop-$$
 mkdir -p "$TMP"
 pass=0; fail=0
@@ -46,11 +50,12 @@ wait_up() { # wait_up <port> <ログ>: healthz を待つ。立たなければそ
 tok() { grep -o "/$1/[A-Za-z0-9_-]\{22\}" "$2" | head -1 | cut -d/ -f3; } # tok <役割> <ログ>
 
 [ -x "$KONPE" ] || { echo "検査対象が無い: $KONPE"; exit 2; }
-[ -d "$LT_DIR" ] || { echo "LT-System が見つからない: $LT_DIR"; exit 2; }
+[ -d "$LT_DIR" ] || { echo "LT-System が見つからない: ${LT_DIR:-（既定 ../../../LT-System に存在せず。LT_DIR=/path/to/LT-System で指定）}"; exit 2; }
+[ -x "$BUN" ] || { echo "bun が見つからない: $BUN（brew install bun か BUN=/path/to/bun で指定）"; exit 2; }
 
 echo "=== 1. TS サーバで状態を作る（port 8792）==="
 # exec 付きサブシェル: これがないと $! がサブシェルの PID になり、SIGINT が bun まで届かず wait が固まる（実測）
-(cd "$LT_DIR" && exec env PORT=8792 AUTOSAVE="$TMP/rt-ts.json" RESUME= RATE_LIMIT_PER_MIN=10000 /opt/homebrew/bin/bun apps/server/src/main.ts) > "$TMP/ts1.log" 2>&1 &
+(cd "$LT_DIR" && exec env PORT=8792 AUTOSAVE="$TMP/rt-ts.json" RESUME= RATE_LIMIT_PER_MIN=10000 "$BUN" apps/server/src/main.ts) > "$TMP/ts1.log" 2>&1 &
 TS_PID=$!
 wait_up 8792 "$TMP/ts1.log"
 TP=$(tok p "$TMP/ts1.log"); TD=$(tok d "$TMP/ts1.log"); TH=$(tok h "$TMP/ts1.log")
@@ -95,7 +100,7 @@ check "★export が読める JSON（version/exportedAt/tokens.p）" "true,true,
 check "export は 2 空格インデント（TS と同じ Pretty）" "true" "$(head -2 "$TMP/sw-export.json" | tail -1 | grep -q '^  "' && echo true || echo false)"
 
 echo "=== 4. TS が Swift の autosave を resume（port 8794）==="
-(cd "$LT_DIR" && exec env PORT=8794 AUTOSAVE=0 RESUME="$TMP/rt-sw.json" /opt/homebrew/bin/bun apps/server/src/main.ts) > "$TMP/ts2.log" 2>&1 &
+(cd "$LT_DIR" && exec env PORT=8794 AUTOSAVE=0 RESUME="$TMP/rt-sw.json" "$BUN" apps/server/src/main.ts) > "$TMP/ts2.log" 2>&1 &
 TS_PID=$!
 wait_up 8794 "$TMP/ts2.log"
 check "★TS が Swift の JSON を resume できる（items 2 復旧）" "true" \
