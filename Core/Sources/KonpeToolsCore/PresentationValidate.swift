@@ -84,7 +84,9 @@ public enum PresentationValidate {
     /// Swift の `.whitespacesAndNewlines` は NBSP や全角スペースを落とさないので**自前集合**
     /// （不一致だと「NBSP だけの投稿」だけ TS と Swift で合否が変わる）
     private static let jsTrimSet: CharacterSet = {
-        var set = CharacterSet(charactersIn: "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{00A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}")
+        // U+FEFF (ZWNBSP) は ECMAScript の WhiteSpace に含まれる。欠けていると
+        // 「U+FEFF のみの投稿」だけ TS は空扱い・Swift は 1 字、で合否が反転する（レビュー#7）
+        var set = CharacterSet(charactersIn: "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{00A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}")
         set.insert(charactersIn: "\u{2000}"..."\u{200A}")
         return set
     }()

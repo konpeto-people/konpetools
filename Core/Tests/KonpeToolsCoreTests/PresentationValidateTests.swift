@@ -48,6 +48,21 @@ final class PresentationValidateTests: XCTestCase {
         if case .ok = PresentationValidate.comment(json("   \n  ")) { XCTFail("空扱いですべき") }
     }
 
+    func testNBSPと全角とFEFFだけは空扱いJSのtrim集合() {
+        // ECMAScript の WhiteSpace に含まれるのに Swift の .whitespaces が落とさない代表。
+        // 「これだけの投稿」が TS では空エラー（＝Swift も空扱い）で一致していなければならない。
+        // U+FEFF(ZWNBSP) はレビュー#7 で判明した欠落
+        for only in ["\u{00A0}", "\u{3000}", "\u{FEFF}", "\u{2007}", "\u{202F}"] {
+            if case .ok = PresentationValidate.comment(json(only)) {
+                XCTFail("U+\(String(only.unicodeScalars.first!.value, radix: 16)) のみは空扱いで弾くべき")
+            }
+        }
+        // 前後の trim も JS と同じ集合で落ちる
+        if case .ok(let v) = PresentationValidate.comment(json("\u{FEFF}送る\u{3000}")) {
+            XCTAssertEqual(v, "送る")
+        } else { XCTFail("通るはず") }
+    }
+
     func test質問は60字議題は40と200字() {
         if case .ng = PresentationValidate.question(json(String(repeating: "質", count: 60))) { XCTFail() }
         if case .ok = PresentationValidate.question(json(String(repeating: "質", count: 61))) { XCTFail() }
