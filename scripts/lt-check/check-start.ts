@@ -158,7 +158,7 @@ await Bun.write(
   `${BIN}/tailscale`,
   `#!/bin/sh
 echo "$@" >> "$FAKE_TAILSCALE_LOG"
-[ "$1" = "funnel" ] && [ "$2" = "--reset" ] && { echo "funnel reset"; exit 0; }
+[ "$1" = "funnel" ] && [ "$2" = "reset" ] && { echo "funnel reset"; exit 0; }
 echo "https://rt.example.ts.net/"
 `,
 );
@@ -172,8 +172,8 @@ check("URL 連結が `//p/` になっていない（tailscale の出力は末尾
 check("開けたときに「開けませんでした」と嘘を言わない", false, /LAN IP のまま続けます/.test(out3));
 await up.interrupt();
 const calls = await readLines(CALLS, "");
-check("起動時に `funnel <port>` を叩く", `funnel ${PORT}`, calls[0] ?? "-");
-check("★終了時に `funnel --reset`（外部に開けたまま終わらない）", "funnel --reset", calls[calls.length - 1] ?? "-");
+check("起動時に `funnel --bg <port>` を叩く（1.52+ 構文。--bg 無しは前景で返らない）", `funnel --bg ${PORT}`, calls[0] ?? "-");
+check("★終了時に `funnel reset`（外部に開けたまま終わらない。旧 --reset は 1.52+ で消えた）", "funnel reset", calls[calls.length - 1] ?? "-");
 check("閉じたことを報告する", true, /funnel を閉じた/.test(up.out()));
 
 console.log("=== 電源警告（pmset を偽バイナリに差し替えて両分岐を見る）===");

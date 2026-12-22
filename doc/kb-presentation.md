@@ -189,3 +189,24 @@ autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシ
   例外が飛んで `refresh()` がそこで中断し、1 項目だけのメニューとして表示された。
   項目を生成するヘルパーは `NSMenuItem(title:action:keyEquivalent:)` で**作るだけ**にし、
   追加は呼び出し側 1 回に限定する（headless でも `swiftc` scratch で再現確認できる）
+
+## 11. tailscale 1.52+ で funnel の CLI が別物に（2026-12-22・1.106 実測 + 公式ドキュメント確認）
+
+- **`tailscale funnel <port>` は foreground**。返ってこない（`Press Ctrl+C to exit`）。
+  旧 LT-System / 旧実装は「即戻って URL を印字」を前提にしていたので、1.106 では
+  ハング → タイムアウト kill → 「開けませんでした」の嘘 + funnel は一瞬開いて閉じる
+  （ユーザー実測の不具合の正体）。正しくは **`tailscale funnel --bg <port>`**（即戻り・永続）
+- **`--reset` フラグは消えた**。`flag provided but not defined: -reset`（実測）。
+  閉じるのは **`tailscale funnel reset`** サブコマンド。旧実装の閉じる処理は
+  新しい tailscale では毎回黙って失敗していた = 「kill しても funnel されたまま」の真犯人
+- **`funnel reset` は全 serve config を消す**（実測: 「funnel config only」のはずが
+  tailnet-only の serve ハンドラー 5 個が消えた。ドキュメントより荒い）。
+  他ツールが serve を使っているマシンでは無差別に叩いてはいけない
+  → **開く前に `serve status --json` をスナップショットし、閉じるとき
+  `serve set-config` で戻す**方式へ移行中（テストマシンで消した場合の復元は
+  `tailscale serve --bg [--https=<port>] <target>` で可能。今回の再縮退もそれで復元した）
+- **funnel の listen は 443 / 8443 / 10000 のいずれか**。既存の serve が 443 を使っていると
+  `listener already exists for port 443` で開けない（失敗理由を UI に出す直至らなかった）
+- **GUI 起動（`open`）の app には PATH が無い**: 既定は `/usr/bin:/bin:/usr/sbin:/sbin` だけで
+  tailscale のある `/usr/local/bin`・`/opt/homebrew/bin` が見えない → `which` が
+  最小 PATH のときだけこの 2 ディレクトリを足す（PATH を差し替える検査は不変）

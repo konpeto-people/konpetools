@@ -29,8 +29,12 @@ enum PresentationServe {
         var funnelURL: String? = nil
         if wantFunnel {
             PresentationRuntime.markFunnelAttempt(true) // 証跡: kill -9 で死んだら次回 GUI 起動時に警告
-            funnelURL = openFunnel(port: port)
-            if funnelURL == nil { PresentationRuntime.markFunnelAttempt(false) } // 開けていない
+            let opened = openFunnel(port: port)
+            funnelURL = opened.url
+            if funnelURL == nil {
+                PresentationRuntime.markFunnelAttempt(false) // 開けていない
+                out("\n⚠ --funnel: funnel を開けなかったので LAN IP のまま続けます\n   \(opened.reason)\n")
+            }
         }
 
         // base: `--funnel` > PUBLIC_BASE_URL（env が無ければ設定）> LAN IP 自動
@@ -83,7 +87,7 @@ enum PresentationServe {
                 if closing { return }
                 closing = true
                 let saved = save(state: state, to: autosaveFile)       // 1. データ（同期書き込み）
-                if funnelTried { closeFunnel() }                       // 2. 外部公開（試みたなら必ず確認しに行く）
+                if funnelTried { out("  " + closeFunnel() + "\n") }     // 2. 外部公開（試みたなら必ず確認しに行く）
                 PresentationRuntime.markFunnelAttempt(false)           // 3. 証跡は閉じ確認「後」に消す（途中で死んだら残す）
                 out(saved != nil ? "\n保存した: \(saved!)\n" : "\n保存しませんでした（AUTOSAVE=0）\n")
                 exit(0) // 司会 URL をもう一度出さない（ターミナルログにトークンを増やさない）
@@ -226,11 +230,18 @@ enum PresentationServe {
 
     // MARK: - 補助コマンド（tailscale / pmset / open）
 
-    /// PATH を自力で引く（親 env の PATH をそのまま見るので、検査の偽バイナリ差し替えが効く）
+    /// PATH を自力で引く（親 env の PATH をそのまま見るので、検査の偽バイナリ差し替えが効く）。
+    /// **例外: GUI 起動（`open`）の既定最小 PATH のときだけ** `/usr/local/bin` と
+    /// `/opt/homebrew/bin` を足す — tailscale はそのどちらかにいるのに、Finder/LaunchAgent 起動の
+    /// app にはそれらが見えない（実測: メニューの funnel が ENOENT で「開けませんでした」になった）。
+    /// PATH を空・専用ディレクトリに差し替える検査は最小 PATH でないので影響しない
+    private static let systemMinimalPath = "/usr/bin:/bin:/usr/sbin:/sbin"
     private static func which(_ name: String) -> String? {
-        guard let path = ProcessInfo.processInfo.environment["PATH"] else { return nil }
-        for dir in path.split(separator: ":") {
-            let candidate = String(dir) + "/" + name
+        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        var dirs = envPath.split(separator: ":").map(String.init)
+        if envPath == systemMinimalPath || dirs.isEmpty { dirs += ["/usr/local/bin", "/opt/homebrew/bin"] }
+        for dir in dirs {
+            let candidate = dir + "/" + name
             if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
         }
         return nil
@@ -275,16 +286,22 @@ enum PresentationServe {
         return ["fail", "error", "unknown", "not running", "logged out"].contains { lower.contains($0) }
     }
 
-    static func openFunnel(port: UInt16) -> String? {
-        let res = run(["tailscale", "funnel", String(port)])
-        let found = firstURL(in: res.out)
-        if res.code != 0 || cliFailed(res.out) || found == nil {
-            let why = res.out.split(separator: "\n").first.map(String.init) ?? "tailscale exit \(res.code)"
-            out("\n⚠ --funnel: funnel を開けなかったので LAN IP のまま続けます\n   \(why)\n")
-            return nil
+    /// funnel を開ける。**tailscale 1.52+ の公式構文は `funnel --bg <port>`**（公式ドキュメント実読 2026-12-22:
+    /// `--bg` 無しは**前景セッションで返ってこない**）。実測事故: 旧構文で呼び続け、1.106 ではハング →
+    /// タイムアウトで kill → 「開けませんでした」の嘘 + funnel は取り残された。
+    /// 成功判定は **exit 0 + URL 実在**（tailscale は失敗でも exit 0 ことがある＝LT 実測なので URL 必須。
+    /// 逆に成功出力に "error" の語があがるため、成功パスで文言検索してはいけない）
+    /// - Returns: url（開けたなら末尾 `/` 無し）と reason（失敗時の tailscale 1 行目）
+    static func openFunnel(port: UInt16) -> (url: String?, reason: String) {
+        let res = run(["tailscale", "funnel", "--bg", String(port)])
+        if let found = firstURL(in: res.out), res.code == 0 {
+            // 末尾 `/` を残すと `${base}/p/` が `//p/` になり、その QR が読めない（URL は QR に載る）
+            return (found.replacingOccurrences(of: "/+$", with: "", options: .regularExpression), "")
         }
-        // 末尾 `/` を残すと `${base}/p/` が `//p/` になり、その QR が読めない（URL は QR に載る）
-        return found?.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        if res.code == 0 && firstURL(in: res.out) == nil {
+            return (nil, res.out.split(separator: "\n").first.map(String.init) ?? "出力に URL が無い（exit 0 の失敗）")
+        }
+        return (nil, res.out.split(separator: "\n").first.map(String.init) ?? "tailscale exit \(res.code)")
     }
 
     private static func firstURL(in text: String) -> String? {
@@ -292,11 +309,20 @@ enum PresentationServe {
             .first(where: { $0.hasPrefix("https://") }).map(String.init)
     }
 
-    static func closeFunnel() {
-        let res = run(["tailscale", "funnel", "--reset"])
-        out(res.code == 0 && !cliFailed(res.out)
-            ? "  funnel を閉じた\n"
-            : "  ⚠ funnel を閉じられません。`tailscale funnel --reset` を手で実行してください（外部に開いたままの可能性があります）\n")
+    /// funnel を閉じる。**tailscale 1.52+ は `funnel reset` サブコマンド**
+    /// （旧 `--reset` フラグは消えている — 1.106 実測で "flag provided but not defined: -reset"。
+    /// つまり旧実装は新しい tailscale では黙って閉じられていなかった = 取り残しの真犯人）。
+    /// 古い tailscale には `--reset` へフォールバックする。報告文を返す（CLI は stdout、GUI は dialog）
+    @discardableResult
+    static func closeFunnel() -> String {
+        var res = run(["tailscale", "funnel", "reset"])
+        let lower = res.out.lowercased()
+        if res.code != 0, lower.contains("not defined") || lower.contains("unknown command") || lower.contains("unrecognized") {
+            res = run(["tailscale", "funnel", "--reset"]) // 1.52 より前のための互済
+        }
+        return res.code == 0 && !cliFailed(res.out)
+            ? "funnel を閉じた"
+            : "⚠ funnel を閉じられません。`tailscale funnel reset` を手で実行してください（外部に開いたままの可能性があります）"
     }
 
     /// caffeinate の `-s` は AC 電源のときだけ効く。一番安い保険

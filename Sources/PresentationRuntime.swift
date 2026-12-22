@@ -100,7 +100,7 @@ final class PresentationRuntime: @unchecked Sendable {
         guard server != nil else { return }
         // 定期保存は無いが、終了前の 1 個は書く（手動保存していなくても上書きされるだけの保険）
         if let st = state { Self.save(st, to: PresentationServe.defaultAutosaveFile()) }
-        if funnelTried { PresentationServe.closeFunnel() } // 開け損ないでも確認しに行く（CLI と同じ約束）
+        if funnelTried { DiagLog.log("lt stop closeFunnel: " + PresentationServe.closeFunnel()) } // 開け損ないでも確認しに行く（CLI と同じ約束）
         funnelTried = false
         funnelURL = nil
         Self.markFunnelAttempt(false)
@@ -138,7 +138,8 @@ final class PresentationRuntime: @unchecked Sendable {
             var report: String
             if self.funnelURL == nil {
                 Self.markFunnelAttempt(true) // 証跡を先に取る（開いている途中で死んでも拾えるように）
-                if let url = PresentationServe.openFunnel(port: self.startedPort) {
+                let opened = PresentationServe.openFunnel(port: self.startedPort)
+                if let url = opened.url {
                     self.funnelTried = true
                     self.funnelURL = url
                     st.setBaseUrl(url)
@@ -147,25 +148,32 @@ final class PresentationRuntime: @unchecked Sendable {
                 } else {
                     // 開けていないので証跡は消す（「開いたかもしれない」が残ると無駄な警告になる）
                     Self.markFunnelAttempt(false)
-                    report = "funnel を開けませんでした。LAN IP 版のまま続けます"
+                    // 失敗理由（tailscale の 1 行目）を必ず添える。理由なしの「開けませんでした」は
+                    // 調査不能になる（実測: 443 衝突もハングも、すべて同じ無表情の失敗に見えた）
+                    report = "funnel を開けませんでした。LAN IP 版のまま続けます\n\n\(opened.reason)"
                 }
             } else {
-                PresentationServe.closeFunnel()
+                let closed = PresentationServe.closeFunnel()
                 self.funnelTried = false
                 self.funnelURL = nil
                 Self.markFunnelAttempt(false)
                 let plain = PresentationServe.resolveBase(funnelURL: nil, port: self.startedPort, envValue: self.settings.presentationBaseURLOverride)
                 st.setBaseUrl(plain.url)
                 DiagLog.log("lt funnel close")
-                report = "funnel を閉じました。base は \(plain.url) に戻りました\n（QR を見せ直してください）"
+                report = closed.contains("⚠")
+                    ? closed + "\nbase は \(plain.url) に戻しました"
+                    : "funnel を閉じました。base は \(plain.url) に戻りました\n（QR を見せ直してください）"
             }
             DispatchQueue.main.async { done(report) }
         }
     }
 
-    /// 死亡証跡のリセット（次回起動警告の「reset する」ボタンから）。閉じたことを確認できたので消す
+    /// 死亡証跡のリセット（次回起動警告の「reset する」ボタンから）。閉じたことを確認できたら証跡を消す
     func clearFunnelAttempt() {
-        opQueue.async { PresentationServe.closeFunnel(); Self.markFunnelAttempt(false) }
+        opQueue.async {
+            DiagLog.log("lt clearFunnelAttempt: " + PresentationServe.closeFunnel())
+            Self.markFunnelAttempt(false)
+        }
     }
 
     // MARK: - 復旧・保存（CLI と同じ byte 契約）
