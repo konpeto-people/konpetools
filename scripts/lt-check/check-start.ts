@@ -297,6 +297,38 @@ if (await alive("http://localhost:8787")) {
   await def.interrupt();
 }
 
+console.log("=== bind 失敗（ポート競合）→ 競合解消で再起動できる（R8 の回帰）===");
+// 実測バグ（2026-12-22・ユーザー実機）: bind 失敗後もプロセスが生き続け（CLI）、GUI では死んだ
+// サーバが running のまま残留して、以後の起動が silent no-op になった。期待挙動:
+// bind 失敗は**即 exit**、競合が消えれば**同じポートに立てる**
+const CONFLICT_PORT = 8808;
+let occupier: ReturnType<typeof Bun.serve> | null = null;
+try {
+  occupier = Bun.serve({ port: CONFLICT_PORT, fetch: () => new Response("occupied") });
+} catch {}
+if (!occupier) {
+  skip("bind 失敗 → 競合解消 → 再起動", `${CONFLICT_PORT} が占有できない（他程序中）`);
+} else {
+  const collide = Bun.spawn([KONPE, "--lt-serve", "-presentationBaseURL", ""], {
+    env: { ...process.env, PORT: String(CONFLICT_PORT), AUTOSAVE: SAVE, RATE_LIMIT_PER_MIN: "10000" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const outcome = await Promise.race([
+    collide.exited.then(() => "exit" as const),
+    Bun.sleep(5000).then(() => "alive" as const),
+  ]);
+  check("ポート競合 → bind 失敗で終了（listen できずに生き続けない）", "exit", outcome);
+  if (outcome === "alive") collide.kill(2); // 旧バグのままハングしていないかの保険
+  const collideErr = new TextDecoder().decode(await new Response(collide.stderr).arrayBuffer());
+  check("bind 失敗を明示（「起動失敗」＋エラーが続く）", true, /起動失敗/.test(collideErr));
+  occupier.stop(true);
+  await Bun.sleep(300);
+  const revived = await boot([], {}, { port: CONFLICT_PORT });
+  check("★競合が消えたら同じポートに再投入できる（以後ずっと起動不可の回帰）", true, await alive(`http://localhost:${CONFLICT_PORT}`));
+  await revived.interrupt();
+}
+
 await Bun.spawnSync(["rm", "-rf", TMP]);
 if (summary() > 0) process.exit(1);
 

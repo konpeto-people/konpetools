@@ -116,18 +116,20 @@ final class PresentationRuntime: @unchecked Sendable {
         }
 
         let srv = PresentationServer(port: port, state: st)
-        do {
-            try srv.start()
-        } catch {
-            return "ポート \(port) を取れません（`--lt-serve` や他アプリが起動していませんか？）\n\(error.localizedDescription)"
-        }
-        // bind 失敗は start() の**後**に非同期で届くことがある（NWListener はバインドを throw しない）。
-        // その場で失敗を知れたときと同じ扱いにする（レビュー#3）
+        // callback は **start() の前**に代入する（R8）。bind 失敗は PresentationServer.start() が
+        // 初回状態を待って同期 throw するが、`.waiting` 経由で後に `.failed` が来る経路では
+        // まだ誰も callback を見ていない、という隙をなくす。受取側の `server === srv` ガードで
+        // 開始途中の遅延イベントは安全に捨てられる（レビュー#3 の保険はそのまま維持）
         srv.onListenFailure = { [weak self, weak srv] message in
             DispatchQueue.main.async {
                 guard let self, self.server === srv else { return } // 旧サーバの遅延イベントは無視
                 self.handleListenFailure(message)
             }
+        }
+        do {
+            try srv.start()
+        } catch {
+            return "ポート \(port) を取れません（`--lt-serve` や他アプリが起動していませんか？）\n\(error.localizedDescription)"
         }
         server = srv
         state = st

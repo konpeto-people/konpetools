@@ -88,30 +88,52 @@ final class PresentationServer {
 
     // MARK: - 起動 / 停止
 
+    /// bind 失敗を同期で知らせるための初回状態受け渡し箱（R8）。
+    /// `.failed` の書き込みは server.queue、読み取りは semaphore の happens-after 保証後（main）
+    private final class InitialBindError: @unchecked Sendable {
+        var value: NWError?
+    }
+
     func start() throws {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw NWError.posix(.EINVAL) }
         let listener = try NWListener(using: params, on: nwPort)
         listener.newConnectionHandler = { [weak self] conn in self?.begin(conn) }
+        // **bind 失敗の同期化**（R8・実測バグ「1 回ポート競合すると以後の起動が silent no-op」の根治）。
+        // NWListener はバインド失敗を throw せず `.failed` を非同期に寄越すだけなので、旧実装では
+        // start() が成功を返した直後に callback 代入より先へ `.failed` が走ると握りつぶされ、
+        // 死んだサーバが running のまま残留した。ここで初回状態イベント（ready/waiting/failed）を
+        // 有界（2s）で待ち、failed なら rollback して throw する。EADDRINUSE は実測 ~100ms で着く
+        let firstState = DispatchSemaphore(value: 0)
+        let bindError = InitialBindError()
         listener.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed(let error):
                 FileHandle.standardError.write(Data("listen 失敗: \(error)\n".utf8))
-                // ヘッドレス（--lt-serve）でも stderr は出す。GUI 側はコールバックで受取って停止する
+                // ヘッドレス（--lt-serve）でも stderr は出す。GUI 側はコールバックで受取って停止する。
+                // 開始途中の早い `.failed` もここに走るが、受け手（Runtime）は `server === srv` ガードで
+                // 無視する — 同期 throw 側が必ず拾うので取りこぼしはない（R8）
+                bindError.value = error
+                firstState.signal()
                 self?.onListenFailure?(String(describing: error))
+            case .ready, .waiting:
+                // waiting は framework がリトライする一時待機（失敗ではない）。後の failed は保険が拾う
+                firstState.signal()
             default: break
             }
         }
-        // listener / sseClients / timers / unsubscribeState の**書き込みも** server.queue に寄せる
-        // （PresentationState と sseClients の単一所有者原則。メイン書きと queue 書きの COW 競合を
-        // なくす — レビュー#4）
         queue.sync {
             listener.start(queue: queue)
             self.listener = listener
             // 配信の扇出は 1 箇所だけ（TS の onFrame 購読と同じ位置）
             unsubscribeState = state.onFrame { [weak self] frame in self?.broadcast(frame) }
             startTimers()
+        }
+        // メインから queue を塞がずに初回状態だけを待つ（queue.sync は戻っている。イベントは queue 配信）
+        if firstState.wait(timeout: .now() + 2) == .success, let error = bindError.value {
+            stop() // タイマー・購読・listener を半途のまま残さない
+            throw error
         }
     }
 
