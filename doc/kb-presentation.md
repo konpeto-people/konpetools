@@ -245,3 +245,12 @@ banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参�
   （NWListener のイベント駆動。接続数に対してスレッドは増えない）。5 分間フラットでリーク兆しなし、
   終了は autosave 経路込みで正常。200 接続でも +5.5MB 程度の外挿 → サーバ側資源は実用上無問題。
   未測: 実イベント量（投稿/拍手の符号化）、tailscale edge 越し、App Nap（GUI モード固有）
+- **GUI モード + funnel 経由の実測（2026-12-22・メニュートグル ON + funnel on + SSE 30 本
+  （funnel URL 経由）+ 画面共有 live・304 秒）**: KonpeTools（アプリ全体）RSS 147.6→147.9MB の
+  **+224KB のみでフラット**・CPU +5.1s（avg 1.66%・max 8%）。**ただし 144MB/1.66% は常駐モジュール
+  （クリップボード/タイリング等）+ AppKit 込みのアプリ全体の値**でプレゼン単体の寄与ではない
+  （headless 単体は 10MB/0.0%）。tailscaled は 15.2MB フラット・CPU +0.08s（0.03%）で
+  **funnel edge のコストは実質ゼロ**。画面共有はサーバ側シグナリングのみで媒体はブラウザ P2P、
+  コストは Safari の WebContent（符号化 ~3% + 受信 ~3%）に出る → 会場 Mac の資源心配は不要、
+  共有の電池食いは「司会 Mac で長時間 ON にしない」の話。
+  注: この方式ではスレッド数と GUI アイドルベースライン（トグル OFF 比較）は未取得
