@@ -452,13 +452,19 @@ public indirect enum PresentationJSON: Codable, Equatable, Sendable {
         }
     }
 
+    /// `Int(d)` に安全に変換できる絶対値の上限（Int64 の 9.22e18 に余裕を取った値）。
+    /// **encode / intValue の両方で同じ境界を見る**こと。片方だけだと
+    /// 「書き出しは守っているのに、読み込みで `Int(1e300)` がトラップしてアプリが死ぬ」
+    /// という非対称になる（レビュー#6。autosave.json は外部ファイルなので信頼できない）
+    static let intSafeBound: Double = 9.2e18
+
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         switch self {
         case .string(let s): try c.encode(s)
         case .number(let d):
             // 整数値なら整数のまま出す（TS の JSON.stringify と同じ形。300.0 ではなく 300）
-            if d == d.rounded(), abs(d) < 9.2e18 { try c.encode(Int(d)) } else { try c.encode(d) }
+            if d == d.rounded(), abs(d) < Self.intSafeBound { try c.encode(Int(d)) } else { try c.encode(d) }
         case .bool(let b): try c.encode(b)
         case .array(let a): try c.encode(a)
         case .object(let o): try c.encode(o)
@@ -466,9 +472,11 @@ public indirect enum PresentationJSON: Codable, Equatable, Sendable {
         }
     }
 
-    /// TS 的な数値フィールド検査用。整数値でなければ nil（`since=1.5` を弾くのに使う）
+    /// TS 的な数値フィールド検査用。整数値でなければ nil（`since=1.5` を弾くのに使う）。
+    /// 範囲外（`isFinite` でも Int に載らない値）も nil → 呼び出し側の
+    /// 「壊れていたら新規開始」フォールバックに乗せる（レビュー#6）
     public var intValue: Int? {
-        if case .number(let d) = self, d == d.rounded(), d.isFinite { return Int(d) }
+        if case .number(let d) = self, d == d.rounded(), d.isFinite, abs(d) < Self.intSafeBound { return Int(d) }
         return nil
     }
 
