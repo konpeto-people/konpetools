@@ -254,3 +254,33 @@ banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参�
   コストは Safari の WebContent（符号化 ~3% + 受信 ~3%）に出る → 会場 Mac の資源心配は不要、
   共有の電池食いは「司会 Mac で長時間 ON にしない」の話。
   注: この方式ではスレッド数と GUI アイドルベースライン（トグル OFF 比較）は未取得
+
+## 13. R7 レビュー修正で確定した実装契約（2026-12-22・`doc/plan-lt-review-fixes.md` #1〜#11）
+
+- **HTTP パーサは本文スライス「前」に Content-Length を検証する**: `buf.count >= bodyStart + cl` の
+  比較と `subdata(in: bodyStart..<bodyStart+cl)` は cl が負だと不正 Range・cl が巨大だと
+  `bodyStart + cl` の**加算そのものが overflow trap**。`isFinite` や後段の max チェックでは守れない
+  （crash 経路が防御より先）。RFC の「400 で返して閉じる」を `.malformed` 分岐で受ける形にした
+  （読み足し継続は成立しない待ちなので不可）。回帰検査は raw socket（curl は不正 CL を送れない）
+- **`NWListener(using:on:)` はバインド失敗を throw しない**: 失敗は `stateUpdateHandler(.failed)` の
+  **非同期到着**。`try` を囲んだ `do/catch` のエラー文（「ポートを取れません」）は実質死んでいて、
+  「動いていないのに稼働中」表示が残った。`onListenFailure` を Runtime に配線し、
+  stop() と同じ契約（保存→funnel 確認→アラート）で回収する
+- **tailscale の「閉じた」は文字列確認まで含めてから証跡を消す**: exit 0 嘘問題（§3/§11）と同じ根。
+  `closeFunnel()` を `(closed, report)` の構造化返却にして、stop / toggleFunnel /
+  clearFunnelAttempt / CLI installShutdown の 4 経路すべて「closed が true のときだけ
+  markFunnelAttempt(false)」。閉じ損ないで証跡を消すと、開いたままの funnel が
+  **唯一の公共安全装置（次回起動警告）から消える**。試みていない回の残骸証跡にも触らない
+- **funnel 閉じの `usleep` ポーリング（20s+grace 2s）をメインで待つと ~22s フリーズ**:
+  funnel トグルは非同期化したのに stop() だけ同期残留していた（kb §10 の続き）。
+  通常 stop は funnel 閉じを opQueue に投げ、**終了フックだけ同期**（`closeFunnel(timeout: 5)` で
+  有界化。20s のままだと OS に kill される）の 2 経路。
+  順序契約「保存 → 外部公開を閉じる」は保たれる（サーバ停止済みの funnel に届くものはない）
+- **PresentationState の読み取りも server.queue 経由**: 「キューからだけ触る」不変条件は
+  書き込みだけでなく **`autosaveJSON()`・メニュー表示のセッション読み**にも必要
+  （CoW String をメインで読んでいては競合 crash がありうる）。`snapshotSync`（有界な queue.sync）と
+  funnel 状態のロックで閉じた。`queue.sync` のデッドロック点検は「キューがメインを待たない」確認
+- **検査の偽陽性は「測っていない绿」**: 外部 `timeout` コマンドは macOS 素の環境に無い。
+  不在時 curl は走らず `grep -c` が空に 0 を返し**期待値 0 と一致して素通り**した（check-api の
+  SSE 圧縮検査）。curl 内蔵 `--max-time` を使う。同じ類で、LOG の前回残骸は古いトークンで
+  全検査 404 の謎全崩れになるので preflight（healthz + LOG トークン実効性）で止める

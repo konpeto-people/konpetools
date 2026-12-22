@@ -75,6 +75,16 @@ Minor / Nit は対象外（必要なら本 plan の追記節へ転載して個�
   tailscale 恒久障害時は「reset する」で消せる
 - funnel 実測（開けて閉じて）は当機械の tailscale 状況に依存するため、実機確認はユーザーへ
 
+## 結果（2026-12-22 完了・実機確認待ち）
+
+- #1〜#11 すべて 1 指摘 1 コミットで完了（#1 `9559b00` … #11 `6eb81ec`。plan 登録 `5ce6d87`）
+- 通し検証: `swift test` **123/0**（新規 PresentationJSONTests 3 本 + EncodeTests 6 本 + FEFF 1 本）、
+  build-check 緑、check-api **180/0**（新検査: CL -1/非数/Int.max の 400 と生存確認）、
+  check-start **49/0**（CLI 終了 1 経路の口）、check-web-artifact 差分ゼロ、
+  check-interop は当機械に LT-System が無く preflight exit 2（他機で回す）
+- 知見は `doc/kb-presentation.md` §13 へ移管済み
+- 実機待ち: メニュー停止のフリーズ解消 / bind 失敗アラート / funnel 閉じ損ない警告（#2 #3 #5 の GUI 経路）
+
 ## 完了後に kb へ（`doc/kb-presentation.md`）
 
 - HTTP パーサの Content-Length 検証は「読み足し判定の前に」やる（`bodyStart + cl` の加算が先に溢れる）
