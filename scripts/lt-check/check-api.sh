@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # API のブラックボックス検査（LT-System scripts/check-api.sh の移植・plan-lt-port.md 手順3）。
-# **Phase A の対象は `../LT-System` の bun サーバ**。事前に起動しておく:
-#   cd ../LT-System && PORT=8791 AUTOSAVE=0 bun apps/server/src/main.ts > /tmp/rt.log 2>&1 &
-#   BASE=http://localhost:8791 LOG=/tmp/rt.log bash scripts/lt-check/check-api.sh
+# 対象は KonpeTools（`--lt-serve`）。事前に起動しておく（**LOG は毎回新しいファイル**。
+# 前回残骸だとトークン突合の preflight で即停止する — レビュー#10）:
+#   LOG=/tmp/rt-$$.log
+#   PORT=8791 AUTOSAVE=0 build-check/Build/Products/Debug/KonpeTools.app/Contents/MacOS/KonpeTools --lt-serve > "$LOG" 2>&1 &
+#   BASE=http://localhost:8791 LOG="$LOG" bash scripts/lt-check/check-api.sh
+# （旧 Phase A の bun 版: `cd ../LT-System && PORT=8791 AUTOSAVE=0 bun apps/server/src/main.ts` でも可）
 # M17（plan-presentation-server.md P-C）で対象は KonpeTools（`--lt-serve`）へ切り替わった。
 # QR の中身検査は npm qrcode との byte 一致をやめ、Vision 復号（check-qr-decode.swift）に差し替え済み（P23 §4.3）。
 #
@@ -13,12 +16,23 @@ set -uo pipefail
 BASE=${BASE:-http://localhost:8787}
 LOG=${LOG:-/tmp/rt.log}
 
+# ---- 事前チェック（レビュー#10）----
+# LOG の**前回残骸**は古いトークンを含み、以後の検査が全部 404 で全崩れする
+# （失败原因が「サーバ調べる」に見えて調査コストが高い）。BASE 生存と
+# LOG 最新トークンの突合を先にやる。LOG は新しいファイルを使うのが安全
+# （例: LOG=/tmp/rt-$$.log）
+[ -f "$LOG" ] || { echo "起動ログが無い: $LOG（--lt-serve を起動して stdout をここへ）"; exit 1; }
+curl -s --max-time 5 "$BASE/healthz" | grep -q konpetools || { echo "BASE=$BASE にサーバが居ない/応答が違う（--lt-serve を起動する。bun 版なら healthz 文言不一致）"; exit 1; }
+
 PT=$(grep -o '/p/[A-Za-z0-9_-]\{22\}' "$LOG" | head -1 | cut -d/ -f3)
 DT=$(grep -o '/d/[A-Za-z0-9_-]\{22\}' "$LOG" | head -1 | cut -d/ -f3)
 HT=$(grep -o '/h/[A-Za-z0-9_-]\{22\}' "$LOG" | head -1 | cut -d/ -f3)
 MT=$(grep -o '/m/[A-Za-z0-9_-]\{22\}' "$LOG" | head -1 | cut -d/ -f3)
 FAKE=AAAAAAAAAAAAAAAAAAAAAA # 正しい形・違う値
 if [ -z "$PT$DT$HT$MT" ]; then echo "トークンが見つからない: $LOG"; exit 1; fi
+# ★残骸検知: LOG のトークンが今の BASE で実際に効くこと（死んだログで全検査を無駄撃ちしない）
+DT_CODE=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H "x-rt-token: $DT" "$BASE/api/d/state")
+[ "$DT_CODE" = "200" ] || { echo "LOG=$LOG のトークンが BASE=$BASE で効かない（code=$DT_CODE。前回の残骸ログでは？ LOG を新ファイルでやり直し）"; exit 1; }
 
 pass=0
 fail=0
@@ -31,13 +45,15 @@ check() { # check <名前> <期待> <実際>
     printf '  FAIL  %s\n        期待 [%s]\n        実際 [%s]\n' "$1" "$2" "$3"
   fi
 }
-get() { curl -s -H "x-rt-token: $DT" "$BASE$1"; }
-host() { curl -s -H "x-rt-token: $HT" -H 'content-type: application/json' -X POST "$BASE$1" --data-binary "$2"; }
-code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+# ヘルパ curl には必ずタイムアウト（サーバが詰まったとき検査全体がハングする — レビュー#10。
+# curl は -m が無いと無限に待つ。10 秒は「ローカルで正常応答の桁」に対する余裕）
+get() { curl -s --max-time 10 -H "x-rt-token: $DT" "$BASE$1"; }
+host() { curl -s --max-time 10 -H "x-rt-token: $HT" -H 'content-type: application/json' -X POST "$BASE$1" --data-binary "$2"; }
+code() { curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$@"; }
 # localhost は「信頼できるプロキシ」扱いなので X-Forwarded-For が効く。レート制限のバケットを分ける
-pad() { curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/p/$PT/$1" -H "x-forwarded-for: $3" \
+pad() { curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST "$BASE/api/p/$PT/$1" -H "x-forwarded-for: $3" \
   -H 'content-type: application/json' --data-binary "$2"; }
-padraw() { curl -s -X POST "$BASE/api/p/$PT/$1" -H "x-forwarded-for: $3" -H 'content-type: application/json' --data-binary "$2"; }
+padraw() { curl -s --max-time 10 -X POST "$BASE/api/p/$PT/$1" -H "x-forwarded-for: $3" -H 'content-type: application/json' --data-binary "$2"; }
 # JSON の組み立てと解釈は python に持たせる（シェルの quotes 問題の根絶）
 J_TEXT() { python3 -c 'import json,sys;print(json.dumps({"text":sys.argv[1]}))' "$1"; }
 FIELD() { # FIELD onair.title（stdin の JSON から辿って印字。None は "None"）
@@ -167,7 +183,10 @@ check "export は添付で落ちる" "yes" "$(curl -s -D- -o /dev/null -H "x-rt-
 check "export に全件入る" "yes" "$(curl -s -H "x-rt-token: $HT" "$BASE/api/h/export" | python3 -c 'import sys,json;d=json.load(sys.stdin);print("yes" if d["session"]["topics"] and d["session"]["items"] and d["version"]==1 else "no")')"
 ENC=$(curl -s --compressed -o /dev/null -D - -H "x-rt-token: $HT" "$BASE/api/h/export" | tr -d '\r' | grep -i '^content-encoding' | cut -d' ' -f2)
 check "JSON は gzip で飛ぶ（アセットも同じ経路）" "gzip" "${ENC}"
-SSE_ENC=$(timeout 3 curl -sN --compressed -o /dev/null -D - "$BASE/api/d/events?t=$DT" | tr -d '\r' | grep -ci '^content-encoding')
+# SSE はヘッダだけ先に受け取って 3 秒で切る。**外部 `timeout` コマンドは使わない** —
+# macOS 素の環境に無く、無い環境では curl が走らず grep -c が空に 0 を返して
+# 「何も測らず緑」の偽陽性になっていた（レビュー#10）。--max-time は curl 内蔵
+SSE_ENC=$(curl -sN --max-time 3 --compressed -o /dev/null -D - "$BASE/api/d/events?t=$DT" | tr -d '\r' | grep -ci '^content-encoding')
 check "SSE は圧縮しない（gzip がフレームを溜めるのを防ぐ）" "0" "${SSE_ENC}"
 check "QR は SVG" "image/svg+xml" "$(curl -sI -H "x-rt-token: $DT" "$BASE/api/d/qr.svg" | tr -d '\r' | grep -i '^content-type' | cut -d' ' -f2)"
 check "QR は ?t= でも開く（<img> 用）" "image/svg+xml" "$(curl -sI "$BASE/api/d/qr.svg?t=$DT" | tr -d '\r' | grep -i '^content-type' | cut -d' ' -f2)"
@@ -435,7 +454,7 @@ check "別 IP は影響されない" "201" "$(pad comments "$B_RUSH" $IP_C)"
 if [ "${HB:-0}" = "1" ]; then
   echo "=== heartbeat（無通信 25 秒。遅い） ==="
   echo "  待っている間 1 件も打ち込まないこと"
-  N=$(timeout 25 curl -sN "$BASE/api/d/events?t=$DT" | grep -c '^event: hb')
+  N=$(curl -sN --max-time 25 "$BASE/api/d/events?t=$DT" | grep -c '^event: hb')
   check "heartbeat が 1 本以上来る" "yes" "$(if [ "${N:-0}" -ge 1 ]; then echo yes; else echo no; fi)"
   echo "  (${N:-0} 本受信)"
 fi

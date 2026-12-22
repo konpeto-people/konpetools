@@ -40,7 +40,7 @@ trap cleanup EXIT
 # 前の回で取り残したサーバにポートを取られると「失敗が別の意味」になるので先に掃き掃除
 for p in 8792 8793 8794; do lsof -ti "tcp:$p" 2>/dev/null | xargs kill -9 2>/dev/null; done
 wait_up() { # wait_up <port> <ログ>: healthz を待つ。立たなければそこで止める
-  for _ in $(seq 40); do curl -s -o /dev/null "http://localhost:$1/healthz" && return 0; sleep 0.25; done
+  for _ in $(seq 40); do curl -s --max-time 10 -o /dev/null "http://localhost:$1/healthz" && return 0; sleep 0.25; done
   echo "サーバが立たない: port $1"; tail -5 "$2"; exit 1
 }
 tok() { grep -o "/$1/[A-Za-z0-9_-]\{22\}" "$2" | head -1 | cut -d/ -f3; } # tok <役割> <ログ>
@@ -57,11 +57,11 @@ TP=$(tok p "$TMP/ts1.log"); TD=$(tok d "$TMP/ts1.log"); TH=$(tok h "$TMP/ts1.log
 B_TOPIC=$(python3 -c 'import json;print(json.dumps({"title":"相互運用の議題","detail":"Swift が読めるか"}))')
 B_CMT=$(python3 -c 'import json;print(json.dumps({"text":"TS 側の投稿","nickname":"太郎"}))')
 B_THEME=$(python3 -c 'import json;print(json.dumps({"theme":"light"}))')
-check "議題追加が 201" "201" "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8792/api/h/topics -H "x-rt-token: $TH" -H 'content-type: application/json' --data-binary "$B_TOPIC")"
-check "投稿が 201（TS 側）" "201" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:8792/api/p/$TP/comments" -H 'content-type: application/json' --data-binary "$B_CMT")"
-curl -s -o /dev/null -X POST http://localhost:8792/api/h/theme -H "x-rt-token: $TH" -H 'content-type: application/json' --data-binary "$B_THEME"
-curl -s -H "x-rt-token: $TD" http://localhost:8792/api/d/state > "$TMP/ts-d.json"
-curl -s -H "x-rt-token: $TH" http://localhost:8792/api/h/state > "$TMP/ts-h.json"
+check "議題追加が 201" "201" "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST http://localhost:8792/api/h/topics -H "x-rt-token: $TH" -H 'content-type: application/json' --data-binary "$B_TOPIC")"
+check "投稿が 201（TS 側）" "201" "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST "http://localhost:8792/api/p/$TP/comments" -H 'content-type: application/json' --data-binary "$B_CMT")"
+curl -s --max-time 10 -o /dev/null -X POST http://localhost:8792/api/h/theme -H "x-rt-token: $TH" -H 'content-type: application/json' --data-binary "$B_THEME"
+curl -s --max-time 10 -H "x-rt-token: $TD" http://localhost:8792/api/d/state > "$TMP/ts-d.json"
+curl -s --max-time 10 -H "x-rt-token: $TH" http://localhost:8792/api/h/state > "$TMP/ts-h.json"
 stop "$TS_PID"; TS_PID=
 check "TS autosave が書ける" "true" "$([ -f "$TMP/rt-ts.json" ] && echo true || echo false)"
 
@@ -73,8 +73,8 @@ check "★Swift が TS の JSON を resume できる（1 件復旧）" "true" \
   "$(grep -q 'resume:' "$TMP/sw.log" && grep -q 'items 1)' "$TMP/sw.log" && echo true || echo false)"
 SP=$(tok p "$TMP/sw.log"); SD=$(tok d "$TMP/sw.log"); SH=$(tok h "$TMP/sw.log")
 check "トークンは据え置き（base だけ今日の値へ）" "$TD" "$SD"
-curl -s -H "x-rt-token: $SD" http://localhost:8793/api/d/state > "$TMP/sw-d.json"
-curl -s -H "x-rt-token: $SH" http://localhost:8793/api/h/state > "$TMP/sw-h.json"
+curl -s --max-time 10 -H "x-rt-token: $SD" http://localhost:8793/api/d/state > "$TMP/sw-d.json"
+curl -s --max-time 10 -H "x-rt-token: $SH" http://localhost:8793/api/h/state > "$TMP/sw-h.json"
 for f in seq theme idleNote share.state onair.kind; do
   check "resume 後の d/state.$f が一致" "$(FIELD "$TMP/ts-d.json" "$f")" "$(FIELD "$TMP/sw-d.json" "$f")"
 done
@@ -84,10 +84,10 @@ done
 
 echo "=== 3. Swift に足して SIGTERM → Swift が autosave / export を書く ==="
 B_CMT2=$(python3 -c 'import json;print(json.dumps({"text":"Swift 側の投稿","nickname":"花子"}))')
-check "投稿が 201（Swift 側）" "201" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:8793/api/p/$SP/comments" -H 'content-type: application/json' --data-binary "$B_CMT2")"
-curl -s -H "x-rt-token: $SD" http://localhost:8793/api/d/state > "$TMP/sw2-d.json"
-curl -s -H "x-rt-token: $SH" http://localhost:8793/api/h/state > "$TMP/sw2-h.json"
-curl -s -H "x-rt-token: $SH" http://localhost:8793/api/h/export > "$TMP/sw-export.json"
+check "投稿が 201（Swift 側）" "201" "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST "http://localhost:8793/api/p/$SP/comments" -H 'content-type: application/json' --data-binary "$B_CMT2")"
+curl -s --max-time 10 -H "x-rt-token: $SD" http://localhost:8793/api/d/state > "$TMP/sw2-d.json"
+curl -s --max-time 10 -H "x-rt-token: $SH" http://localhost:8793/api/h/state > "$TMP/sw2-h.json"
+curl -s --max-time 10 -H "x-rt-token: $SH" http://localhost:8793/api/h/export > "$TMP/sw-export.json"
 stop "$SW_PID" TERM; SW_PID=
 check "SIGTERM でも autosave を書く（終了 1 経路）" "true" "$([ -f "$TMP/rt-sw.json" ] && echo true || echo false)"
 check "★export が読める JSON（version/exportedAt/tokens.p）" "true,true,true" \
@@ -101,8 +101,8 @@ wait_up 8794 "$TMP/ts2.log"
 check "★TS が Swift の JSON を resume できる（items 2 復旧）" "true" \
   "$(grep -q 'items 2)' "$TMP/ts2.log" && echo true || echo false)"
 TD2=$(tok d "$TMP/ts2.log"); TH2=$(tok h "$TMP/ts2.log")
-curl -s -H "x-rt-token: $TD2" http://localhost:8794/api/d/state > "$TMP/ts2-d.json"
-curl -s -H "x-rt-token: $TH2" http://localhost:8794/api/h/state > "$TMP/ts2-h.json"
+curl -s --max-time 10 -H "x-rt-token: $TD2" http://localhost:8794/api/d/state > "$TMP/ts2-d.json"
+curl -s --max-time 10 -H "x-rt-token: $TH2" http://localhost:8794/api/h/state > "$TMP/ts2-h.json"
 for f in seq theme idleNote share.state onair.kind; do
   check "TS resume 後の d/state.$f が一致" "$(FIELD "$TMP/sw2-d.json" "$f")" "$(FIELD "$TMP/ts2-d.json" "$f")"
 done
