@@ -284,3 +284,28 @@ banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参�
   不在時 curl は走らず `grep -c` が空に 0 を返し**期待値 0 と一致して素通り**した（check-api の
   SSE 圧縮検査）。curl 内蔵 `--max-time` を使う。同じ類で、LOG の前回残骸は古いトークンで
   全検査 404 の謎全崩れになるので preflight（healthz + LOG トークン実効性）で止める
+
+## 14. R8 bind 失敗の握りつぶしと初回状態待ち（2026-12-22・`doc/plan-lt-bind-race.md`）
+
+- **NWListener はバインド失敗を throw しない**（おさらい）。レビュー#3 で `onListenFailure`
+  コールバックを受けたが、**代入が `start()` の後**だったため EADDRINUSE の `.failed` が
+  server.queue 上で先へ走ると callback が nil で握りつぶされ、**死んだサーバが running のまま
+  残留**した。以後 `start()` は `guard server == nil` で成功扱いの no-op を返し、
+  ポートが空いても永久に起動できない（ユーザー実測「1 回ポート競合すると次から起動失敗」）
+- 根治は **bind 失敗を同期 throw に変える**こと: `stateUpdateHandler` で
+  **初回状態イベント（ready/waiting/failed）を有界 2s で待ち**、failed なら `stop()` で
+  rollback して `start()` が `NWError` を throw。EADDRINUSE は実測 ~100ms で着くので
+  メイン待ち受けは体感なし。`.waiting` はリトライ待ちであって失敗ではない（成功通し。
+  死ねば後の `.failed` 保険が拾う）。callback 代入も `start()` の前へ（順序の穴を両方塞ぐ）
+- **CLI の挙動が「生きていて動かない」→「exit(1)」に変わった**。bind 失敗で stderr だけ出して
+  dispatchMain で生き続けるのは、外からは起動成功に見えて最悪（check-start に回帰 3 項目追加）
+- **副次落とし穴: UserDefaults argument domain は String 進入**。`-presentationPort 18787` は
+  引数ドメインに**文字列**で入り、`object(forKey:) as? Int` が失敗して**黙って無視**される。
+  CLI 検査は `PORT` env を使うこと（check-start はそれでisolated）。デバッグの初手で
+  はまったので記録（実機デバッグのポート切り替えも同じ穴に注意）
+- **無署名 CLI バイナリでは NWListener が `.failed(EINVAL)` で起動不能**（swiftc 直接実行品で実測）。
+  Network.framework はコードしぐさを見るらしい。**ad-hoc `codesign -s -` を足すと素直に動く**。
+  presentation のListener挙動を単体で確かめる harness は「本物の Sources を symlink した
+  SwiftPM 実行物 + codesign + ファイルシグナルでの決定的タイミング」で作るのが速い
+  （占有者 kill のタイミングを sleep で合わせると必ず競合する。`dead.flag` のような
+  観測可能イベントで待たせる）
