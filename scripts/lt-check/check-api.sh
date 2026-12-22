@@ -47,6 +47,21 @@ for k in sys.argv[1].split("."):
   d = d[int(k)] if isinstance(d, list) else d[k]
 print("None" if d is None else d)' "$1"
 }
+# CL_PROBE <content-length 値>: 生ソケットで POST を打ち応答 1 行目を出す（閉じられたら CLOSED）。
+# curl は不正な Content-Length を弾いて送れないので raw socket（レビュー#1 の回帰検査用）
+CL_PROBE() {
+  python3 -c 'import socket,sys
+from urllib.parse import urlparse
+u = urlparse(sys.argv[1])
+s = socket.create_connection((u.hostname, u.port or 80), timeout=5)
+s.sendall(b"POST /api/p/x/comments HTTP/1.1\r\nhost: probe\r\ncontent-length: " + sys.argv[2].encode() + b"\r\ncontent-type: application/json\r\n\r\n")
+try:
+    d = s.recv(200)
+except Exception:
+    d = b""
+print(d.split(b"\r\n")[0].decode(errors="replace") if d else "CLOSED")
+s.close()' "$BASE" "$1"
+}
 
 IP_A=203.0.113.1 # 検証項目
 IP_B=203.0.113.2 # onair の流れ
@@ -63,6 +78,14 @@ BADROLE=$(python3 -c 'import json;print(json.dumps({"title":"x"}))')
 check "参加者トークンで司会 API" "404" "$(code -X POST "$BASE/api/h/topics" -H "x-rt-token: $PT" -H 'content-type: application/json' --data-binary "$BADROLE")"
 check "noindex" "noindex, nofollow" "$(curl -sI "$BASE/" | tr -d '\r' | grep -i '^x-robots-tag' | sed 's/^[^ ]* //')"
 check "robots.txt" "Disallow: /" "$(curl -s "$BASE/robots.txt" | tail -1)"
+
+echo "=== プロトコル堅牢性（Content-Length・レビュー#1） ==="
+# 負値/巨大値/非数の CL が本文スライスまで進んだ旧実装は不正 Range / 加算 overflow で
+# プロセスごと落ちた（認可前 1 パケットの remote crash）。400 で弾き、**その後も生存**していること
+check "Content-Length: -1 は 400" "HTTP/1.1 400 Bad Request" "$(CL_PROBE -1)"
+check "Content-Length: 非数は 400" "HTTP/1.1 400 Bad Request" "$(CL_PROBE notanumber)"
+check "Content-Length: Int.max は 400" "HTTP/1.1 400 Bad Request" "$(CL_PROBE 9223372036854775807)"
+check "★不正 Content-Length 後もサーバ生存（crash せず）" "200" "$(code "$BASE/healthz")"
 
 echo "=== 参加者 POST（IP ${IP_A}） ==="
 B_OK=$(python3 -c 'import json;print(json.dumps({"text":"hello","nickname":"太郎"}))')

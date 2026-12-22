@@ -154,26 +154,50 @@ final class PresentationServer {
             if error != nil { conn.cancel(); return }
             var buf = buffer
             if let data { buf.append(data) }
-            if let req = Self.parseRequest(buf, peerIP: Self.peerIP(conn)) {
+            switch Self.parseRequest(buf, peerIP: Self.peerIP(conn)) {
+            case .request(let req):
                 self.handle(req, conn)
                 return
+            case .malformed:
+                // プロトコル違反（不正な Content-Length）は 400 + 即切断。
+                // 読み足しても永遠に成立しないので読み続けるとハングする（レビュー#1）
+                Self.reject(conn, status: 400, reason: "Bad Request")
+                return
+            case .needMore:
+                break
             }
             if isComplete || buf.count > Self.maxHead + Self.shareMaxBody { conn.cancel(); return }
             self.receive(conn, buffer: buf)
         }
     }
 
-    /// バッファから 1 リクエストを解析し終えていれば返す。ヘッダ/本文が未完なら nil（読み足す）
-    private static func parseRequest(_ buf: Data, peerIP: String) -> HTTPRequest? {
+    /// プロトコル違反の切断応答。write() は HTTPRequest を要するので生バイトで 1 発送って閉じる
+    private static func reject(_ conn: NWConnection, status: Int, reason: String) {
+        let head = "HTTP/1.1 \(status) \(reason)\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in conn.cancel() })
+    }
+
+    /// パース結果。`.needMore` は読み足し、`.malformed` はプロトコル違反（400 で切る）
+    private enum Parsed {
+        case request(HTTPRequest)
+        case needMore
+        case malformed
+    }
+
+    /// バッファから 1 リクエストを解析し終えていれば `.request`。ヘッダ/本文が未完なら `.needMore`
+    /// （読み足す）。Content-Length が負・非数・上限超は `.malformed`（レビュー#1: この値で本文
+    /// スライスまで進むと `subdata` の不正 Range か加算 overflow で**プロセスごと落ちる**。
+    /// 認可前の 1 パケットで司会マシンを落とせる remote crash）
+    private static func parseRequest(_ buf: Data, peerIP: String) -> Parsed {
         guard let headEnd = rangeOfHeadEnd(buf) else {
-            return nil // ヘッダ未完（上限超過は呼び出し側で切る）
+            return .needMore // ヘッダ未完（上限超過は呼び出し側で切る）
         }
         let headData = buf.subdata(in: 0..<headEnd.lowerBound)
-        guard let headText = String(data: headData, encoding: .utf8) else { return nil }
+        guard let headText = String(data: headData, encoding: .utf8) else { return .malformed }
         let lines = headText.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
+        guard let requestLine = lines.first else { return .malformed }
         let parts = requestLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
-        guard parts.count >= 2 else { return nil }
+        guard parts.count >= 2 else { return .malformed }
         let method = String(parts[0])
         let target = String(parts[1])
 
@@ -186,9 +210,15 @@ final class PresentationServer {
             headers[name] = value
         }
 
-        let contentLength = Int(headers["content-length"] ?? "") ?? 0
+        // Content-Length は**本文スライス前に**検証（0 以上・サーバが受け付ける最大本文まで。
+        // それ超は readJSON の max チェックまで生きてしまうのでここで切る）
+        var contentLength = 0
+        if let raw = headers["content-length"] {
+            guard let cl = Int(raw), cl >= 0, cl <= shareMaxBody else { return .malformed }
+            contentLength = cl
+        }
         let bodyStart = headEnd.upperBound
-        guard buf.count >= bodyStart + contentLength else { return nil } // 本文未完
+        guard buf.count >= bodyStart + contentLength else { return .needMore } // 本文未完
         let body = buf.subdata(in: bodyStart..<(bodyStart + contentLength))
 
         var path = target
@@ -200,11 +230,11 @@ final class PresentationServer {
                 if let first = kv.first { query[first] = kv.count > 1 ? kv[1] : "" }
             }
         }
-        return HTTPRequest(
+        return .request(HTTPRequest(
             method: method.uppercased(),
             path: String(path.removingPercentEncoding ?? path),
             query: query, headers: headers, body: body, peerIP: peerIP
-        )
+        ))
     }
 
     private static func rangeOfHeadEnd(_ data: Data) -> Range<Data.Index>? {
