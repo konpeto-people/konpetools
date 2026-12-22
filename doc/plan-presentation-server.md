@@ -69,8 +69,16 @@ Sources（シェル: OS 統合・UI）
   （TS autosave→Swift resume・Swift autosave→TS resume の往復 + export form + 201 契約）。
   **ターミナル QR 描画は撤退**（ユーザー決定 2026-12-22 → D-19。QR の実体は qr.svg で Vision 検査が担保）。
   **残実測（実機）**: 実 funnel 越し 30 分無音 SSE 生存と App Nap 30 分 heartbeat
-- **P-E（S4 統合 UI）**: メニュー項目化 + **プレゼンツール設定タブ** + 司会画面 localhost 自動 open。
-  `check:browser` を Swift サーバに対して緑。 THIRD-PARTY-NOTICES.md 同梱
+- **P-E（S4 統合 UI）— 済（自動検証 2026-12-22）**: メニュー「プレゼンツール…」サブメニュー
+  （起動/停止・参加者 URL コピー・司会を localhost で開く・funnel 開閉・続きを再開・いま保存・
+  `PresentationRuntime` がスリープ防止をトグル ON 期間のみ保持）・設定タブ「プレゼンツール」
+  （ポート・base URL・autosave・自動 open。**次回起動反映**）・`Resources/THIRD-PARTY-NOTICES.md`
+  を .app に同梱（pbxproj 登録・**ビルド成果物への同梱を確認済み**）。
+  自動検証: build 緑・`swift test` 113/0・check-start 49/0・check-api 176/0・interop 29/0・
+  GUI 起動スモーク（クラッシュなし）。
+  **残実測（実機）**: メニュー操作の GUI 確認（トグル開始→司会自動 open→停止で保存）と
+  `check-browser.ts`（Swift サーバ対象へ移植済み）の**Terminal.app 実行**
+  （headless Chrome はエージェント用シェルでは CDP が立たないことを再実測）
 - **P-F（S5 実働・切替）**: 当日相当 1 座談会を KonpeTools で通す（load.ts・30 分共有・字幕込み・
   SSE drift ±300ms）→ LT-System の TS サーバ退役・**LT-System リポジトリアーカイブ**。
   知見の写し残しを `kb-presentation.md` に最終反映

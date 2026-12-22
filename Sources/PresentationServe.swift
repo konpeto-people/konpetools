@@ -16,7 +16,9 @@ enum PresentationServe {
     static func run() -> Never {
         let env = ProcessInfo.processInfo.environment
         let args = CommandLine.arguments
-        let port = UInt16(env["PORT"] ?? "") ?? 8787 // `PORT=` 空値は既定（TS と同じ読み方。0 扱いにしてポートを毎回ぶらせない）
+        // 設定は CLI でも効く（env > 設定 > 既定）。検査は env で全既定を上書くので不変
+        let settings = AppSettings()
+        let port = UInt16(env["PORT"] ?? "") ?? UInt16(clampPort(settings.presentationPort))
 
         // 当日の保険: 電源（caffeinate -s が効かない条件を正直に叫ぶ）
         var notices: [String] = []
@@ -27,8 +29,9 @@ enum PresentationServe {
         var funnelURL: String? = nil
         if wantFunnel { funnelURL = openFunnel(port: port) }
 
-        // base: `--funnel` > PUBLIC_BASE_URL > LAN IP 自動
-        let base = resolveBase(funnelURL: funnelURL, port: port)
+        // base: `--funnel` > PUBLIC_BASE_URL（env が無ければ設定）> LAN IP 自動
+        let envBase = (env["PUBLIC_BASE_URL"] ?? "").isEmpty ? settings.presentationBaseURLOverride : env["PUBLIC_BASE_URL"]
+        let base = resolveBase(funnelURL: funnelURL, port: port, envValue: envBase)
 
         // 状態（`--resume` は base を今日の値へ差し替えて復旧）
         let state = PresentationState(baseUrl: base.url)
@@ -42,8 +45,9 @@ enum PresentationServe {
             exit(1)
         }
 
-        // 60 秒ごとの autosave（唯一の保存。shutdownと同じ経路・同じファイル）
-        let autosaveFile = autosavePath(env: env)
+        // 60 秒ごとの autosave（唯一の保存。shutdown と同じ経路・同じファイル）。
+        // env AUTOSAVE があればそれが絶対。無ければ設定（OFF でも終了前「いま保存」は別でできる）
+        let autosaveFile = autosavePath(env: env, autosaveEnabledByDefault: settings.presentationAutosaveEnabled)
         if let file = autosaveFile {
             let timer = DispatchSource.makeTimerSource(queue: server.queue)
             timer.schedule(deadline: .now() + .milliseconds(PresentationDefaults.autosaveEveryMs),
@@ -101,21 +105,26 @@ enum PresentationServe {
     }
 
     /// `AUTOSAVE=0` で無効 / `AUTOSAVE=<path>` で書き先。空値は既定（TS の `|| "data/..."` と同じ方向）。
-    /// 相対はホームから（既定は `PresentationDefaults`）
-    private static func autosavePath(env: [String: String]) -> String? {
-        guard let raw = env["AUTOSAVE"] else { return defaultAutosaveFile() }
+    /// 相対はホームから（既定は `PresentationDefaults`）。env 無しは設定側の ON/OFF を従う
+    static func autosavePath(env: [String: String], autosaveEnabledByDefault: Bool = true) -> String? {
+        guard let raw = env["AUTOSAVE"] else { return autosaveEnabledByDefault ? defaultAutosaveFile() : nil }
         if raw == "0" { return nil }
         if raw.isEmpty { return defaultAutosaveFile() }
         return resolveRelative(raw, fromHome: true)
     }
 
-    private static func defaultAutosaveFile() -> String {
+    static func defaultAutosaveFile() -> String {
         resolveRelative(PresentationDefaults.autosaveRelativePath, fromHome: true)
     }
 
-    private static func resolveRelative(_ path: String, fromHome: Bool) -> String {
+    static func resolveRelative(_ path: String, fromHome: Bool) -> String {
         if path.hasPrefix("/") { return path }
         return NSHomeDirectory() + "/" + path
+    }
+
+    /// 設定ポートの UInt16 化（Core の clamp 済み値のはずだが、CLI は入力を信ぜず最後に守る）
+    static func clampPort(_ value: Int) -> Int {
+        min(max(value, PresentationDefaults.portRange.lowerBound), PresentationDefaults.portRange.upperBound)
     }
 
     // MARK: - resume
@@ -155,10 +164,10 @@ enum PresentationServe {
     private static let localPattern = "^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$"
 
     /// `??` でなく**空は未指定**で読む（`.env.example` をコピーしただけの空値で
-    /// QR が `/p/<token>` になった実測の回帰。KonpeTools は .env を読まないが同じ方向で env を扱う）
-    private static func resolveBase(funnelURL: String?, port: UInt16) -> Base {
+    /// QR が `/p/<token>` になった実測の回帰）。`envValue` は CLI が env / 設定から決めて渡す
+    static func resolveBase(funnelURL: String?, port: UInt16, envValue raw: String?) -> Base {
         if let funnelURL { return Base(url: funnelURL, label: "--funnel が開いた URL", warnings: []) }
-        let envValue = (ProcessInfo.processInfo.environment["PUBLIC_BASE_URL"] ?? "").trimmingCharacters(in: .whitespaces)
+        let envValue = (raw ?? "").trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
         if envValue.isEmpty {
             if let ip = lanIPv4() {
@@ -246,7 +255,7 @@ enum PresentationServe {
         return ["fail", "error", "unknown", "not running", "logged out"].contains { lower.contains($0) }
     }
 
-    private static func openFunnel(port: UInt16) -> String? {
+    static func openFunnel(port: UInt16) -> String? {
         let res = run(["tailscale", "funnel", String(port)])
         let found = firstURL(in: res.out)
         if res.code != 0 || cliFailed(res.out) || found == nil {
@@ -263,7 +272,7 @@ enum PresentationServe {
             .first(where: { $0.hasPrefix("https://") }).map(String.init)
     }
 
-    private static func closeFunnel() {
+    static func closeFunnel() {
         let res = run(["tailscale", "funnel", "--reset"])
         out(res.code == 0 && !cliFailed(res.out)
             ? "  funnel を閉じた\n"
@@ -271,7 +280,7 @@ enum PresentationServe {
     }
 
     /// caffeinate の `-s` は AC 電源のときだけ効く。一番安い保険
-    private static func batteryWarning() -> String? {
+    static func batteryWarning() -> String? {
         let res = run(["pmset", "-g", "batt"])
         if res.code != 0 { return nil } // macOS 以外では出さない
         return res.out.contains("AC Power") ? nil

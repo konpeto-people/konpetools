@@ -89,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var tiling = TilingCenter()
     private lazy var battery = BatteryCenter(settings: settings)
     private lazy var updater = Updater()
+    private lazy var presentation = PresentationModule()
     private let hotKeys = HotKeyCenter.shared
 
     /// 現在登録中のホットキー表示（ホットキー衝突時にもそのまま見せる）。
@@ -97,7 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 登録済みモジュール。`Utility` として出稿された機能をここに積む。
     /// `updater` は設定タブを出さないが、モジュール登録の規約どおりここ数に含める
     /// （ヘルプタブの「モジュール: N 件」の実態と一致させる）。
-    private var utilities: [any Utility] { [historyModule, tiling, battery, updater] }
+    private var utilities: [any Utility] { [historyModule, tiling, battery, updater, presentation] }
 
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -151,6 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         // 自己アップデートの手動確認（R6）。自動確認（1 日 1 回）は Updater 内部。
         menu.addItem(withTitle: "アップデートを確認…", action: #selector(checkForUpdates), keyEquivalent: "")
+        // プレゼンツール（M17・D-18）: 配管の操作盤。項目は稼働状態で組み替える（menuNeedsUpdate）
+        let presentationItem = menu.addItem(withTitle: "プレゼンツール…", action: nil, keyEquivalent: "")
+        presentationItem.submenu = presentation.submenu
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
@@ -166,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ライブ更新は貼付権限の状態行だけ。
     func menuNeedsUpdate(_ menu: NSMenu) {
         pastePermissionItem.title = pastePermissionTitle
+        presentation.refresh()
     }
 
     /// 貼付権限メニュー項目のタイトル。初回構築と `menuNeedsUpdate` で共有する

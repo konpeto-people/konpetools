@@ -95,6 +95,13 @@ public final class PresentationState {
         log.removeAll()
     }
 
+    /// base だけを差し替える（funnel 開閉で配る URL がその場で変わるため）。
+    /// フレームは出さない — base は画面の描画状態ではなく、各画面が次回 fetch / モーダル再表示で
+    /// 新しい値を読む。URL が変わったので司会は QR を**見せ直す**運用（開会直前に撮ってもらう前提）
+    public func setBaseUrl(_ url: String) {
+        session.baseUrl = url
+    }
+
     // --- 配信 ---------------------------------------------------------------
 
     /// フレーム購読。返り値を呼ぶと解除（TS `onFrame` の `off`）
