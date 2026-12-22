@@ -46,8 +46,11 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
         }
     }
 
+    /// 項目を**作るだけ**（追加しない）。`submenu.addItem(withTitle:...)` は追加済みで返すので、
+    /// それを外側の `addItem(item)` で再追加すると項目が壊れる（実測: 「参加者 URL をコピー」
+    /// しか出なくなった — 二重追加）。追加は呼び出し側の `submenu.addItem(mk(...))` 1 回だけ
     private func mk(_ title: String, _ action: Selector) -> NSMenuItem {
-        let item = submenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
         return item
     }

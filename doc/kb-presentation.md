@@ -184,3 +184,8 @@ autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシ
 - **autosave は GUI から撤退（ユーザー決定）**: 60 秒ごとタイマーと設定スイッチを削除。
   保存はメニュー「保存」と停止時のみ。CLI `--lt-serve` の 60 秒 autosave は
   検査契約（check-start）なのでそのまま
+- **NSMenuItem の二重追加は NSException でメニューが途中崩壊（実測）**:
+  `menu.addItem(withTitle:...)` は「追加済み」で返す。それを `menu.addItem(item)` で再追加すると
+  例外が飛んで `refresh()` がそこで中断し、1 項目だけのメニューとして表示された。
+  項目を生成するヘルパーは `NSMenuItem(title:action:keyEquivalent:)` で**作るだけ**にし、
+  追加は呼び出し側 1 回に限定する（headless でも `swiftc` scratch で再現確認できる）
