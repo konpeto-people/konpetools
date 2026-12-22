@@ -28,9 +28,6 @@
     差し替えて決定的に検証）。bun 必須
   - `bun scripts/lt-check/check-browser.ts <司会URL>` — 司会モーダルのブラウザ検査。
     **Terminal.app の GUI セッション**で実行（Chrome の CDP 起動が開発シェルから不可）
-  - `bash scripts/lt-check/check-interop.sh` — TS バンク ⇄ Swift 往復。`LT_DIR`（LT-System）と
-    `BUN`（既定 PATH）と `KONPE_BIN`（既定 build-check の Debug バイナリ）で指す。
-    無い環境は preflight で exit 2（走らない口を正直に出す）
   - `bash scripts/check-web-artifact.sh` — コミット済みフロント成果物（`Resources/PresentationWeb`）の
     再ビルド差分検証。bun 必須
 - 起動: `open build/Build/Products/Debug/KonpeTools.app`（LSUIElement。終了はメニューバーメニューから）

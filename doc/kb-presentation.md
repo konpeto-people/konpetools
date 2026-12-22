@@ -148,6 +148,13 @@ autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシ
 
 ## 9. P-D 実測: TS ⇄ Swift 往復検査の罠（2026-12-22・`check-interop.sh` 29/0）
 
+> **2026-12-23 追記: 本検査は撤退**（`check-interop.sh` 削除）。役割が「LT-System → Swift
+> への乗り換えの安全証明」で、LT-System はマージ後アーカイブされ TS 側に生き残りがいなくなる
+> ため、`--resume` を読む相手が消える。ファイルの byte 契約は今後 **Core の golden
+> （`PresentationJSONEncodeTests` / autosave snapshot・TS 由来 fixture を本リポジトリに同梱済み・
+> LT-System 不要）** と check-start の form 検査が担保。以下は検査から得た技法の記録として残す
+> （bash/bun 技法は check-start など現役台でも有効）。
+
 - **`( cd … && bun … ) &` に SIGINT は届かない**: `$!` はサブシェルの PID で、bash/zsh は
   シグナルを内側の bun へ転送しない。`kill -INT` 後 `wait` が無限ハングした（実測）。
   `( cd dir && exec env VAR=val bun … ) &` にすると `$!` が bun そのものになる
