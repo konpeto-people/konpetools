@@ -79,6 +79,11 @@ Sources（シェル: OS 統合・UI）
   **残実測（実機）**: メニュー操作の GUI 確認（トグル開始→司会自動 open→停止で保存）と
   `check-browser.ts`（Swift サーバ対象へ移植済み）の**Terminal.app 実行**
   （headless Chrome はエージェント用シェルでは CDP が立たないことを再実測）
+- **P-E 実機フィードバック第 1 巡（2026-12-22・5 件対応済）**: ①base URL 入力拡大 +
+  編集メニューでコピペ可能化 ②funnel を非同期化（freeze 解消）+ tailscale タイムアウト +
+  `applicationWillTerminate` に保存・funnel 閉じ + kill -9 対策の証跡フラグ（実証 1/0）
+  ③GUI の autosave 撤退（D-20）④「いま保存する」→「保存」⑤メニューは短文操作のみ・
+  状態/警告は起動ダイアログへ。詳細 `kb-presentation.md` §10。**再実機確認待ち**
 - **P-F（S5 実働・切替）**: 当日相当 1 座談会を KonpeTools で通す（load.ts・30 分共有・字幕込み・
   SSE drift ±300ms）→ LT-System の TS サーバ退役・**LT-System リポジトリアーカイブ**。
   知見の写し残しを `kb-presentation.md` に最終反映

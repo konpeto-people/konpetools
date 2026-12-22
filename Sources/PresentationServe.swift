@@ -27,7 +27,11 @@ enum PresentationServe {
         // funnel は `--funnel` のときだけ。**失敗しても落とさない**（開会 5 分前に落ちるのが一番痛い）
         let wantFunnel = args.contains("--funnel")
         var funnelURL: String? = nil
-        if wantFunnel { funnelURL = openFunnel(port: port) }
+        if wantFunnel {
+            PresentationRuntime.markFunnelAttempt(true) // 証跡: kill -9 で死んだら次回 GUI 起動時に警告
+            funnelURL = openFunnel(port: port)
+            if funnelURL == nil { PresentationRuntime.markFunnelAttempt(false) } // 開けていない
+        }
 
         // base: `--funnel` > PUBLIC_BASE_URL（env が無ければ設定）> LAN IP 自動
         let envBase = (env["PUBLIC_BASE_URL"] ?? "").isEmpty ? settings.presentationBaseURLOverride : env["PUBLIC_BASE_URL"]
@@ -46,8 +50,8 @@ enum PresentationServe {
         }
 
         // 60 秒ごとの autosave（唯一の保存。shutdown と同じ経路・同じファイル）。
-        // env AUTOSAVE があればそれが絶対。無ければ設定（OFF でも終了前「いま保存」は別でできる）
-        let autosaveFile = autosavePath(env: env, autosaveEnabledByDefault: settings.presentationAutosaveEnabled)
+        // env AUTOSAVE があればそれが絶対（0 で off / <path> で書き先）
+        let autosaveFile = autosavePath(env: env)
         if let file = autosaveFile {
             let timer = DispatchSource.makeTimerSource(queue: server.queue)
             timer.schedule(deadline: .now() + .milliseconds(PresentationDefaults.autosaveEveryMs),
@@ -80,6 +84,7 @@ enum PresentationServe {
                 closing = true
                 let saved = save(state: state, to: autosaveFile)       // 1. データ（同期書き込み）
                 if funnelTried { closeFunnel() }                       // 2. 外部公開（試みたなら必ず確認しに行く）
+                PresentationRuntime.markFunnelAttempt(false)           // 3. 証跡は閉じ確認「後」に消す（途中で死んだら残す）
                 out(saved != nil ? "\n保存した: \(saved!)\n" : "\n保存しませんでした（AUTOSAVE=0）\n")
                 exit(0) // 司会 URL をもう一度出さない（ターミナルログにトークンを増やさない）
             }
@@ -105,9 +110,9 @@ enum PresentationServe {
     }
 
     /// `AUTOSAVE=0` で無効 / `AUTOSAVE=<path>` で書き先。空値は既定（TS の `|| "data/..."` と同じ方向）。
-    /// 相対はホームから（既定は `PresentationDefaults`）。env 無しは設定側の ON/OFF を従う
-    static func autosavePath(env: [String: String], autosaveEnabledByDefault: Bool = true) -> String? {
-        guard let raw = env["AUTOSAVE"] else { return autosaveEnabledByDefault ? defaultAutosaveFile() : nil }
+    /// 相対はホームから（既定は `PresentationDefaults`）
+    static func autosavePath(env: [String: String]) -> String? {
+        guard let raw = env["AUTOSAVE"] else { return defaultAutosaveFile() }
         if raw == "0" { return nil }
         if raw.isEmpty { return defaultAutosaveFile() }
         return resolveRelative(raw, fromHome: true)
@@ -232,8 +237,11 @@ enum PresentationServe {
     }
 
     /// 補助コマンドを拾って実行。**無い・壊れている が日常**なので throw を外へ出さない
-    /// （これがないと funnel 目的で起動ごと落ちる — TS と同じ理由）
-    private static func run(_ cmd: [String]) -> (code: Int32, out: String) {
+    /// （これがないと funnel 目的で起動ごと落ちる — TS と同じ理由）。
+    /// **ハング対策あり**: tailscale は未ログイン/不通時に返ってこないことがある（実測の freeze 原因）。
+    /// `readDataToEndOfFile` を先に呼ぶと無限待ちになるので、終了をポーリングして
+    /// タイムアウトで terminate → kill。出力は死んだ後に読む（pipe の書き手はプロセスと死ぬ）
+    private static func run(_ cmd: [String], timeout: TimeInterval = 20) -> (code: Int32, out: String) {
         guard let exe = which(cmd[0]) else { return (-1, "ENOENT: \(cmd[0])") }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: exe)
@@ -242,10 +250,22 @@ enum PresentationServe {
         process.standardOutput = pipe
         process.standardError = pipe
         do { try process.run() } catch { return (-1, error.localizedDescription) }
-        let handle = pipe.fileHandleForReading
-        let data = handle.readDataToEndOfFile()
+        var timedOut = false
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning {
+            if Date() >= deadline { timedOut = true; process.terminate(); break } // SIGTERM
+            usleep(50_000)
+        }
+        if timedOut {
+            let grace = Date().addingTimeInterval(2)
+            while process.isRunning, Date() < grace { usleep(50_000) }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) } // 最後の手（Darwin kill）
+        }
         process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if timedOut { return (-2, text.isEmpty ? "タイムアウト（\(Int(timeout)) 秒）。tailscale が応答しません" : text + "\n(タイムアウト)") }
+        return (process.terminationStatus, text)
     }
 
     /// tailscale は**失敗しても exit 0** を返すことがある（実測）。`--reset` で「閉じた」と嘘を言うと

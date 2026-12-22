@@ -53,7 +53,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let presPortField = NSTextField()
     private let presPortStepper = NSStepper()
     private let presBaseField = NSTextField()
-    private let presAutosaveCheck = NSButton(checkboxWithTitle: "60 秒ごとに自動保存する", target: nil, action: nil)
     private let presAutoOpenCheck = NSButton(checkboxWithTitle: "メニューから起動とき司会画面を自動で開く（localhost）", target: nil, action: nil)
     private let settings: AppSettings
 
@@ -348,14 +347,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         presBaseField.delegate = self
         presBaseField.target = self
         presBaseField.action = #selector(presBaseChanged)
-        presBaseField.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        // 幅は実機指摘（2026-12-22「入力が小さくて折り返されて全体が見えない」）でタブ幅いっぱい。
+        // ⌘C/⌘V は AppDelegate の編集メニューで効くようになった（従来は LSUIElement で効かなかった）
+        presBaseField.widthAnchor.constraint(equalToConstant: 430).isActive = true
 
-        presAutosaveCheck.target = self
-        presAutosaveCheck.action = #selector(presAutosaveToggled)
         presAutoOpenCheck.target = self
         presAutoOpenCheck.action = #selector(presAutoOpenToggled)
 
-        let pathNote = NSTextField(labelWithString: "※ 保存先: ~/\(PresentationDefaults.autosaveRelativePath)")
+        let pathNote = NSTextField(labelWithString: "※ 保存は手動（メニュー「保存」）と停止時のみ。保存先 ~/\(PresentationDefaults.autosaveRelativePath)")
         pathNote.font = .systemFont(ofSize: 10)
         pathNote.textColor = .secondaryLabelColor
         let applyNote = NSTextField(labelWithString: "※ 変更はプレゼンツールの次回起動時に効きます")
@@ -365,7 +364,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let stack = NSStackView(views: [
             row(leading: NSTextField(labelWithString: "ポート:"), trailing: NSStackView(views: [presPortField, presPortStepper])),
             row(leading: NSTextField(labelWithString: "base URL:"), trailing: presBaseField),
-            presAutosaveCheck,
             pathNote,
             presAutoOpenCheck,
             applyNote,
@@ -409,7 +407,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         presPortField.integerValue = settings.presentationPort
         presPortStepper.integerValue = settings.presentationPort
         presBaseField.stringValue = settings.presentationBaseURLOverride ?? ""
-        presAutosaveCheck.state = settings.presentationAutosaveEnabled ? .on : .off
         presAutoOpenCheck.state = settings.presentationAutoOpenHost ? .on : .off
         recorder.setDisplay(settings.shortcutDisplay ?? "")
         let displays = tilingDisplaysProvider?() ?? [:]
@@ -516,10 +513,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         statusLabel.stringValue = presBaseField.stringValue.isEmpty
             ? "base URL: 自動（LAN IP）に戻しました。次回起動時に効きます"
             : "base URL: \(presBaseField.stringValue) に設定。次回起動時に効きます"
-    }
-
-    @objc private func presAutosaveToggled() {
-        settings.presentationAutosaveEnabled = presAutosaveCheck.state == .on
     }
 
     @objc private func presAutoOpenToggled() {

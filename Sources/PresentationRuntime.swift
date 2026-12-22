@@ -12,7 +12,12 @@ final class PresentationRuntime: @unchecked Sendable {
     private let settings: AppSettings
     private var server: PresentationServer?
     private var state: PresentationState?
-    private var autosaveTimer: DispatchSourceTimer?
+
+    /// funnel 操作専用の直列キュー。**tailscale 呼び出しは数秒〜ハングすることがある**ため
+    /// メインスレッドで待たせない（実測: メインで待ってメニュー/ホットキーごと固まった）
+    private let opQueue = DispatchQueue(label: "app.konpeto.konpetools.lt.funnel")
+    /// funnel 操作中の連打防止（opQueue 上でしか触らない）
+    private var funnelBusy = false
 
     /// 起動時のポート（起動後に設定を変えても稼働中は据え置き。設定反映は次回起動）
     private(set) var startedPort: UInt16 = UInt16(PresentationDefaults.port)
@@ -25,7 +30,7 @@ final class PresentationRuntime: @unchecked Sendable {
     private var systemAssertion: IOPMAssertionID = 0
     private var displayAssertion: IOPMAssertionID = 0
 
-    /// 直近の起動警告（電源・base）。UI が「⚠」付きで再表示できる
+    /// 直近の起動警告（電源・base）。**起動ダイアログ**で表示する（メニューには出さない — 横長化防止）
     private(set) var lastWarnings: [String] = []
 
     init(settings: AppSettings) {
@@ -81,34 +86,24 @@ final class PresentationRuntime: @unchecked Sendable {
         server = srv
         state = st
         lastWarnings = base.warnings + notices
-
-        // autosave: 設定 OFF ならタイマー無し。書くと終了は**同じファイル・同じ経路**（終了 1 経路）
-        if settings.presentationAutosaveEnabled {
-            let file = PresentationServe.defaultAutosaveFile()
-            let timer = DispatchSource.makeTimerSource(queue: srv.queue)
-            timer.schedule(deadline: .now() + .milliseconds(PresentationDefaults.autosaveEveryMs),
-                           repeating: .milliseconds(PresentationDefaults.autosaveEveryMs))
-            timer.setEventHandler { [weak st] in if let st { Self.save(st, to: file) } }
-            timer.resume()
-            autosaveTimer = timer
-        }
+        // 定期 autosave は無い（ユーザー決定 2026-12-22「autosave 機能はいらない」）。
+        // 保存はメニュー「保存」と停止時（stop）の 2 経路のみ。同じファイルを書く
         beginSleepAssertions()
         DiagLog.log("lt start port=\(port) base=\(base.url) resume=\(resumePath ?? "-")")
         return nil
     }
 
-    /// 停止: タイマー停止 → **保存** → funnel 閉じる → サーバ停止 → アサーション解除。
-    /// 順序は `--lt-serve` の終了 1 経路と同じ（保存が先。外部公開を閉じるのが後）
+    /// 停止: **保存** → funnel 閉じる → サーバ停止 → アサーション解除。
+    /// 順序は `--lt-serve` の終了 1 経路と同じ（保存が先。外部公開を閉じるのが後）。
+    /// `applicationWillTerminate` から同期で呼ばれる（funnel 停止はタイムアウト付きで有界）
     func stop() {
         guard server != nil else { return }
-        autosaveTimer?.cancel()
-        autosaveTimer = nil
-        // 設定 OFF でも終了前は保存する（「自動保存 off = 保存しない」ではない。
-        // off が意味するのは「60 秒ごとを書かない」だけ。落ちる前の 1 個は保険）
+        // 定期保存は無いが、終了前の 1 個は書く（手動保存していなくても上書きされるだけの保険）
         if let st = state { Self.save(st, to: PresentationServe.defaultAutosaveFile()) }
         if funnelTried { PresentationServe.closeFunnel() } // 開け損ないでも確認しに行く（CLI と同じ約束）
         funnelTried = false
         funnelURL = nil
+        Self.markFunnelAttempt(false)
         server?.stop()
         server = nil
         state = nil
@@ -122,31 +117,55 @@ final class PresentationRuntime: @unchecked Sendable {
         return Self.save(st, to: PresentationServe.defaultAutosaveFile())
     }
 
-    // MARK: - funnel 開閉（稼働中）
+    // MARK: - funnel 開閉（稼働中・バックグラウンド）
 
-    /// funnel を開ける / 閉じる。**base がその場で切り替わる**ので配る URL と QR が変わる —
-    /// 司会はモーダルを開き直して QR を**見せ直す**運用（開会直前に撮ってもらう前提と一致）
-    /// - Returns: 続行時の報告文（失敗しても落とさない。LAN IP 版が続く）
-    func toggleFunnel() -> String? {
-        guard isRunning, let st = state else { return nil }
-        if funnelURL == nil {
-            funnelTried = true
-            guard let url = PresentationServe.openFunnel(port: startedPort) else {
-                funnelTried = false
-                return "funnel を開けませんでした。LAN IP 版のまま続けます"
+    /// 「funnel を開ける試み」の証跡。stop() を通らない死亡（kill -9・クラッシュ）で
+    /// フラグが残る → **次回起動時に警告 + reset 提案**（plan リスク「クラッシュ時 funnel 取り残し」）。
+    /// kill -9 は後から何が何でも拾えないので、この「開いた試行」フラグが唯一の公共安全側
+    private static let funnelAttemptKey = "presentationFunnelAttempted"
+    static var funnelAttemptLeaked: Bool { UserDefaults.standard.bool(forKey: funnelAttemptKey) }
+    static func markFunnelAttempt(_ tried: Bool) { UserDefaults.standard.set(tried, forKey: funnelAttemptKey) }
+
+    /// funnel を開ける / 閉じる。**tailscale 呼び出しは opQueue で待つ**（メインで待つと
+    /// 全 UI とホットキーが固まる — 実測）。**base がその場で切り替わる**ので配る URL と QR が変わる —
+    /// 司会はモーダルを開き直して QR を**見せ直す**運用。完了報告はメインスレッドで返す
+    func toggleFunnel(_ done: @escaping (String) -> Void) {
+        guard isRunning, let st = state else { return }
+        opQueue.async { [weak self] in
+            guard let self, !self.funnelBusy else { return } // 連打防止（操作中は無視）
+            self.funnelBusy = true
+            defer { self.funnelBusy = false }
+            var report: String
+            if self.funnelURL == nil {
+                Self.markFunnelAttempt(true) // 証跡を先に取る（開いている途中で死んでも拾えるように）
+                if let url = PresentationServe.openFunnel(port: self.startedPort) {
+                    self.funnelTried = true
+                    self.funnelURL = url
+                    st.setBaseUrl(url)
+                    DiagLog.log("lt funnel open \(url)")
+                    report = "funnel を開きました: \(url)\n\n配る URL と QR が変わりました。\n司会モーダルを開き直して QR を見せてください"
+                } else {
+                    // 開けていないので証跡は消す（「開いたかもしれない」が残ると無駄な警告になる）
+                    Self.markFunnelAttempt(false)
+                    report = "funnel を開けませんでした。LAN IP 版のまま続けます"
+                }
+            } else {
+                PresentationServe.closeFunnel()
+                self.funnelTried = false
+                self.funnelURL = nil
+                Self.markFunnelAttempt(false)
+                let plain = PresentationServe.resolveBase(funnelURL: nil, port: self.startedPort, envValue: self.settings.presentationBaseURLOverride)
+                st.setBaseUrl(plain.url)
+                DiagLog.log("lt funnel close")
+                report = "funnel を閉じました。base は \(plain.url) に戻りました\n（QR を見せ直してください）"
             }
-            funnelURL = url
-            st.setBaseUrl(url)
-            DiagLog.log("lt funnel open \(url)")
-            return "funnel を開きました: \(url)\n配る URL と QR が変わりました。司会モーダルを開き直して QR を見せてください"
+            DispatchQueue.main.async { done(report) }
         }
-        PresentationServe.closeFunnel()
-        funnelTried = false
-        funnelURL = nil
-        let plain = PresentationServe.resolveBase(funnelURL: nil, port: startedPort, envValue: settings.presentationBaseURLOverride)
-        st.setBaseUrl(plain.url)
-        DiagLog.log("lt funnel close")
-        return "funnel を閉じました。base は \(plain.url) に戻りました（QR を見せ直してください）"
+    }
+
+    /// 死亡証跡のリセット（次回起動警告の「reset する」ボタンから）。閉じたことを確認できたので消す
+    func clearFunnelAttempt() {
+        opQueue.async { PresentationServe.closeFunnel(); Self.markFunnelAttempt(false) }
     }
 
     // MARK: - 復旧・保存（CLI と同じ byte 契約）

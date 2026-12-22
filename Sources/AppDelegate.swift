@@ -112,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        installEditMenu() // ⌘C/⌘V を効かせる（LSUIElement は放置だと編集メニューが無い）
         DiagLog.log("launch pid=\(getpid()) dragRestore=\(settings.tilingDragRestoreEnabled)")
 
         // ツール系アイコン（sf symbol）。画像リソースを持たない方針（軽量）。
@@ -164,6 +165,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updater.start()
         applyInitialHotkey()
         applyTilingHotkeys()
+        presentation.checkFunnelLeak() // funnel を開いたまま死亡した痕跡の警告（次回起動時に拾う）
+    }
+
+    /// アプリ終了（Cmd-Q・「終了」メニュー）。プレゼンが動いていれば**保存 → funnel を閉じて**から
+    /// 終わる。繋がないと開いたまま終了した（実測事故 2026-12-22）。kill -9 はここを通らないので
+    /// 証跡フラグで次回起動時に警告する（`checkFunnelLeak`）
+    func applicationWillTerminate(_ notification: Notification) {
+        presentation.shutdown()
+    }
+
+    /// LSUIElement アプリにはメインメニューが無く、テキストフィールドで **⌘C/⌘V が効かない**
+    /// （実機指摘 2026-12-22。設定の base URL にコピペができない）。設定ウインドウ等の
+    /// フォーカス中に出る最小の編集メニュー。target は nil = レスポンダチェーンでテキスト側が受ける
+    private func installEditMenu() {
+        let mainMenu = NSMenu()
+        let editItem = mainMenu.addItem(withTitle: "編集", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "編集")
+        editItem.submenu = edit
+        // undo:/redo: は Selector 文字列で（NSResponder に公開定数がない）
+        let items: [(String, Selector, String)] = [
+            ("取り消す", Selector(("undo:")), "z"),
+            ("やり直す", Selector(("redo:")), "Z"),
+            ("カット", #selector(NSText.cut(_:)), "x"),
+            ("コピー", #selector(NSText.copy(_:)), "c"),
+            ("ペースト", #selector(NSText.paste(_:)), "v"),
+            ("すべて選択", #selector(NSText.selectAll(_:)), "a"),
+        ]
+        for (title, sel, key) in items {
+            let item = edit.addItem(withTitle: title, action: sel, keyEquivalent: key)
+            item.target = nil
+        }
+        NSApp.mainMenu = mainMenu
     }
 
     /// メニューを開く直前。タイル項目は静的（実効キー表示をやめた）なので、

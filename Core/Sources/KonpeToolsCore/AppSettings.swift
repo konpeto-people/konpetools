@@ -21,7 +21,6 @@ public struct AppSettings: @unchecked Sendable {
         static let batteryMenuBarEnabled = "batteryMenuBarEnabled"
         static let presentationPort = "presentationPort"
         static let presentationBaseURL = "presentationBaseURL"
-        static let presentationAutosaveEnabled = "presentationAutosaveEnabled"
         static let presentationAutoOpenHost = "presentationAutoOpenHost"
     }
 
@@ -139,12 +138,6 @@ public struct AppSettings: @unchecked Sendable {
         }
     }
 
-    /// autosave を書くか。既定 true。OFF でも終了前「いま保存」はできる（設定の意図は自動保存の抑止）
-    public var presentationAutosaveEnabled: Bool {
-        get { (defaults.object(forKey: Key.presentationAutosaveEnabled) as? Bool) ?? Self.defaultPresentationAutosaveEnabled }
-        nonmutating set { defaults.set(newValue, forKey: Key.presentationAutosaveEnabled) }
-    }
-
     /// メニュー起動時に司会画面を localhost で自動で開くか（D-18）。既定 true
     public var presentationAutoOpenHost: Bool {
         get { (defaults.object(forKey: Key.presentationAutoOpenHost) as? Bool) ?? Self.defaultPresentationAutoOpenHost }
@@ -228,9 +221,6 @@ extension AppSettings {
 
     /// バッテリー稼働時間メニューバー表示の既定値（M12）。甜品として既定 ON。
     public static let defaultBatteryMenuBarEnabled = true
-
-    /// プレゼンツール autosave の既定値（M17）。会場では落ちるわけにいかないので ON。
-    public static let defaultPresentationAutosaveEnabled = true
 
     /// プレゼンツール メニュー起動時の司会画面自動 open の既定値（M17・D-18）。
     public static let defaultPresentationAutoOpenHost = true

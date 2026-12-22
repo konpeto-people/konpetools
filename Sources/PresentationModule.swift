@@ -4,9 +4,12 @@ import KonpeToolsCore
 /// プレゼンツールのメニューバーモジュール（P-E / D-18）。
 ///
 /// メニューバーは**配管の操作盤**: 起動/停止・参加者 URL コピー・司会を開く・funnel 開閉・
-/// 続きを再開・いま保存。**URL/QR の完全体は司会画面モーダルが唯一の面**なので、
-/// ここに QR は出さない（D-18。メニューに重複実装すると「押したのに効いていない画面」病が戻る）。
-/// 稼働状態で項目を組み替えるため、メニューを開く直前（`menuNeedsUpdate`）に `refresh()` をもらう。
+/// 続きを再開・保存。**URL/QR の完全体は司会画面モーダルが唯一の面**なので、
+/// ここに QR は出さない（D-18）。
+///
+/// **メニューは短文項目だけ**（ユーザー実機指摘 2026-12-22: 「稼働中 :8787 base…」や
+/// 警告文を出すとメニューがめちゃくちゃ横長になる）。状態・URL・警告の類は
+/// **起動時のダイアログ**でまとめて教える。
 final class PresentationModule: NSObject, Utility, @unchecked Sendable {
     let id = "presentation"
     let displayName = "プレゼンツール"
@@ -14,7 +17,7 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
     private let settings: AppSettings
     private let runtime: PresentationRuntime
 
-    /// サブメニュー本体（組み替えは contents を作り直す。項目数が稼働状態で変わる）
+    /// サブメニュー本体（稼働状態で項目を組み替える。`menuNeedsUpdate` で `refresh()`）
     let submenu = NSMenu()
 
     override init() {
@@ -23,38 +26,59 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
         super.init()
     }
 
-    // MARK: - メニュー組み立て（開く直前に実態を見て作り直す）
+    // MARK: - メニュー（開く直前に実態見て再構築。情報表示行は作らない — 横長化防止）
 
-    /// メニューを開く直前の再構築。稼働有無で項目が変わる（静的な項目は作らない）
     func refresh() {
         submenu.removeAllItems()
         if runtime.isRunning {
-            // 実態表示（無効行）。base が funnel ならそれ、閉じていれば LAN IP 版
-            let status = submenu.addItem(withTitle: "稼働中 :\(runtime.startedPort)  base \(runtime.baseURL)",
-                                         action: nil, keyEquivalent: "")
-            status.isEnabled = false
-            submenu.addItem(withTitle: "参加者 URL をコピー", action: #selector(copyParticipantURL), keyEquivalent: "").target = self
-            submenu.addItem(withTitle: "司会画面を開く（localhost）", action: #selector(openHost), keyEquivalent: "").target = self
-            submenu.addItem(withTitle: runtime.funnelURL == nil ? "funnel を開ける（外部に公開）" : "funnel を閉じる",
-                            action: #selector(toggleFunnel), keyEquivalent: "").target = self
-            submenu.addItem(withTitle: "いま保存する", action: #selector(saveNow), keyEquivalent: "").target = self
+            submenu.addItem(mk("参加者 URL をコピー", #selector(copyParticipantURL)))
+            submenu.addItem(mk("司会画面を開く", #selector(openHost)))
+            submenu.addItem(mk(runtime.funnelURL == nil ? "funnel を開ける" : "funnel を閉じる", #selector(toggleFunnel)))
+            submenu.addItem(mk("保存", #selector(saveNow)))
             submenu.addItem(.separator())
-            submenu.addItem(withTitle: "プレゼンツールを停止", action: #selector(stopToggled), keyEquivalent: "").target = self
+            submenu.addItem(mk("プレゼンツールを停止", #selector(stopToggled)))
         } else {
-            submenu.addItem(withTitle: "プレゼンツールを起動", action: #selector(startToggled), keyEquivalent: "").target = self
-            // 続きを再開は autosave が実在するときだけ（無いのに出してエラーにするより素直）
+            submenu.addItem(mk("プレゼンツールを起動", #selector(startToggled)))
+            // 続きの再開は保存ファイルが実在するときだけ（無いのに出してエラーにするより素直）
             if runtime.resumeAvailable {
-                submenu.addItem(withTitle: "前回の autosave から再開", action: #selector(resumeToggled), keyEquivalent: "").target = self
+                submenu.addItem(mk("前回の保存から再開", #selector(resumeToggled)))
             }
-        }
-        // 警告があれば再表示（電源・base）。押しても動かない無効行だが、次の操作判断に効く
-        for warning in runtime.lastWarnings where runtime.isRunning {
-            let item = submenu.addItem(withTitle: warning.replacingOccurrences(of: "\n", with: " "), action: nil, keyEquivalent: "")
-            item.isEnabled = false
         }
     }
 
-    // MARK: - アクション
+    private func mk(_ title: String, _ action: Selector) -> NSMenuItem {
+        let item = submenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    // MARK: - 終了フック（アプリ終了を presentation の停止に接続）
+
+    /// `applicationWillTerminate` から呼ぶ。**Cmd-Q / 「終了」メニューで funnel を開いたまま
+    /// 終了する事故**を実機で踏んだ（保存もされない）。保存 → funnel 閉じる を同期で通す
+    func shutdown() {
+        runtime.stop()
+    }
+
+    /// 起動直後の死人チェック: 「funnel を開けた試み」の証跡が残ったまま前回が死んでいるなら
+    /// 警告して reset を提案する（kill -9 / クラッシュでは後から拾えない唯一の公共安全側）
+    func checkFunnelLeak() {
+        guard PresentationRuntime.funnelAttemptLeaked else { return }
+        DispatchQueue.main.async {
+            let a = NSAlert()
+            a.messageText = "funnel が開いたまま終了した可能性があります"
+            a.informativeText = "前回 KonpeTools が funnel を開いたあと正常に閉じずに終わっています。\n"
+                + "外部に公開されたままのことがあります。下の「reset する」で今閉じられます\n"
+                + "（`tailscale funnel --reset` を手で実行しても同じです）。"
+            a.addButton(withTitle: "reset する")
+            a.addButton(withTitle: "あとで")
+            if a.runModal() == .alertFirstButtonReturn {
+                self.runtime.clearFunnelAttempt() // 閉じ確認が取れたら証跡を消す（バックグラウンド）
+            }
+        }
+    }
+
+    // MARK: - 開始 / 停止
 
     @objc private func startToggled() { begin(resume: false) }
     @objc private func resumeToggled() { begin(resume: true) }
@@ -65,11 +89,12 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
             alert(error)
             return
         }
-        // 司会運用はこの Mac。自動 open は**司会 URL を localhost で**（base が LAN IP の http でも。
-        // コピーと画面共有は secure context 限定）。設定で切れる（D-18 の「設定タブに全部」）
-        if settings.presentationAutoOpenHost, runtime.isRunning {
+        // 司会運用はこの Mac。自動 open は**司会 URL を localhost で**（base が LAN IP の http でも、
+        // コピーと画面共有は secure context 限定）。設定で切れる。先に開いてからダイアログ
+        if settings.presentationAutoOpenHost {
             openLocalHost()
         }
+        startDialog()
         refresh()
     }
 
@@ -78,8 +103,28 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
         refresh()
     }
 
-    /// 参加者 URL のみクリップボードへ。司会トークンは**どこにも copy しない**（事故防止。
-    /// P20 の「URL が画面に出る」系列と同じ思想で、メニューは司会 URL を表示すらしない）
+    /// 起動のしおり。メニューに出せなかった状態の類をここでまとめて教える（実機指摘 2026-12-22）。
+    /// **司会 URL は出さない** — 画面に他人がいる場所以外でもトークンを晒さない運用（P20 系列）。
+    /// 司会はこのダイアログの前にブラウザで開けている（自動 open）
+    private func startDialog() {
+        var lines = [
+            "base    \(runtime.baseURL)",
+            "参加者  \(runtime.participantURL)",
+            "上映    \(runtime.baseURL)/d/…（モーダルに全文）",
+            "保存先  ~/\(PresentationDefaults.autosaveRelativePath)",
+        ]
+        if !runtime.lastWarnings.isEmpty { lines += [""] + runtime.lastWarnings }
+        let a = NSAlert()
+        a.messageText = "プレゼンツール 起動（port \(runtime.startedPort)）"
+        a.informativeText = lines.joined(separator: "\n")
+        a.addButton(withTitle: "参加者 URL をコピー")
+        a.addButton(withTitle: "OK")
+        if a.runModal() == .alertFirstButtonReturn { copyParticipantURL() }
+    }
+
+    // MARK: - 操作
+
+    /// 参加者 URL のみクリップボードへ。司会トークンは**どこにも copy も表示もしない**（事故防止）
     @objc private func copyParticipantURL() {
         guard runtime.isRunning else { return }
         let pb = NSPasteboard.general
@@ -99,12 +144,16 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
         }
     }
 
+    /// funnel 開閉は**非同期**（tailscale は数秒〜ハングすることがある。メインで待つと
+    /// メニューもホットキーも固まる — 実測）。結果はダイアログで返す
     @objc private func toggleFunnel() {
-        if let report = runtime.toggleFunnel() { alert(report) }
-        refresh()
+        runtime.toggleFunnel { report in
+            self.alert(report)
+            self.refresh()
+        }
     }
 
-    /// 終了前の手動保険。「保存した: <path>」をそのまま出す（保存先を知らない運用をなくす）
+    /// 保存（終了前・区切りの手動保険）。「保存した場所」をそのまま出す（保存先を知らない運用をなくす）
     @objc private func saveNow() {
         guard let file = runtime.saveNow() else { return }
         alert("保存しました\n\(file)")

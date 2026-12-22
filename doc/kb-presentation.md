@@ -160,3 +160,27 @@ autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシ
 - **ポート残骸は失敗の意味を変える**: 前の回（中断含む）の取り残しが 8792〜8794 を握ると、
   新規サーバの bind 失敗が「検査の失敗」として読めてしまう。起動前に `lsof -ti tcp:<port>` を
   掃き、healthz 待ちは「立たなければ exit 1」の fail-fast（後段の空振りを防ぐ）
+
+## 10. P-E 実機フィードバック第 1 巡（2026-12-22・ユーザー実測 5 件）
+
+- **サブプロセスをメインで待つと全部固まる（実測）**: メニューから `tailscale funnel` を
+  メインスレッドで `waitUntilExit` すると、その間メニュー・グローバルホットキー（タイル）が
+  軒並み停止し、web 画面もローディングのまま止まったように見えた。GUI からの補助コマンドは
+  専用の直列キューで走らせ、完了を `DispatchQueue.main.async` で返す。
+  tailscale は**ハングすることがある**ので `run(cmd)` にタイムアウト（terminate → Darwin `kill`。
+  `Process.kill()` はこの SDK に無い。`readDataToEndOfFile` を先に呼ぶと無限待ちなので、
+  終了を待ってから pipe を読む順序）
+- **Cmd-Q / 終了メニューに保存と funnel 閉じが繋がっていないと、開いたまま終わる（実測事故）**。
+  `applicationWillTerminate` → `runtime.stop()`（保存 → funnel reset → 停止）。
+  kill -9 はどこにも引っかからないので「開けた試行」証跡を UserDefaults に置く
+  （`presentationFunnelAttempted`）。実証: kill -9 後 flag=1 / SIGTERM 後 flag=0。
+  次回 GUI 起動時に警告 + 「reset する」ボタン（`tailscale funnel --reset` を実行して証跡消去）
+- **LSUIElement アプリはメインメニューが無く、テキストフィールドで ⌘C/⌘V が効かない（実測）**。
+  設定の base URL にコピペできず不便だった。`NSApp.mainMenu` に最小限の編集メニュー
+  （undo:/redo:/cut:/copy:/paste:/selectAll: を target nil = レスポンダチェーン）を置く
+- **メニュー項目に状態行・警告文を出すと横長爆発（実測画像）**。「稼働中 :8787 base …」や
+  ts.net 警告がメニュー幅を決めてしまった。メニューは**短文の操作項目だけ**。
+  状態・URL・警告は**起動時ダイアログ**（NSAlert）でまとめて教える。司会 URL は出さない
+- **autosave は GUI から撤退（ユーザー決定）**: 60 秒ごとタイマーと設定スイッチを削除。
+  保存はメニュー「保存」と停止時のみ。CLI `--lt-serve` の 60 秒 autosave は
+  検査契約（check-start）なのでそのまま
