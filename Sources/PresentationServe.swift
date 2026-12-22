@@ -38,8 +38,18 @@ enum PresentationServe {
         }
 
         // base: `--funnel` > PUBLIC_BASE_URL（env が無ければ設定）> LAN IP 自動
-        let envBase = (env["PUBLIC_BASE_URL"] ?? "").isEmpty ? settings.presentationBaseURLOverride : env["PUBLIC_BASE_URL"]
-        let base = resolveBase(funnelURL: funnelURL, port: port, envValue: envBase)
+        // 値の実由来も決める（banner の「← …」表示。設定に落ちたのに「環境変数」は嘘）
+        let rawEnvBase = env["PUBLIC_BASE_URL"] ?? ""
+        let envBase: String?
+        let baseOrigin: String
+        if rawEnvBase.isEmpty {
+            envBase = settings.presentationBaseURLOverride
+            baseOrigin = "設定タブの base URL"
+        } else {
+            envBase = env["PUBLIC_BASE_URL"]
+            baseOrigin = "環境変数 の PUBLIC_BASE_URL"
+        }
+        let base = resolveBase(funnelURL: funnelURL, port: port, envValue: envBase, origin: baseOrigin)
 
         // 状態（`--resume` は base を今日の値へ差し替えて復旧）
         let state = PresentationState(baseUrl: base.url)
@@ -173,8 +183,11 @@ enum PresentationServe {
     private static let localPattern = "^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$"
 
     /// `??` でなく**空は未指定**で読む（`.env.example` をコピーしただけの空値で
-    /// QR が `/p/<token>` になった実測の回帰）。`envValue` は CLI が env / 設定から決めて渡す
-    static func resolveBase(funnelURL: String?, port: UInt16, envValue raw: String?) -> Base {
+    /// QR が `/p/<token>` になった実測の回帰）。`envValue` は CLI が env / 設定から決めて渡す。
+    /// `origin` は**値の実由来**（banner の「← …」）。env 空で設定にフォールバックしたのに
+    /// 「環境変数」と出すとトラブル時のにせ原因になる（2026-12-22 実環境実測）
+    static func resolveBase(funnelURL: String?, port: UInt16, envValue raw: String?,
+                            origin: String = "環境変数 の PUBLIC_BASE_URL") -> Base {
         if let funnelURL { return Base(url: funnelURL, label: "--funnel が開いた URL", warnings: []) }
         let envValue = (raw ?? "").trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
@@ -201,7 +214,7 @@ enum PresentationServe {
                 ? "⚠ ts.net を base にしています。これは **Tailscale の名前**です。会場の普通のスマホに出すなら\n     `--funnel` を付けてください（外部に公開します）。tailnet 加入者だけならこのままで開けられます"
                 : "⚠ ts.net は https で書いてください（`https://\(envValue.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression))`）。Funnel が TLS を終端します")
         }
-        return Base(url: envValue, label: "環境変数 の PUBLIC_BASE_URL", warnings: warnings)
+        return Base(url: envValue, label: origin, warnings: warnings)
     }
 
     /// LAN の IPv4。`en*` を優先し、無ければ非 loopback の IPv4 を拾う（TS `lanIPv4()` と同じ「1 個目」精神）

@@ -29,7 +29,11 @@ const KONPE =
 async function boot(args: string[], env: Record<string, string> = {}, opts: { port?: number } = {}) {
   const port = opts.port ?? PORT;
   const base = `http://localhost:${port}`;
-  const child = Bun.spawn([KONPE, "--lt-serve", ...args], {
+  // **設定タブ（UserDefaults）を巻き込まない**: 開発機に base URL が入っていると
+  // 「env 空 → 自動 LAN IP」検査が機械依存で落ちる（2026-12-22 実測）。
+  // HOME 隔離は **cfprefsd が UID+bundle ID で cache するため効かなかった**（同じ日実測）。
+  // UserDefaults の argument domain（`-key value` は standard より優先）で空値を上書きする
+  const child = Bun.spawn([KONPE, "--lt-serve", ...args, "-presentationBaseURL", ""], {
     env: { ...process.env, PORT: String(port), AUTOSAVE: SAVE, RATE_LIMIT_PER_MIN: "10000", ...env },
     stdout: "pipe",
     stderr: "pipe",

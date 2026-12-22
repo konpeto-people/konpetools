@@ -210,3 +210,32 @@ autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシ
 - **GUI 起動（`open`）の app には PATH が無い**: 既定は `/usr/bin:/bin:/usr/sbin:/sbin` だけで
   tailscale のある `/usr/local/bin`・`/opt/homebrew/bin` が見えない → `which` が
   最小 PATH のときだけこの 2 ディレクトリを足す（PATH を差し替える検査は不変）
+
+## 12. 実環境 funnel 実測と検査台本の機械依存（2026-12-22・M17・serve 設定空 + tailscale GUI 1.106.7 の実機）
+
+**実 funnel 全循環 green**（Swift 版初）: `--lt-serve --funnel` の `funnel --bg` は ~1 秒で即戻り、
+banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参加者ページ 200、
+`serve status` に `Funnel on → proxy http://127.0.0.1:<port>`。SSE の `snapshot` が ts.net edge
+経由で到着。SIGINT → ~3 秒で「funnel を閉じた」、serve status は `No serve config` に戻る
+（= 事前 `{}` と同値。この環境では reset の巻き込みゼロ）、public 経路死亡・残プロセス無し。
+30 分の SSE ソークは別項目のまま残。
+
+- **ユーザー設定（UserDefaults）が CLI 検査を汚す**: `--lt-serve` も設定タブの
+  `presentationBaseURL` を読む。開発機に base が入っていると「env 空 → 自動 LAN IP」検査が
+  機械依存で落ちる（実測）。**HOME 隔離は効かない** — cfprefsd は UID+bundle ID で cache するため
+  `HOME=/tmp/fakehome` でも実設定が読めた（実測）。正解は **UserDefaults の argument domain**:
+  `KonpeTools --lt-serve -presentationBaseURL ""`（`-key value` は standard domain より優先）。
+  アプリ無修正で検査だけ隔離できる。check-start の `boot()` と check-browser の起動手順に採用
+- **headless Chrome の `el.click()`（synthetic）は user activation を作らない**:
+  `Browser.grantPermissions clipboardReadWrite` 済みでも `clipboard.writeText` が
+  NotAllowedError になり、コピー検査が「長押しでコピー」に落ちた（実測）。
+  CDP `Input.dispatchMouseEvent`（mouseMoved/mousePressed/mouseReleased）の trusted クリックに
+  変えて write/read とも green。activation window（数秒）内の別 evaluate で readText も通る
+- **check-browser の行 index 漂移**: P22 のマイク行追加でモーダルが 4 行
+  （参加者/上映/マイク/司会）になり、司会行の `[2]` 依存が「表示ボタン undefined」でクラッシュ
+  → ラベル先頭一致（`司会`）で特定するよう修正。行数・トグル後行数の期待も 4 に
+- **banner の由来ラベル偽表示（実測→修正）**: env 空で設定値にフォールバックしたときも
+  `← 環境変数 の PUBLIC_BASE_URL` と表示していた（トラブル時のにせ原因になる）。
+  `resolveBase` に `origin` を渡して「設定タブの base URL」を表示するようにした
+- **check-start の一時揺れ**: 1 回だけ 45/4 を観測（SIGINT 待ち合わせの时序とみられる）。
+  再実行で 49/0 に戻る。同じ形が頻発するなら SIGINT 後の待ちを待つ対象付きに変える

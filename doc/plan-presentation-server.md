@@ -107,6 +107,37 @@ Sources（シェル: OS 統合・UI）
 - **表記漏れ**: react 系 MIT を THIRD-PARTY-NOTICES.md に入れないまま zip 配布しない
   （P-E の完了条件に明記済み）
 
+## P-E 追加: 実環境 tailscale テストと検査台本の修正（2026-12-22）
+
+**目的**: serve 設定が空 + tailscale GUI（1.106.7）が入った実環境で funnel 全循環を実測し、
+そこで出た検査台本のズレと banner 表示の不正確を直す。
+
+**実測済みの結果**（詳細 `kb-presentation.md` §12）: 実 funnel 全循環 green。
+失敗 2 件はアプリ本体でなく (1) 検査がユーザー設定（UserDefaults）を隔離していない
+(2) 検査が P22 のマイク行追加でズレた行 index を見ている、の 2 つ。
+
+**手順**:
+1. `scripts/lt-check/check-browser.ts`: モーダルの行を **index でなくラベルで特定**し、
+   行数期待を 3 → 4（参加者/上映/マイク/司会）へ。トグル後 3 行期待も 4 へ
+2. `scripts/lt-check/check-start.ts`: `boot()` が **UserDefaults の argument domain**
+   （`-presentationBaseURL ""`）で設定タブの値を空上書きし、機械非依存にする。
+   ※当初計画の HOME 一時ディレクトリ隔離は **cfprefsd が UID+bundle ID で cache するため
+   効かないことを実測で確認**し、argument domain 方式へ差し替え（`kb-presentation.md` §12）。
+   check-browser の起動手順ヘッダにも同じ隔離を明記
+3. `Sources/PresentationServe.swift`: `resolveBase` に由来（origin）を渡す。設定値に
+   フォールバックしたとき banner が「環境変数 の PUBLIC_BASE_URL」と嘘を表示する
+   （トラブル時のにせ原因になる）。GUI 呼び出し 2 箇所も「設定タブの base URL」に
+4. （実施中に出た追加）check-browser のコピー検査を **CDP trusted クリック**化。
+   synthetic な `el.click()` は user activation を作らず clipboard が黙って失敗した（§12）
+
+**完了条件**: build-check 緑。build-check 品で check-start 49/0・check-browser 完走（クラッシュ無し）、
+check-api 176/0 維持。由来表示が実環境 repro で「設定タブの base URL」になる。
+✅ はユーザー実機確認待ち。→ **自動検証はすべて達成**（check-start 49/0・check-browser 24/0・
+check-api 176/0・repro で「設定タブの base URL」確認済・2026-12-22）
+
+**リスク**: check-browser の clipboard 検査は headless Chrome の挙動依存だった（trusted クリックで解消、実測）。
+check-browser の行数変更はフロント変更を伴わない（台本側の追随のみ）。
+
 ## 参照
 
 - LT-System `doc/plan-swift-menubar.md`（P23）= サーバ仕様の正

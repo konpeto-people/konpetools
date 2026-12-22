@@ -70,7 +70,8 @@ final class PresentationRuntime: @unchecked Sendable {
         if let battery = PresentationServe.batteryWarning() { notices.append(battery) }
 
         // GUI 起動では funnel は閉じて始める。開けるのはメニューの明示操作（外部公開は人手判断）
-        let base = PresentationServe.resolveBase(funnelURL: nil, port: port, envValue: settings.presentationBaseURLOverride)
+        let base = PresentationServe.resolveBase(funnelURL: nil, port: port, envValue: settings.presentationBaseURLOverride,
+                                                 origin: "設定タブの base URL")
 
         let st = PresentationState(baseUrl: base.url)
         if let path = resumePath {
@@ -157,7 +158,8 @@ final class PresentationRuntime: @unchecked Sendable {
                 self.funnelTried = false
                 self.funnelURL = nil
                 Self.markFunnelAttempt(false)
-                let plain = PresentationServe.resolveBase(funnelURL: nil, port: self.startedPort, envValue: self.settings.presentationBaseURLOverride)
+                let plain = PresentationServe.resolveBase(funnelURL: nil, port: self.startedPort, envValue: self.settings.presentationBaseURLOverride,
+                                                          origin: "設定タブの base URL")
                 st.setBaseUrl(plain.url)
                 DiagLog.log("lt funnel close")
                 report = closed.contains("⚠")

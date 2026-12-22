@@ -5,7 +5,10 @@
  * **Terminal.app で実行して緑を確認するまで信用しないこと**（`doc/kb-signing-tcc.md` と同じ世界）。
  *
  *   # ターミナル 1: Swift サーバ（build-check 品で可。headless でも）
- *   build-check/Build/Products/Debug/KonpeTools.app/Contents/MacOS/KonpeTools --lt-serve --no-open
+ *   build-check/Build/Products/Debug/KonpeTools.app/Contents/MacOS/KonpeTools --lt-serve --no-open -presentationBaseURL ""
+ *   # 末尾の `-presentationBaseURL ""` は**設定タブ（UserDefaults）の隔離**。開発機に base URL が
+ *   # 入っているとモーダルの URL が ts.net になり `^http://` 系の検査が機械依存で落ちる。
+ *   # （HOME 隔離は cfprefsd が UID+bundle ID で cache するため効かない。2026-12-22 実測）
  *   # banner から司会トークンを控える
  *   # ターミナル 2:
  *   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
@@ -87,16 +90,19 @@ async function main() {
   await evalJs(`(() => { ${OPEN_URLS}; })()`);
   await Bun.sleep(900);
   check("dialog が modal として開く", true, await evalJs(`!!document.querySelector("dialog.urls:modal")`));
-  check("URL 行が 3 本（参加者 / 上映 / 司会）", 3, await evalJs(`document.querySelectorAll(".url-row").length`));
+  check("URL 行が 4 本（参加者 / 上映 / マイク / 司会）", 4, await evalJs(`document.querySelectorAll(".url-row").length`));
 
   const rows = await evalJs(`[...document.querySelectorAll(".url-row")].map(r => ({
     label: r.querySelector(".url-label").textContent,
     value: r.querySelector(".url-text").value,
   }))`);
+  // 司会行は index でなくラベルで特定する。P22 のマイク行追加で 司会 が [2] から [3] へずれ、
+  // index 依存が「表示ボタンが見つからない」クラッシュになった（2026-12-22 実測）
+  const hostRow = rows.find((r: { label: string }) => r.label.startsWith("司会"));
   check("参加者行は全文（http://.../p/<token>）", true, /^http:\/\/.+\/p\/[A-Za-z0-9_-]{22}$/.test(rows[0].value));
-  check("★司会行は既定マスキング（トークンが見えない）", true, /\/h\/・+.{3}$/.test(rows[2].value));
+  check("★司会行は既定マスキング（トークンが見えない）", true, /\/h\/・+.{3}$/.test(hostRow.value));
   check("上映行は全文", true, /^http:\/\/.+\/d\/[A-Za-z0-9_-]{22}$/.test(rows[1].value));
-  check("マスキングでも DOM の value は全文ではない", false, rows[2].value.includes(rows[0].value.slice(-22)));
+  check("マスキングでも DOM の value は全文ではない", false, hostRow.value.includes(rows[0].value.slice(-22)));
 
   check("★QR がロードされている（naturalWidth > 0）", true, await evalJs(`document.querySelector(".qr-img").naturalWidth > 0`));
   check("QR を拡大すると大きくなる", true, await evalJs(`(() => { const b=[...document.querySelectorAll(".urls-qr-acts .btn")][0]; const w0=document.querySelector(".qr-img").getBoundingClientRect().width; b.click(); return new Promise(r => setTimeout(() => r(document.querySelector(".qr-img").getBoundingClientRect().width > w0), 200)); })()`));
@@ -110,7 +116,7 @@ async function main() {
     return new Promise((r) => setTimeout(() => r([...document.querySelectorAll(".url-row .url-text")].map((t) => t.value)), 200));
   })()`;
   const localRows: string[] = await evalJs(TOGGLE);
-  check("★トグルで 3 行が 127.0.0.1 になる", 3, localRows.filter((v) => v.startsWith("http://127.0.0.1:")).length);
+  check("★トグルで 4 行が 127.0.0.1 になる", 4, localRows.filter((v) => v.startsWith("http://127.0.0.1:")).length);
   const samePath = (a: string | undefined, b: string) => !!a && new URL(a).pathname === new URL(b).pathname;
   check("トグルしてもトークン（パス）は変わらない", true,
     samePath(localRows[0], rows[0].value) && samePath(localRows[1], rows[1].value));
@@ -118,11 +124,20 @@ async function main() {
   check("トグルを戻すと base 表示", true,
     backRows.every((v) => new URL(v).host === new URL(rows[0].value).host));
 
-  // コピー（secure context = localhost なので clipboard がある）
+  // コピー（secure context = localhost なので clipboard がある）。
+  // **CDP の trusted クリック**で押す。`el.click()`（synthetic）は user activation を作らないため、
+  // permissions を grant していても clipboard.writeText が NotAllowedError になる（2026-12-22 実測）
+  const btnPos = await evalJs(`(() => {
+    const b = document.querySelectorAll(".url-row")[0].querySelectorAll(".btn")[0];
+    const r = b.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    await send("Input.dispatchMouseEvent", { type, x: btnPos.x, y: btnPos.y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+  }
+  await Bun.sleep(350);
   const copied = await evalJs(`(async () => {
     const btn = document.querySelectorAll(".url-row")[0].querySelectorAll(".btn")[0];
-    btn.click();
-    await new Promise(r => setTimeout(r, 350));
     const label = btn.textContent;
     let clip = "";
     try { clip = await navigator.clipboard.readText(); } catch (e) { clip = "read-blocked"; }
@@ -184,7 +199,8 @@ async function main() {
   const reveal = await evalJs(`(async () => {
     ${OPEN_URLS};
     await new Promise(r => setTimeout(r, 400));
-    const row = document.querySelectorAll(".url-row")[2];
+    // ラベルで司会行を特定（行順は モーダル実装に依存。index 依存はマイク行追加で崩れた）
+    const row = [...document.querySelectorAll(".url-row")].find(r => r.querySelector(".url-label").textContent.startsWith("司会"));
     const masked = row.querySelector(".url-text").value;
     [...row.querySelectorAll(".btn")].find(b => b.textContent === "表示").click();
     await new Promise(r => setTimeout(r, 200));
