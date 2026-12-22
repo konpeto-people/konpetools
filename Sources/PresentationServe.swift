@@ -97,8 +97,15 @@ enum PresentationServe {
                 if closing { return }
                 closing = true
                 let saved = save(state: state, to: autosaveFile)       // 1. データ（同期書き込み）
-                if funnelTried { out("  " + closeFunnel() + "\n") }     // 2. 外部公開（試みたなら必ず確認しに行く）
-                PresentationRuntime.markFunnelAttempt(false)           // 3. 証跡は閉じ確認「後」に消す（途中で死んだら残す）
+                // 2. 外部公開（試みたなら必ず確認しに行く）。
+                // 3. 証跡は**閉じた確認が取れたときだけ**消す。閉じ損ないで消すと
+                //    開いたままの funnel が次回起動警告から消える（レビュー#2）。
+                //    試みていない回の残骸証跡（別回の取り残し）にも触らない
+                if funnelTried {
+                    let closed = closeFunnel()
+                    out("  " + closed.report + "\n")
+                    if closed.closed { PresentationRuntime.markFunnelAttempt(false) }
+                }
                 out(saved != nil ? "\n保存した: \(saved!)\n" : "\n保存しませんでした（AUTOSAVE=0）\n")
                 exit(0) // 司会 URL をもう一度出さない（ターミナルログにトークンを増やさない）
             }
@@ -325,17 +332,19 @@ enum PresentationServe {
     /// funnel を閉じる。**tailscale 1.52+ は `funnel reset` サブコマンド**
     /// （旧 `--reset` フラグは消えている — 1.106 実測で "flag provided but not defined: -reset"。
     /// つまり旧実装は新しい tailscale では黙って閉じられていなかった = 取り残しの真犯人）。
-    /// 古い tailscale には `--reset` へフォールバックする。報告文を返す（CLI は stdout、GUI は dialog）
-    @discardableResult
-    static func closeFunnel() -> String {
+    /// 古い tailscale には `--reset` にフォールバックする。報告文を返す（CLI は stdout、GUI は dialog）。
+    /// `closed` は**閉じた確認が取れたか**。証跡フラグを消してよいのはここが true のときだけ
+    /// （失敗時に証跡を消すと、開いたままの funnel が次回起動警告から消える — レビュー#2）
+    static func closeFunnel() -> (closed: Bool, report: String) {
         var res = run(["tailscale", "funnel", "reset"])
         let lower = res.out.lowercased()
         if res.code != 0, lower.contains("not defined") || lower.contains("unknown command") || lower.contains("unrecognized") {
             res = run(["tailscale", "funnel", "--reset"]) // 1.52 より前のための互済
         }
-        return res.code == 0 && !cliFailed(res.out)
+        let ok = res.code == 0 && !cliFailed(res.out)
+        return (ok, ok
             ? "funnel を閉じた"
-            : "⚠ funnel を閉じられません。`tailscale funnel reset` を手で実行してください（外部に開いたままの可能性があります）"
+            : "⚠ funnel を閉じられません。`tailscale funnel reset` を手で実行してください（外部に開いたままの可能性があります）")
     }
 
     /// caffeinate の `-s` は AC 電源のときだけ効く。一番安い保険

@@ -101,10 +101,15 @@ final class PresentationRuntime: @unchecked Sendable {
         guard server != nil else { return }
         // 定期保存は無いが、終了前の 1 個は書く（手動保存していなくても上書きされるだけの保険）
         if let st = state { Self.save(st, to: PresentationServe.defaultAutosaveFile()) }
-        if funnelTried { DiagLog.log("lt stop closeFunnel: " + PresentationServe.closeFunnel()) } // 開け損ないでも確認しに行く（CLI と同じ約束）
+        if funnelTried {
+            // 開け損ないでも確認しに行く（CLI と同じ約束）。証跡は**閉じた確認が取れたときだけ**
+            // 消す。閉じ損ないで消すと開いたままの funnel が次回起動警告から消える（レビュー#2）
+            let closed = PresentationServe.closeFunnel()
+            DiagLog.log("lt stop closeFunnel: " + closed.report)
+            if closed.closed { Self.markFunnelAttempt(false) }
+        }
         funnelTried = false
         funnelURL = nil
-        Self.markFunnelAttempt(false)
         server?.stop()
         server = nil
         state = nil
@@ -157,24 +162,27 @@ final class PresentationRuntime: @unchecked Sendable {
                 let closed = PresentationServe.closeFunnel()
                 self.funnelTried = false
                 self.funnelURL = nil
-                Self.markFunnelAttempt(false)
+                // 閉じた確認が取れたときだけ証跡を消す（閉じ損ないなら次回起動警告で回収 — レビュー#2）
+                if closed.closed { Self.markFunnelAttempt(false) }
                 let plain = PresentationServe.resolveBase(funnelURL: nil, port: self.startedPort, envValue: self.settings.presentationBaseURLOverride,
                                                           origin: "設定タブの base URL")
                 st.setBaseUrl(plain.url)
                 DiagLog.log("lt funnel close")
-                report = closed.contains("⚠")
-                    ? closed + "\nbase は \(plain.url) に戻しました"
-                    : "funnel を閉じました。base は \(plain.url) に戻りました\n（QR を見せ直してください）"
+                report = closed.closed
+                    ? "funnel を閉じました。base は \(plain.url) に戻りました\n（QR を見せ直してください）"
+                    : closed.report + "\nbase は \(plain.url) に戻しました（funnel はまだ開いている可能性があります）"
             }
             DispatchQueue.main.async { done(report) }
         }
     }
 
-    /// 死亡証跡のリセット（次回起動警告の「reset する」ボタンから）。閉じたことを確認できたら証跡を消す
+    /// 死亡証跡のリセット（次回起動警告の「reset する」ボタンから）。**閉じた確認が取れたときだけ**
+    /// 証跡を消す。閉じ損ないで消すと警告から取り残しが消えて無監視になる（レビュー#2）
     func clearFunnelAttempt() {
         opQueue.async {
-            DiagLog.log("lt clearFunnelAttempt: " + PresentationServe.closeFunnel())
-            Self.markFunnelAttempt(false)
+            let closed = PresentationServe.closeFunnel()
+            DiagLog.log("lt clearFunnelAttempt: " + closed.report)
+            if closed.closed { Self.markFunnelAttempt(false) }
         }
     }
 
