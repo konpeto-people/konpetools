@@ -103,22 +103,38 @@ final class PresentationServer {
             default: break
             }
         }
-        listener.start(queue: queue)
-        self.listener = listener
-        // 配信の扇出は 1 箇所だけ（TS の onFrame 購読と同じ位置）
-        unsubscribeState = state.onFrame { [weak self] frame in self?.broadcast(frame) }
-        startTimers()
+        // listener / sseClients / timers / unsubscribeState の**書き込みも** server.queue に寄せる
+        // （PresentationState と sseClients の単一所有者原則。メイン書きと queue 書きの COW 競合を
+        // なくす — レビュー#4）
+        queue.sync {
+            listener.start(queue: queue)
+            self.listener = listener
+            // 配信の扇出は 1 箇所だけ（TS の onFrame 購読と同じ位置）
+            unsubscribeState = state.onFrame { [weak self] frame in self?.broadcast(frame) }
+            startTimers()
+        }
     }
 
     func stop() {
-        unsubscribeState?()
-        unsubscribeState = nil
-        for timer in timers { timer.cancel() }
-        timers.removeAll()
-        for client in sseClients.values { client.conn.cancel() }
-        sseClients.removeAll()
-        listener?.cancel()
-        listener = nil
+        // 後始末も queue 上で。メインが sseClients を反復中に heartbeat（queue）が removeValue する
+        // と COW Dictionary 同時変更になる（レビュー#4）。queue は有界処理しか走らないので同期待ちしても詰まらない
+        queue.sync {
+            unsubscribeState?()
+            unsubscribeState = nil
+            for timer in timers { timer.cancel() }
+            timers.removeAll()
+            for client in sseClients.values { client.conn.cancel() }
+            sseClients.removeAll()
+            listener?.cancel()
+            listener = nil
+        }
+    }
+
+    /// メインからの**有界な読み取り**用（autosave の文字列化・メニュー表示の URL など）。
+    /// state / sseClients の所有者は server.queue なので、読むのも queue に寄せる（レビュー#4）。
+    /// queue 上の処理はすべて有界（メイン待ちなし）だが、重い処理をここで待たせないこと
+    func snapshotSync<T>(_ block: () -> T) -> T {
+        queue.sync(execute: block)
     }
 
     /// heartbeat 20 秒 / 拍手 lease 見張り 1 秒 / 共有 connecting 見張り 5 秒（TS main.ts と同じ周期）。

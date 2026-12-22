@@ -7,7 +7,8 @@ import KonpeToolsCore
 /// `--lt-serve`（`PresentationServe`）と同じ部品（server / state / autosave / funnel）を使うが、
 /// シグナルも exit も触らない。**メニューのトグル開始 / 停止**で、終了 1 経路の契約
 /// （保存 → funnel reset）は `stop()` が同じ順番で守る。
-/// メインスレッドからのみ触る前提（`BatteryCenter` と同じ `@unchecked Sendable` 方針）。
+/// メインスレッドから触るのが基本。funnel 状態（URL/証跡）は opQueue と交差するためロックで
+/// 保護し、PresentationState の読み書きは server.queue 経由に集約した（レビュー#4）
 final class PresentationRuntime: @unchecked Sendable {
     private let settings: AppSettings
     private var server: PresentationServer?
@@ -21,9 +22,22 @@ final class PresentationRuntime: @unchecked Sendable {
 
     /// 起動時のポート（起動後に設定を変えても稼働中は据え置き。設定反映は次回起動）
     private(set) var startedPort: UInt16 = UInt16(PresentationDefaults.port)
+    // funnel 状態（URL・試行証跡）は opQueue（トグル書き）× メイン（メニュー・stop 読み）で
+    // 交差する。`@unchecked Sendable` の「メインからしか触らない」が実質破れていたため
+    // ロックで守る（レビュー#4）。funnelBusy だけが opQueue 専有
+    private let funnelLock = NSLock()
+    private var _funnelURL: String?
+    private var _funnelTried = false
     /// funnel を**開けた**ときの URL。nil でも `funnelTried` なら閉じ確認には行く
-    private(set) var funnelURL: String?
-    private var funnelTried = false
+    var funnelURL: String? { funnelLocked { _funnelURL } }
+    /// 「開ける試みをした」印（stop 時の閉じ確認の的）
+    var funnelTried: Bool { funnelLocked { _funnelTried } }
+    private func funnelLocked<T>(_ block: () -> T) -> T {
+        funnelLock.lock(); defer { funnelLock.unlock() }; return block()
+    }
+    private func setFunnelState(url: String?, tried: Bool) {
+        funnelLocked { _funnelURL = url; _funnelTried = tried }
+    }
 
     /// スリープ防止（D-18: トグル ON 期間のみ）。App Nap 防止トークン + IOPMAssertion ×2
     private var napToken: NSObjectProtocol?
@@ -53,16 +67,21 @@ final class PresentationRuntime: @unchecked Sendable {
 
     var isRunning: Bool { server != nil }
 
-    /// 稼働中 base（funnel 開けば funnel URL に差し替わっている）
-    var baseURL: String { state?.session.baseUrl ?? "" }
+    /// 稼働中 base（funnel 開けば funnel URL に差し替わっている）。
+    /// state は server.queue の所有なので**読み取りも queue 経由**（レビュー#4。
+    /// セッション文字列をメインで読んでいては CoW String の競合で crash がありうる）
+    var baseURL: String {
+        guard let srv = server, let st = state else { return "" }
+        return srv.snapshotSync { st.session.baseUrl }
+    }
     var participantURL: String {
-        guard let s = state?.session else { return "" }
-        return "\(s.baseUrl)/p/\(s.tokens.p)"
+        guard let srv = server, let st = state else { return "" }
+        return srv.snapshotSync { "\(st.session.baseUrl)/p/\(st.session.tokens.p)" }
     }
     /// 司会運用はこの Mac なので **localhost**（base が LAN IP の http でも。secure context 事情）
     var hostLocalURL: String {
-        guard let h = state?.session.tokens.h else { return "" }
-        return "http://localhost:\(startedPort)/h/\(h)"
+        guard let srv = server, let st = state else { return "" }
+        return srv.snapshotSync { "http://localhost:\(startedPort)/h/\(st.session.tokens.h)" }
     }
 
     /// 「続きを再開」の的。autosave ファイルが実在するときだけメニューに出す
@@ -121,8 +140,11 @@ final class PresentationRuntime: @unchecked Sendable {
     /// `applicationWillTerminate` から同期で呼ばれる（funnel 停止はタイムアウト付きで有界）
     func stop() {
         guard server != nil else { return }
-        // 定期保存は無いが、終了前の 1 個は書く（手動保存していなくても上書きされるだけの保険）
-        if let st = state { Self.save(st, to: PresentationServe.defaultAutosaveFile()) }
+        // 定期保存は無いが、終了前の 1 個は書く（手動保存していなくても上書きされるだけの保険）。
+        // state の文字列化は queue 上で。ディスク書き込みはメインで可（レビュー#4）
+        if let srv = server, let st = state {
+            Self.saveJSON(srv.snapshotSync { st.autosaveJSON() }, to: PresentationServe.defaultAutosaveFile())
+        }
         if funnelTried {
             // 開け損ないでも確認しに行く（CLI と同じ約束）。証跡は**閉じた確認が取れたときだけ**
             // 消す。閉じ損ないで消すと開いたままの funnel が次回起動警告から消える（レビュー#2）
@@ -130,8 +152,7 @@ final class PresentationRuntime: @unchecked Sendable {
             DiagLog.log("lt stop closeFunnel: " + closed.report)
             if closed.closed { Self.markFunnelAttempt(false) }
         }
-        funnelTried = false
-        funnelURL = nil
+        setFunnelState(url: nil, tried: false)
         server?.stop()
         server = nil
         state = nil
@@ -141,8 +162,8 @@ final class PresentationRuntime: @unchecked Sendable {
 
     /// メニュー「いま保存」。終了前の手動保険（自動保存 ON/OFF に関係なく書ける）
     func saveNow() -> String? {
-        guard let st = state else { return nil }
-        return Self.save(st, to: PresentationServe.defaultAutosaveFile())
+        guard let srv = server, let st = state else { return nil }
+        return Self.saveJSON(srv.snapshotSync { st.autosaveJSON() }, to: PresentationServe.defaultAutosaveFile())
     }
 
     // MARK: - funnel 開閉（稼働中・バックグラウンド）
@@ -158,7 +179,8 @@ final class PresentationRuntime: @unchecked Sendable {
     /// 全 UI とホットキーが固まる — 実測）。**base がその場で切り替わる**ので配る URL と QR が変わる —
     /// 司会はモーダルを開き直して QR を**見せ直す**運用。完了報告はメインスレッドで返す
     func toggleFunnel(_ done: @escaping (String) -> Void) {
-        guard isRunning, let st = state else { return }
+        // server/state はメインで捕まえてから opQueue へ（opQueue で読むこと自体が競合だった — レビュー#4）
+        guard isRunning, let srv = server, let st = state else { return }
         opQueue.async { [weak self] in
             guard let self, !self.funnelBusy else { return } // 連打防止（操作中は無視）
             self.funnelBusy = true
@@ -168,9 +190,9 @@ final class PresentationRuntime: @unchecked Sendable {
                 Self.markFunnelAttempt(true) // 証跡を先に取る（開いている途中で死んでも拾えるように）
                 let opened = PresentationServe.openFunnel(port: self.startedPort)
                 if let url = opened.url {
-                    self.funnelTried = true
-                    self.funnelURL = url
-                    st.setBaseUrl(url)
+                    self.setFunnelState(url: url, tried: true)
+                    // state 変更は server.queue 経由のみ（単一所有者原則 — レビュー#4）
+                    srv.queue.async { st.setBaseUrl(url) }
                     DiagLog.log("lt funnel open \(url)")
                     report = "funnel を開きました: \(url)\n\n配る URL と QR が変わりました。\n司会モーダルを開き直して QR を見せてください"
                 } else {
@@ -182,13 +204,12 @@ final class PresentationRuntime: @unchecked Sendable {
                 }
             } else {
                 let closed = PresentationServe.closeFunnel()
-                self.funnelTried = false
-                self.funnelURL = nil
+                self.setFunnelState(url: nil, tried: false)
                 // 閉じた確認が取れたときだけ証跡を消す（閉じ損ないなら次回起動警告で回収 — レビュー#2）
                 if closed.closed { Self.markFunnelAttempt(false) }
                 let plain = PresentationServe.resolveBase(funnelURL: nil, port: self.startedPort, envValue: self.settings.presentationBaseURLOverride,
                                                           origin: "設定タブの base URL")
-                st.setBaseUrl(plain.url)
+                srv.queue.async { st.setBaseUrl(plain.url) }
                 DiagLog.log("lt funnel close")
                 report = closed.closed
                     ? "funnel を閉じました。base は \(plain.url) に戻りました\n（QR を見せ直してください）"
@@ -224,13 +245,15 @@ final class PresentationRuntime: @unchecked Sendable {
         return nil
     }
 
-    /// 同期で 1 個書く（CLI と同じ。非同期は終了に間に合わず嘘の成功報告になる）
+    /// 同期で 1 個書く（CLI と同じ。非同期は終了に間に合わず嘘の成功報告になる）。
+    /// `autosaveJSON()`（= state の読み）は呼び出し側で **server.queue 上**で済ませてから渡す
+    /// （単一所有者原則 — レビュー#4）。ディスク書き込み自体はメインで問題ない
     @discardableResult
-    private static func save(_ state: PresentationState, to file: String) -> String? {
+    private static func saveJSON(_ json: String, to file: String) -> String? {
         let url = URL(fileURLWithPath: file)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(state.autosaveJSON().utf8).write(to: url, options: .atomic)
+            try Data(json.utf8).write(to: url, options: .atomic)
             return file
         } catch {
             DiagLog.log("lt save FAILED \(file) \(error.localizedDescription)")
