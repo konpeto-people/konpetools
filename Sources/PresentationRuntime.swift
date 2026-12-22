@@ -51,6 +51,10 @@ final class PresentationRuntime: @unchecked Sendable {
     /// Module 側はアラートで「動いていないのに稼働中」を人に伝える（レビュー#3）
     var onAbnormalStop: ((String) -> Void)?
 
+    /// 後続処理の警告（停止時の funnel 閉じ損ないなど）。メインで呼ばれる。
+    /// 次回起動警告までの「無監視の空白」をその場で埋める（レビュー#2 #5）
+    var onWarning: ((String) -> Void)?
+
     /// `NWListener` の `.failed` をメインで受けて停止を確定させる。
     /// 保存・funnel 確認まで通常の `stop()` と同じ契約を通す（稼働中に listen が死んだ場合の
     /// 保険）。stop() は server を nil にするので、以後メニューは「起動」表示に戻る
@@ -135,29 +139,42 @@ final class PresentationRuntime: @unchecked Sendable {
         return nil
     }
 
-    /// 停止: **保存** → funnel 閉じる → サーバ停止 → アサーション解除。
-    /// 順序は `--lt-serve` の終了 1 経路と同じ（保存が先。外部公開を閉じるのが後）。
-    /// `applicationWillTerminate` から同期で呼ばれる（funnel 停止はタイムアウト付きで有界）
-    func stop() {
+    /// 停止（メニュー・通常経路）: **保存** → サーバ停止 → アサーション解除 → funnel 閉じ確認は
+    /// **opQueue に投げて待たない**。`closeFunnel()` は tailscale ポーリングで既定 20s+grace 2s、
+    /// メインで待つと最悪 ~22 秒メニューが固まった（レビュー#5）。
+    /// 「保存 → 外部公開を閉じる」の順序契約は保たれる（保存が先。サーバ停止済みなので
+    /// funnel が数秒開いていても外から届くものはない。閉じ損ないは証跡で回収 — レビュー#2）
+    func stop() { stopInner(waitForFunnel: false) }
+
+    /// `applicationWillTerminate` 専用。プロセスが終わるので funnel 閉じを**同期**で通す代わりに、
+    /// 短タイムアウト（5s+grace）で有界化して OS に kill される前に抜ける（レビュー#5）
+    func stopForTermination() { stopInner(waitForFunnel: true) }
+
+    private func stopInner(waitForFunnel: Bool) {
         guard server != nil else { return }
         // 定期保存は無いが、終了前の 1 個は書く（手動保存していなくても上書きされるだけの保険）。
         // state の文字列化は queue 上で。ディスク書き込みはメインで可（レビュー#4）
         if let srv = server, let st = state {
             Self.saveJSON(srv.snapshotSync { st.autosaveJSON() }, to: PresentationServe.defaultAutosaveFile())
         }
-        if funnelTried {
-            // 開け損ないでも確認しに行く（CLI と同じ約束）。証跡は**閉じた確認が取れたときだけ**
-            // 消す。閉じ損ないで消すと開いたままの funnel が次回起動警告から消える（レビュー#2）
-            let closed = PresentationServe.closeFunnel()
-            DiagLog.log("lt stop closeFunnel: " + closed.report)
-            if closed.closed { Self.markFunnelAttempt(false) }
-        }
+        let tried = funnelTried
         setFunnelState(url: nil, tried: false)
         server?.stop()
         server = nil
         state = nil
         endSleepAssertions()
         DiagLog.log("lt stop")
+        guard tried else { return }
+        // 開け損ないでも確認しに行く（CLI と同じ約束）。証跡は**閉じた確認が取れたときだけ**
+        // 消す。閉じ損ないで消すと開いたままの funnel が次回起動警告から消える（レビュー#2）。
+        // 閉じ損ないはその場でも onWarning で人に教える（次回警告までの空白を埋める）
+        let close: () -> Void = { [weak self] in
+            let closed = PresentationServe.closeFunnel(timeout: waitForFunnel ? 5 : 20)
+            DiagLog.log("lt stop closeFunnel: " + closed.report)
+            if closed.closed { Self.markFunnelAttempt(false) }
+            else { DispatchQueue.main.async { self?.onWarning?(closed.report) } }
+        }
+        if waitForFunnel { close() } else { opQueue.async(execute: close) }
     }
 
     /// メニュー「いま保存」。終了前の手動保険（自動保存 ON/OFF に関係なく書ける）

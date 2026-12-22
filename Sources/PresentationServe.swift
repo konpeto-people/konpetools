@@ -334,12 +334,14 @@ enum PresentationServe {
     /// つまり旧実装は新しい tailscale では黙って閉じられていなかった = 取り残しの真犯人）。
     /// 古い tailscale には `--reset` にフォールバックする。報告文を返す（CLI は stdout、GUI は dialog）。
     /// `closed` は**閉じた確認が取れたか**。証跡フラグを消してよいのはここが true のときだけ
-    /// （失敗時に証跡を消すと、開いたままの funnel が次回起動警告から消える — レビュー#2）
-    static func closeFunnel() -> (closed: Bool, report: String) {
-        var res = run(["tailscale", "funnel", "reset"])
+    /// （失敗時に証跡を消すと、開いたままの funnel が次回起動警告から消える — レビュー#2）。
+    /// `timeout` は tailscale 1 コマンド待ちの上限。**終了フックでは短く**呼ぶ
+    /// （既定 20s + grace 2s をメインで待てない — レビュー#5）
+    static func closeFunnel(timeout: TimeInterval = 20) -> (closed: Bool, report: String) {
+        var res = run(["tailscale", "funnel", "reset"], timeout: timeout)
         let lower = res.out.lowercased()
         if res.code != 0, lower.contains("not defined") || lower.contains("unknown command") || lower.contains("unrecognized") {
-            res = run(["tailscale", "funnel", "--reset"]) // 1.52 より前のための互済
+            res = run(["tailscale", "funnel", "--reset"], timeout: timeout) // 1.52 より前のための互済
         }
         let ok = res.code == 0 && !cliFailed(res.out)
         return (ok, ok

@@ -27,6 +27,8 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
         // サーバの異常停止（bind 失敗・listen 死 — レビュー#3）。沈黙して「動いていないのに
         // 稼働中」表示のままなのが最悪なので、アラートで人に伝える
         runtime.onAbnormalStop = { [weak self] message in self?.alert(message) }
+        // 停止時の funnel 閉じ損ないなど（バックグラウンド経路の警告 — レビュー#2 #5）
+        runtime.onWarning = { [weak self] message in self?.alert(message) }
     }
 
     // MARK: - メニュー（開く直前に実態見て再構築。情報表示行は作らない — 横長化防止）
@@ -63,7 +65,8 @@ final class PresentationModule: NSObject, Utility, @unchecked Sendable {
     /// `applicationWillTerminate` から呼ぶ。**Cmd-Q / 「終了」メニューで funnel を開いたまま
     /// 終了する事故**を実機で踏んだ（保存もされない）。保存 → funnel 閉じる を同期で通す
     func shutdown() {
-        runtime.stop()
+        // 終了フックは同期版。funnel 閉じを短いタイムアウトで待ち切る（レビュー#5）
+        runtime.stopForTermination()
     }
 
     /// 起動直後の死人チェック: 「funnel を開けた試み」の証跡が残ったまま前回が死んでいるなら
