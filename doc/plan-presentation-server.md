@@ -60,9 +60,15 @@ Sources（シェル: OS 統合・UI）
   この際の実測はまり所（配列 pattern・Network API 改版等）は `kb-swift64.md`。
   **残実測（実機）**: 初回 listen のアプリファイアウォール/ローカルネットワーク許可を
   正式署名ビルドで実測し、結果と手順を README へ（`--lt-serve` があれば GUI で叩ける）
-- **P-D（S3 ライフサイクル）**: base 解決・funnel・autosave/resume・終了 1 経路（+トグル OFF）・
-  起動ブロック・`--lt-serve`。**`check:start` 50 項目緑** + **interop 往復**（TS→Swift resume・Swift→TS）。
-  **実 funnel 越し 30 分無音 SSE 生存**と**App Nap 30 分 heartbeat**をここで実測（実サーバが唯一の正直な測定器）
+- **P-D（S3 ライフサイクル）— 済（自動検証 2026-12-22）**: base 解決（自動 LAN IP + サブネットマスク表示）・
+  funnel（`tailscale` subprocess・失敗しても落とさない・終了時 reset）・電源警告（pmset）・
+  autosave 60s / resume（base をその回へ差し替え・share=off に戻す）・**終了 1 経路**
+  （SIGINT/SIGTERM → save → funnel reset → exit、トグル OFF も同じ経路）・`--open/--no-open/--resume`。
+  `check-start.ts` は **49 項目緑**（`--lt-serve` 対象へ書き換え。bun 専用の `.env` 節は env 変数版へ。
+  plan 記載の「50 項目」は実測 49 に更新）。新 `check-interop.sh` **29 項目緑**
+  （TS autosave→Swift resume・Swift autosave→TS resume の往復 + export form + 201 契約）。
+  **ターミナル QR 描画は撤退**（ユーザー決定 2026-12-22 → D-19。QR の実体は qr.svg で Vision 検査が担保）。
+  **残実測（実機）**: 実 funnel 越し 30 分無音 SSE 生存と App Nap 30 分 heartbeat
 - **P-E（S4 統合 UI）**: メニュー項目化 + **プレゼンツール設定タブ** + 司会画面 localhost 自動 open。
   `check:browser` を Swift サーバに対して緑。 THIRD-PARTY-NOTICES.md 同梱
 - **P-F（S5 実働・切替）**: 当日相当 1 座談会を KonpeTools で通す（load.ts・30 分共有・字幕込み・

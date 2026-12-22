@@ -2,17 +2,38 @@ import Foundation
 import Darwin
 import KonpeToolsCore
 
-/// `KonpeTools --lt-serve` — プレゼンツールサーバの**ヘッドレスモード**（P23 §2.4 / plan P-C）。
-/// メニューバー UI を立てずに HTTP サーバだけ起こして foreground で待つ。
-/// ブラックボックス検査（`scripts/lt-check/check-api.sh`）はこのモードの stdout からトークンを読む。
+/// `KonpeTools --lt-serve` — プレゼンツールサーバの**ヘッドレスモード**（P23 §2.4 / plan P-D）。
+/// メニューバー UI を立てずに HTTP サーバを起こして foreground で待つ。
+/// 検査（scripts/lt-check）はこのモードの stdout からトークンを読む。
 /// 本来の運用（メニューのトグル）では P-E でこのオーケストレーションを UI 側から呼ぶ。
+///
+/// 終了時に必ず (1) JSON 1 個書く (2) funnel を閉じる。**外部に開けたまま忘れる**のが最悪の事故
+/// （LT-System `main.ts` と同じ契約。文言まで揃えて検査を素通しにする）。
 enum PresentationServe {
+    // MARK: - 起動
+
     /// 起動して返らない（exit するまで戻るな）
     static func run() -> Never {
-        let envPort = ProcessInfo.processInfo.environment["PORT"]
-        let port = UInt16(envPort ?? "") ?? 8787 // `PORT=` 空値は既定（TS と同じ読み方。0 扱いにしてポートを毎回ぶらせない）
+        let env = ProcessInfo.processInfo.environment
+        let args = CommandLine.arguments
+        let port = UInt16(env["PORT"] ?? "") ?? 8787 // `PORT=` 空値は既定（TS と同じ読み方。0 扱いにしてポートを毎回ぶらせない）
 
-        let state = PresentationState(baseUrl: "") // base は解決済みならその値。空の間はリクエスト origin に落ちる（P-D で funnel/LAN 解決）
+        // 当日の保険: 電源（caffeinate -s が効かない条件を正直に叫ぶ）
+        var notices: [String] = []
+        if let battery = batteryWarning() { notices.append(battery) }
+
+        // funnel は `--funnel` のときだけ。**失敗しても落とさない**（開会 5 分前に落ちるのが一番痛い）
+        let wantFunnel = args.contains("--funnel")
+        var funnelURL: String? = nil
+        if wantFunnel { funnelURL = openFunnel(port: port) }
+
+        // base: `--funnel` > PUBLIC_BASE_URL > LAN IP 自動
+        let base = resolveBase(funnelURL: funnelURL, port: port)
+
+        // 状態（`--resume` は base を今日の値へ差し替えて復旧）
+        let state = PresentationState(baseUrl: base.url)
+        if let resumePath = resumePath(args: args, env: env) { resume(state: state, path: resumePath, baseURL: base.url) }
+
         let server = PresentationServer(port: port, state: state)
         do {
             try server.start()
@@ -21,51 +42,305 @@ enum PresentationServe {
             exit(1)
         }
 
-        logURLs(state: state, port: port)
-
-        // SIGINT/SIGTERM で素直に終わる（保存フックは P-D でここに繋ぐ。caffeinate 由来の子は子だけ死ぬ）
-        for sig in [SIGINT, SIGTERM] {
-            signal(sig) { _ in _exit(0) }
+        // 60 秒ごとの autosave（唯一の保存。shutdownと同じ経路・同じファイル）
+        let autosaveFile = autosavePath(env: env)
+        if let file = autosaveFile {
+            let timer = DispatchSource.makeTimerSource(queue: server.queue)
+            timer.schedule(deadline: .now() + .milliseconds(PresentationDefaults.autosaveEveryMs),
+                           repeating: .milliseconds(PresentationDefaults.autosaveEveryMs))
+            timer.setEventHandler { save(state: state, to: file) }
+            timer.resume()
         }
-        dispatchMain() // シリアルキューが生きている間 FOREGROUND で待つ。返ってはいけない
+
+        // SIGINT / SIGTERM → 保存 → funnel 確認 → exit（`caffeinate` 由来の子は子だけ死ぬ）
+        installShutdown(state: state, queue: server.queue, funnelTried: wantFunnel, autosaveFile: autosaveFile)
+
+        banner(state: state, port: port, base: base, notices: notices, funnelWanted: wantFunnel,
+               funnelURL: funnelURL, autosaveFile: autosaveFile, open: openRequested(args: args))
+
+        dispatchMain() // 返ってはいけない
     }
 
-    /// 4 URL を stdout へ。**検査スクリプトはここからトークンを拾う**（/p/…/d/…/h/…/m/… の 22 字）
-    private static func logURLs(state: PresentationState, port: UInt16) {
-        let base = LANOrigin(port: port) ?? "http://localhost:\(port)"
-        let t = state.session.tokens
-        let lines = [
-            "プレゼンツールサーバ起動 \(base)",
-            "  参加者 \(base)/p/\(t.p)",
-            "  上映  \(base)/d/\(t.d)",
-            "  司会  \(base)/h/\(t.h)",
-            "  マイク \(base)/m/\(t.m)",
-            "  この Mac  http://127.0.0.1:\(port)",
-        ]
-        FileHandle.standardOutput.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+    // MARK: - 終了（1 経路）
+
+    private static var closing = false
+    private static var signalSources: [DispatchSourceSignal] = []
+
+    private static func installShutdown(state: PresentationState, queue: DispatchQueue, funnelTried: Bool, autosaveFile: String?) {
+        signal(SIGINT, SIG_IGN) // DispatchSource で受けるのでデフォルト動作は消す
+        signal(SIGTERM, SIG_IGN)
+        for sig in [SIGINT, SIGTERM] {
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+            source.setEventHandler {
+                if closing { return }
+                closing = true
+                let saved = save(state: state, to: autosaveFile)       // 1. データ（同期書き込み）
+                if funnelTried { closeFunnel() }                       // 2. 外部公開（試みたなら必ず確認しに行く）
+                out(saved != nil ? "\n保存した: \(saved!)\n" : "\n保存しませんでした（AUTOSAVE=0）\n")
+                exit(0) // 司会 URL をもう一度出さない（ターミナルログにトークンを増やさない）
+            }
+            source.resume()
+            signalSources.append(source)
+        }
     }
 
-    /// LAN の IPv4（en0/en1 系の先頭）。無ければ nil（localhost 表示に落ちる）
-    static func LANOrigin(port: UInt16) -> String? {
+    // MARK: - 保存
+
+    /// 同期で 1 個書く。**非同期書き込みは exit に間に合わず嘘の成功報告になる**（TS 実測の回帰）
+    private static func save(state: PresentationState, to file: String?) -> String? {
+        guard let file else { return nil }
+        let url = URL(fileURLWithPath: file)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(state.autosaveJSON().utf8).write(to: url, options: .atomic)
+            return file
+        } catch {
+            FileHandle.standardError.write(Data("  ✗ 保存に失敗した: \(file)（\(error.localizedDescription)）\n".utf8))
+            return nil
+        }
+    }
+
+    /// `AUTOSAVE=0` で無効 / `AUTOSAVE=<path>` で書き先。空値は既定（TS の `|| "data/..."` と同じ方向）。
+    /// 相対はホームから（既定は `PresentationDefaults`）
+    private static func autosavePath(env: [String: String]) -> String? {
+        guard let raw = env["AUTOSAVE"] else { return defaultAutosaveFile() }
+        if raw == "0" { return nil }
+        if raw.isEmpty { return defaultAutosaveFile() }
+        return resolveRelative(raw, fromHome: true)
+    }
+
+    private static func defaultAutosaveFile() -> String {
+        resolveRelative(PresentationDefaults.autosaveRelativePath, fromHome: true)
+    }
+
+    private static func resolveRelative(_ path: String, fromHome: Bool) -> String {
+        if path.hasPrefix("/") { return path }
+        return NSHomeDirectory() + "/" + path
+    }
+
+    // MARK: - resume
+
+    /// `--resume <path>`（次トークンが `--` で始まるなら無視）または env `RESUME`
+    private static func resumePath(args: [String], env: [String: String]) -> String? {
+        if let i = args.firstIndex(of: "--resume"), i + 1 < args.count, !args[i + 1].hasPrefix("--") {
+            return resolveRelative(args[i + 1], fromHome: true)
+        }
+        if let raw = env["RESUME"], !raw.isEmpty { return resolveRelative(raw, fromHome: true) }
+        return nil
+    }
+
+    /// 復旧。**base はその回のものへ差し替える**（会場が変わればホストも変わる。昨日の QR は配れない）。
+    /// 共有・拍手の幽霊は `fromSnapshot` の側で必ず捨てる
+    private static func resume(state: PresentationState, path: String, baseURL: String) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            FileHandle.standardError.write(Data("resume ファイルが見つからない: \(path)\n".utf8))
+            exit(1)
+        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let restored = state.fromSnapshot(PresentationJSON.parse(data)) else {
+            FileHandle.standardError.write(Data("resume できない（form が違うか壊れている）: \(path)\n".utf8))
+            exit(1)
+        }
+        var session = restored
+        session.baseUrl = baseURL
+        state.setSession(session)
+        let moved = !restored.baseUrl.isEmpty && restored.baseUrl != baseURL ? "  (base は \(restored.baseUrl) → \(baseURL))" : ""
+        out("resume: \(path)  (seq \(restored.seq), items \(restored.items.count))\(moved)\n")
+    }
+
+    // MARK: - base URL
+
+    struct Base { var url: String; var label: String; var warnings: [String] }
+
+    private static let localPattern = "^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$"
+
+    /// `??` でなく**空は未指定**で読む（`.env.example` をコピーしただけの空値で
+    /// QR が `/p/<token>` になった実測の回帰。KonpeTools は .env を読まないが同じ方向で env を扱う）
+    private static func resolveBase(funnelURL: String?, port: UInt16) -> Base {
+        if let funnelURL { return Base(url: funnelURL, label: "--funnel が開いた URL", warnings: []) }
+        let envValue = (ProcessInfo.processInfo.environment["PUBLIC_BASE_URL"] ?? "").trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        if envValue.isEmpty {
+            if let ip = lanIPv4() {
+                return Base(url: "http://\(ip):\(port)", label: "自動（LAN IP）。同じ WiFi の参加者向け", warnings: [])
+            }
+            return Base(url: "http://localhost:\(port)", label: "自動。**LAN IP が取れない**のでスマホからは開けません",
+                        warnings: ["⚠ LAN IP が取れません。環境変数 PUBLIC_BASE_URL で手入力ができます"])
+        }
+        let secure = envValue.hasPrefix("https://")
+        let tsnet = envValue.hasSuffix(".ts.net")
+        let local = envValue.range(of: localPattern, options: .regularExpression) != nil
+        var warnings: [String] = []
+        if !secure && !local {
+            warnings.append("""
+            ⚠ base が http の外部アドレスです（\(envValue)）。この URL で開いた画面は
+                コピーと画面共有が動きません（ブラウザの secure context、つまり https か
+                localhost でしか許可されない）。司会だけは http://localhost:\(port)/h/… を開いてください
+            """)
+        }
+        if tsnet {
+            warnings.append(secure
+                ? "⚠ ts.net を base にしています。これは **Tailscale の名前**です。会場の普通のスマホに出すなら\n     `--funnel` を付けてください（外部に公開します）。tailnet 加入者だけならこのままで開けられます"
+                : "⚠ ts.net は https で書いてください（`https://\(envValue.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression))`）。Funnel が TLS を終端します")
+        }
+        return Base(url: envValue, label: "環境変数 の PUBLIC_BASE_URL", warnings: warnings)
+    }
+
+    /// LAN の IPv4。`en*` を優先し、無ければ非 loopback の IPv4 を拾う（TS `lanIPv4()` と同じ「1 個目」精神）
+    static func lanIPv4() -> String? {
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return nil }
         defer { freeifaddrs(ifaddrPtr) }
-        var ip: String?
+        var fallback: String?
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let p = ptr {
             let flags = Int32(p.pointee.ifa_flags)
             let name = String(cString: p.pointee.ifa_name)
             if let addr = p.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
-               (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0, name.hasPrefix("en") || name.hasPrefix("awdl") {
+               (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 {
                 var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                 if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
-                    ip = String(cString: host)
-                    if name == "en0" { break } // 有線/主インターフェース優先
+                    let ip = String(cString: host)
+                    if name == "en0" { return ip } // 有線/主インターフェース優先
+                    if fallback == nil || (name.hasPrefix("en") || name.hasPrefix("awdl")) && fallback!.hasPrefix("utun") { fallback = ip }
                 }
             }
             ptr = p.pointee.ifa_next
         }
-        guard let found = ip else { return nil }
-        return "http://\(found):\(port)"
+        return fallback
+    }
+
+    // MARK: - 補助コマンド（tailscale / pmset / open）
+
+    /// PATH を自力で引く（親 env の PATH をそのまま見るので、検査の偽バイナリ差し替えが効く）
+    private static func which(_ name: String) -> String? {
+        guard let path = ProcessInfo.processInfo.environment["PATH"] else { return nil }
+        for dir in path.split(separator: ":") {
+            let candidate = String(dir) + "/" + name
+            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+        }
+        return nil
+    }
+
+    /// 補助コマンドを拾って実行。**無い・壊れている が日常**なので throw を外へ出さない
+    /// （これがないと funnel 目的で起動ごと落ちる — TS と同じ理由）
+    private static func run(_ cmd: [String]) -> (code: Int32, out: String) {
+        guard let exe = which(cmd[0]) else { return (-1, "ENOENT: \(cmd[0])") }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: exe)
+        process.arguments = Array(cmd.dropFirst())
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do { try process.run() } catch { return (-1, error.localizedDescription) }
+        let handle = pipe.fileHandleForReading
+        let data = handle.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// tailscale は**失敗しても exit 0** を返すことがある（実測）。`--reset` で「閉じた」と嘘を言うと
+    /// 外部に開けたまま終える＝公共安全側。文字列でも確かめる
+    private static func cliFailed(_ out: String) -> Bool {
+        let lower = out.lowercased()
+        return ["fail", "error", "unknown", "not running", "logged out"].contains { lower.contains($0) }
+    }
+
+    private static func openFunnel(port: UInt16) -> String? {
+        let res = run(["tailscale", "funnel", String(port)])
+        let found = firstURL(in: res.out)
+        if res.code != 0 || cliFailed(res.out) || found == nil {
+            let why = res.out.split(separator: "\n").first.map(String.init) ?? "tailscale exit \(res.code)"
+            out("\n⚠ --funnel: funnel を開けなかったので LAN IP のまま続けます\n   \(why)\n")
+            return nil
+        }
+        // 末尾 `/` を残すと `${base}/p/` が `//p/` になり、その QR が読めない（URL は QR に載る）
+        return found?.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+    }
+
+    private static func firstURL(in text: String) -> String? {
+        text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\r" || $0 == "\t" })
+            .first(where: { $0.hasPrefix("https://") }).map(String.init)
+    }
+
+    private static func closeFunnel() {
+        let res = run(["tailscale", "funnel", "--reset"])
+        out(res.code == 0 && !cliFailed(res.out)
+            ? "  funnel を閉じた\n"
+            : "  ⚠ funnel を閉じられません。`tailscale funnel --reset` を手で実行してください（外部に開いたままの可能性があります）\n")
+    }
+
+    /// caffeinate の `-s` は AC 電源のときだけ効く。一番安い保険
+    private static func batteryWarning() -> String? {
+        let res = run(["pmset", "-g", "batt"])
+        if res.code != 0 { return nil } // macOS 以外では出さない
+        return res.out.contains("AC Power") ? nil
+            : "⚠ 電源ケーブルが接続されていません（バッテリー駆動）。caffeinate -s は効かず、蓋を閉じるとスリープします"
+    }
+
+    // MARK: - 司会画面をブラウザで開く
+
+    /// 司会運用は常にこの Mac なので **base でなく localhost**（コピーと画面共有は secure context 限定、
+    /// LAN IP の http だとボタンが黙って死む）。開けなくても落とさない: URL を出して人が開く
+    private static func openRequested(args: [String]) -> Bool {
+        // `--no-open` が `--open` に勝つ（ssh・ヘッドレス・検査が押さえられる）
+        !args.contains("--no-open") && args.contains("--open")
+    }
+
+    // MARK: - 起動 banner
+
+    private static func banner(state: PresentationState, port: UInt16, base: Base, notices: [String],
+                               funnelWanted: Bool, funnelURL: String?, autosaveFile: String?, open: Bool) {
+        let t = state.session.tokens
+        let participant = "\(base.url)/p/\(t.p)"
+        let hostLocal = "http://localhost:\(port)/h/\(t.h)"
+
+        // 先に banner 本文を全部 stdout へ（検査・人が待っている。open の実行時間を待たせない）。
+        // 開くのは **司会 URL を localhost** で。base が LAN IP の http でも localhost
+        // （コピーと画面共有は secure context 限定、LAN IP の http だとボタンが黙って死む）
+        var text = """
+
+        座談会サーバ  http://localhost:\(port)/
+
+          base    \(base.url)     ← \(base.label)
+        """
+        let all = base.warnings + notices
+        if !all.isEmpty { text += "\n\n" + all.map { "  \($0)" }.joined(separator: "\n") }
+        text += """
+
+          参加者  \(participant)     ← ★QR はこれ。開会直前にこの場で撮ってもらう（URL は毎回変わる）
+          上映    \(base.url)/d/\(t.d)
+          司会    \(base.url)/h/\(t.h)     ← ★これだけは画面にも他人にも出さない
+        """
+        out(text + "\n")
+
+        // open は banner の後。結果行は司会行の直後に続く（`open` が無ければ落ちず手で開く URL を出す）
+        if open {
+            let opened = run(["open", hostLocal]).code == 0
+            out(opened
+                ? "          ✔ localhost で開いた（ウィンドウに出なければ上の URL をブラウザへ）\n"
+                : "          ⚠ ブラウザを開けなかった。\(hostLocal) を手で開いて\n")
+        }
+
+        let funnelLine = funnelURL != nil
+            ? "funnel: 開いています \(funnelURL!)（Ctrl-C で閉じます）"
+            : funnelWanted
+                ? "funnel: 開けませんでした（上の警告を見て）。今は LAN IP 版で運用できます"
+                : "funnel: 閉じています（外部に公開するときだけ `--funnel`）"
+        let saveLine = autosaveFile != nil
+            ? "60 秒ごとに \(autosaveFile!) へ自動保存。Ctrl-C でも同じファイルを書きます"
+            : "自動保存は off（AUTOSAVE=0）"
+        out("""
+          マイク  \(base.url)/m/\(t.m)     ← 字幕をつけるならここで開く（マイクは https か localhost でしか開けない）
+
+          \(funnelLine)
+          \(saveLine)
+          蓋を閉じるとスリープします。AC 電源 + 蓋を開けたまま。開発でブラウザを別に開くなら http://localhost:\(port)
+
+        """)
+    }
+
+    private static func out(_ s: String) {
+        FileHandle.standardOutput.write(Data(s.utf8))
     }
 }

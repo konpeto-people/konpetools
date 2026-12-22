@@ -366,6 +366,15 @@ public struct PresentationURLs: Codable, Equatable, Sendable {
     }
 }
 
+/// 保存・自動保存の既定（散在リテラルにしない）。相対パスはホームから解決する。
+/// 上書きの優先順位は env `AUTOSAVE`（0 で無効 / パスで書き先）→ 設定タブ（P-E）→ ここ
+public enum PresentationDefaults {
+    /// autosave の既定先（ホーム相対）
+    public static let autosaveRelativePath = "Library/Application Support/KonpeTools/lt/autosave.json"
+    /// 自動保存の間隔（TS main.ts の 60 秒と同じ。SSE heartbeat とは別物）
+    public static let autosaveEveryMs = PresentationState.exportEveryMs
+}
+
 /// 保存スナップショット（autosave.json の中身）。`version` は 1 固定
 public struct PresentationSnapshot: Codable, Equatable, Sendable {
     public var version: Int

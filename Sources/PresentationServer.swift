@@ -241,9 +241,12 @@ final class PresentationServer {
         case .data(let body):
             var payload = body
             var extra: [(String, String)] = []
-            // 圧縮: JS バンドル 237KB→約75KB / snapshot 400KB 級に効く。SSE は上で弾いたのでここは非 SSE のみ
-            if !payload.isEmpty, request.header("accept-encoding")?.contains("gzip") == true {
-                payload = Self.gzip(payload)
+            // 圧縮: JS バンドル 237KB→約75KB / snapshot 400KB 級に効く。SSE は上で弾いたのでここは非 SSE のみ。
+            // **圧縮で膨らむなら無圧縮のまま**出す（生データに gzip ヘッダを被せるのは違反。
+            // 小さいレスポンスはほぼ膨らむ — check-start の ZlibError で実測）
+            if !payload.isEmpty, request.header("accept-encoding")?.contains("gzip") == true,
+               let zipped = Self.gzipIfSmaller(payload) {
+                payload = zipped
                 extra.append(("content-encoding", "gzip"))
             }
             headers.append(("content-length", String(payload.count)))
@@ -292,8 +295,16 @@ final class PresentationServer {
 
     /// Apple Compression の ZLIB は raw deflate を出すので、gzip コンテナ（10 バイトヘッダ +
     /// deflate + CRC32 + 元サイズ）を自前で被せる。CRC32 も自前（zlib をリンクしない — D-1 系の方針）
-    static func gzip(_ data: Data) -> Data {
-        let deflated = deflateRaw(data)
+    /// 圧縮して、**元のほうが小さいなら nil**（呼ぶ側はヘッダを付けない判断に使う）
+    static func gzipIfSmaller(_ data: Data) -> Data? {
+        guard let zipped = gzip(data) else { return nil }
+        return zipped.count < data.count ? zipped : nil
+    }
+
+    /// gzip 化。内部圧縮に失敗したら nil（**生データに gzip ヘッダを被せるのは違反**。
+    /// 小さい応答で gzip を強制するとブラウザ/Zig クライアントが ZlibError で死ぬ — check-start 実測）
+    static func gzip(_ data: Data) -> Data? {
+        guard let deflated = deflateRaw(data) else { return nil }
         var out = Data([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff]) // magic / gzip / フラグなし / OS=unknown
         out.append(deflated)
         var crc = Self.crc32(data)
@@ -303,33 +314,20 @@ final class PresentationServer {
         return out
     }
 
-    private static func deflateRaw(_ data: Data) -> Data {
-        data.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Data in
-            guard let base = src.bindMemory(to: UInt8.self).baseAddress, !data.isEmpty else { return Data() }
-            var out = Data()
-            let bufferSize = 65_536
-            let dstPointer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
-            defer { dstPointer.deallocate() }
-            // C 由来の compression_stream は 5 フィールド全部で初期化してから init を呼ぶ
-            // （引数つき合成 init に全フィールドはない — 実測）
-            var s = compression_stream(dst_ptr: dstPointer, dst_size: bufferSize, src_ptr: base, src_size: data.count, state: nil)
-            guard compression_stream_init(&s, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { return data }
-            defer { compression_stream_destroy(&s) }
-            s.src_ptr = base
-            s.src_size = data.count
-            var status = COMPRESSION_STATUS_OK
-            repeat {
-                status = compression_stream_process(&s, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
-                switch status {
-                case COMPRESSION_STATUS_OK, COMPRESSION_STATUS_END:
-                    out.append(dstPointer, count: s.dst_ptr - dstPointer)
-                    s.dst_ptr = dstPointer
-                default:
-                    break
-                }
-            } while status == COMPRESSION_STATUS_OK
-            return out.count < data.count ? out : data // 圧縮で膨らむ稀な入力は素で返す
-        }
+    /// 原生 `Compression.OutputFilter` を使う。**この SDK の C stream API
+    /// （compression_stream_process）は init は通るのに process が即 -1 で死ぬ**（実測。kb-swift64 §6）。
+    /// `.zlib` は zlib ヘッダ無しの **raw deflate** を出す（= gzip コンテナにそのまま積める）
+    private static func deflateRaw(_ data: Data) -> Data? {
+        guard !data.isEmpty else { return nil }
+        var out = Data()
+        do {
+            let filter = try Compression.OutputFilter(.compress, using: .zlib, writingTo: { chunk in
+                if let chunk { out.append(chunk) }
+            })
+            try filter.write(data)
+            try filter.finalize()
+        } catch { return nil }
+        return out
     }
 
     private static let crcTable: [UInt32] = (0..<256).map { i in

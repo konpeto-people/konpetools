@@ -145,3 +145,18 @@ autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシ
 証憑は `PresentationStateTests.testSnapshotのJSONバイト列がTSと一致する`
 （bun で `fromSnapshot → toSnapshot → JSON.stringify` した 1 行を金色固定）。
 デコード側は JSONDecoder のまま TS 形式も Swift の旧形式も読めるので問題ない
+
+## 9. P-D 実測: TS ⇄ Swift 往復検査の罠（2026-12-22・`check-interop.sh` 29/0）
+
+- **`( cd … && bun … ) &` に SIGINT は届かない**: `$!` はサブシェルの PID で、bash/zsh は
+  シグナルを内側の bun へ転送しない。`kill -INT` 後 `wait` が無限ハングした（実測）。
+  `( cd dir && exec env VAR=val bun … ) &` にすると `$!` が bun そのものになる
+- **`d/state` に `topics`/`items` は無い**: 上映側は `onair`（1 件）だけ見る。一覧は `h/state`。
+  往復比較を `d/state` の `topics.0.title` でやると両側 KeyError → 空 vs 空で**空振りで ok** に
+  なった。比較フィールドは実在する面（`d/state`: seq/theme/idleNote/share/onair、
+  `h/state`: topics/items）に分けて持つ
+- **検査スクリプトの python フィールド抽出は例外を握りつぶさない**: stderr に traceback が
+  出て stdout が空 → 両側一致で偽の ok。欠損は `MISS` sentinel を返して FAIL 側に出す
+- **ポート残骸は失敗の意味を変える**: 前の回（中断含む）の取り残しが 8792〜8794 を握ると、
+  新規サーバの bind 失敗が「検査の失敗」として読めてしまう。起動前に `lsof -ti tcp:<port>` を
+  掃き、healthz 待ちは「立たなければ exit 1」の fail-fast（後段の空振りを防ぐ）

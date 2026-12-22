@@ -1,18 +1,18 @@
 /**
  * 起動の検査（表示・終了・設定。API は `check-api.sh` が見る）。
- * LT-System `scripts/check-start.ts` の移植（plan-lt-port.md 手順3）。
- * **Phase A の対象は `../LT-System` の bun サーバ**（`LT_DIR` env で差し替え可）。
- * M17 で `KonpeTools --lt-serve` に向けた同等検査に作り替える（plan-presentation-server.md P-D）。
+ * LT-System `scripts/check-start.ts` の M17 書き換え版（plan-presentation-server.md P-D）。
+ * **検査対象は `KonpeTools --lt-serve`**（`KONPE_BIN` env で差し替え可）。
  * 元の仕様は LT-System `doc/plan-start-script.md`。対象は実在した失敗の回帰:
  *   1. SIGINT で export が 1 個、**壊れずに**書けている（async 書き込みだと消えていた）
- *   2. QR が 1 個だけ、参加者 URL の下に出る（司会 URL の横に出ない）
+ *   2. ターミナルに QR を描かない（QR の実体は api の qr.svg。GUI=司会モーダルが本体）
+ *      + 司会トークンが banner に 1 回だけ（よそに漏れない）
  *   3. `--funnel` が失敗してもサーバは落ちない（tailscale が無い / 壊れている は日常）
- *   4. `.env` の base URL が QR に載り、**空値は未指定扱い**（空だと QR が `/p/<token>` になった）
- *   5. `--open` が**司会 URL を localhost で**叩く（base が LAN IP でも localhost）。bun 実行は既定で叩かない
- *   （旧 6/7 の内蔵 exe・焼き込み base 節は Bun exe 退役で削除。M17 で --lt-serve 側に再建）
+ *   4. base の空値は未指定扱い（空だと URL が `/p/<token>` になった実測の回帰）
+ *   5. `--open` が**司会 URL を localhost で**叩く（base が LAN IP でも localhost）
  *
+ * `.env` の節は bun 専用だったため env 変数版に置き換えた（KonpeTools は .env を読まない。
+ * plan-presentation-server.md「env 上書きは検査互換のため維持」）。
  * bash にしない理由: macOS の bash 3.2 は `$( )` 内の引用符で JSON を壊す（LT-System `doc/kb-dev-loop.md`）。
- * caffeinate のアサーション自体はエージェントシェルから作れない（環境依存）ので人側確認。
  */
 import { alive, check, readLines, skip, summary, tokenFrom } from "./check-harness";
 
@@ -20,32 +20,17 @@ const PORT = Number(process.env.PORT || 8799);
 const BASE = `http://localhost:${PORT}`;
 const TMP = `/tmp/rt-check-start-${process.pid}`;
 const SAVE = `${TMP}/autosave.json`;
-// LT-System の bun サーバ（Phase A の検査対象）。M17 で検査対象が KonpeTools（`--lt-serve`）へ切り替わる
-// （`plan-lt-port.md` / `plan-presentation-server.md` P-D）。env `LT_DIR` で差し替え可
-const LT_DIR = process.env.LT_DIR ?? `${import.meta.dir}/../../../LT-System`;
-/** cwd に依存せずエントリポイントを持つ（.env 検査で cwd を移す） */
-const MAIN = `${LT_DIR}/apps/server/src/main.ts`;
+// 検査対象の実行ファイル。既定は build-check の Debug ビルド（`scripts/build.sh` 品なら KONPE_BIN で指す）
+const KONPE =
+  process.env.KONPE_BIN ??
+  `${import.meta.dir}/../../build-check/Build/Products/Debug/KonpeTools.app/Contents/MacOS/KonpeTools`;
 
 /** 1 回分の起動。stdout/stderr を溜めながら healthz を待つ */
-async function boot(
-  args: string[],
-  env: Record<string, string> = {},
-  opts: { port?: number; cwd?: string; dotenv?: string; exe?: string } = {},
-) {
+async function boot(args: string[], env: Record<string, string> = {}, opts: { port?: number } = {}) {
   const port = opts.port ?? PORT;
   const base = `http://localhost:${port}`;
-  // Bun は起動時の cwd から .env を読む（実測）。一時 dir に置けば repo の .env を汚さない
-  if (opts.cwd && opts.dotenv !== undefined) await Bun.write(`${opts.cwd}/.env`, opts.dotenv);
-  const child = Bun.spawn(opts.exe ? [opts.exe, ...args] : [process.execPath, MAIN, ...args], {
-    cwd: opts.cwd ?? process.cwd(),
-    env: {
-      ...process.env,
-      PORT: String(port),
-      AUTOSAVE: SAVE,
-      RATE_LIMIT_PER_MIN: "10000",
-      WEB_DIST: `${LT_DIR}/apps/web/dist`, // cwd を移しても静的配列が壊れないようにする
-      ...env,
-    },
+  const child = Bun.spawn([KONPE, "--lt-serve", ...args], {
+    env: { ...process.env, PORT: String(port), AUTOSAVE: SAVE, RATE_LIMIT_PER_MIN: "10000", ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -66,7 +51,7 @@ async function boot(
     if (await alive(base)) break;
     await Bun.sleep(250);
   }
-  await Bun.sleep(200); // QR 出力が書き終わるのを少し待つ
+  await Bun.sleep(200); // banner が書き終わるのを少し待つ
   return {
     out: () => buf.join(""),
     /** Ctrl-C と同じ SIGINT。終了処理（save → 報告）まで通す */
@@ -77,10 +62,10 @@ async function boot(
   };
 }
 
-/** QR の上下辺（明る地だけの行）を数える。1 個なら 2、2 個出れば 4 */
-const qrBorders = (out: string): number =>
-  out.split("\n").filter((line) => line.includes("[47m") && !line.includes("[40m")).length;
-
+if (!(await Bun.file(KONPE).exists())) {
+  console.error(`検査対象が見つからない: ${KONPE}\n（先に build-check を通すか KONPE_BIN を指定して）`);
+  process.exit(2);
+}
 await Bun.spawnSync(["rm", "-rf", TMP]);
 
 console.log("=== 起動表示 ===");
@@ -90,12 +75,11 @@ const p1 = tokenFrom(out1, "p");
 const d1 = tokenFrom(out1, "d");
 const h1 = tokenFrom(out1, "h");
 check("3 URL すべて出る", "yes", p1 && d1 && h1 ? "yes" : "no");
-check("QR は 1 個だけ（上下辺 = 2 行）", "2", qrBorders(out1));
-check(
-  "QR は参加者 URL の下・司会 URL より上",
-  "true,true",
-  [out1.indexOf(`/p/${p1}`) < out1.indexOf("[47m"), out1.indexOf("[47m") < out1.indexOf(`司会`)].join(","),
-);
+// ターミナルの QR 描画は撤退した（QR の実体は /api/*/qr.svg で、Vision 復号検査が正しさを担保。
+// 司会モーダルが本体の GUI 所以、stdout に出す意味がない）。押さえるのは**漏れ**の回帰:
+check("ターミナルに QR 描画なし（ANSI ブロック不出力）", false, out1.includes("[47m"));
+check("司会トークンは banner に 1 回だけ（よそに出ない）", 1, (out1.match(new RegExp(h1, "g")) ?? []).length);
+check("参加者 URL は 1 回だけ（旧事故: QR が横に漏れた）", 1, (out1.match(new RegExp(`/p/${p1}`, "g")) ?? []).length);
 check("既定は funnel 閉（外部に公開しない）", true, /funnel: 閉じています/.test(out1));
 
 console.log("=== SIGINT で export 1 個（同期書き込みの回帰）===");
@@ -157,8 +141,7 @@ check("★resume 後は共有が off（嘘の「共有中」を復旧させな�
 await resumed.interrupt();
 
 console.log("=== --funnel: 失敗しても落とさない ===");
-// PATH を空にして tailscale を「無い」状態にする（**本物の funnel を開かない**）。
-// Bun.spawnSync はバイナリが無いと throw するので、この枝は catch の方を通る。
+// PATH を空にして tailscale を「無い」状態にする（**本物の funnel を開かない**）
 await Bun.spawnSync(["mkdir", "-p", `${TMP}/emptybin`]);
 const funneled = await boot(["--funnel"], { PATH: `${TMP}/emptybin` });
 check("healthz が生きている（funnel の失敗で落ちない）", true, await alive(BASE));
@@ -167,8 +150,7 @@ check("banner も LAN IP 版だと正直に書く", true, /開けませんでし
 await funneled.interrupt();
 
 console.log("=== --funnel 成功経路（PATH に偽 tailscale。外部には開かない）===");
-// `run()` は PATH を解決するので、偽バイナリを置けば成功系も検査できる。
-// tailscale は**失敗しても exit 0** を返す（実測）ので、判定が exit code でないことをここでも守る。
+// tailscale は**失敗しても exit 0** を返す（実測）ので、判定が exit code でないことをここでも守る
 const BIN = `${TMP}/fakebin`;
 const CALLS = `${TMP}/tailscale-calls.log`;
 await Bun.spawnSync(["mkdir", "-p", BIN]);
@@ -185,7 +167,7 @@ const up = await boot(["--funnel"], { PATH: BIN, FAKE_TAILSCALE_LOG: CALLS });
 const out3 = up.out();
 const p3 = tokenFrom(out3, "p");
 check("funnel URL を banner に出す", true, /funnel: 開いています https:\/\/rt\.example\.ts\.net/.test(out3));
-check("★QR に載る URL が funnel ドメイン名（LAN IP だと外部から開けない）", true, out3.includes(`https://rt.example.ts.net/p/${p3}`));
+check("★参加者 URL が funnel ドメイン名（LAN IP だと外部から開けない）", true, out3.includes(`https://rt.example.ts.net/p/${p3}`));
 check("URL 連結が `//p/` になっていない（tailscale の出力は末尾 `/` 付き）", false, out3.includes("//p/"));
 check("開けたときに「開けませんでした」と嘘を言わない", false, /LAN IP のまま続けます/.test(out3));
 await up.interrupt();
@@ -216,7 +198,6 @@ await onAC.interrupt();
 
 console.log("=== --open（司会画面を localhost で開く）===");
 // 実ブラウザを開かずに「何を叩いたか」見る。`open` は PATH を見るので偽バイナリで検査できる
-// （`kb-start-script.md` §4）。`Bun.openInBrowser` は Bun 1.4.4 に**無い**のでこの形（plan §1）
 await Bun.write(
   `${BIN}/open`,
   `#!/bin/sh
@@ -239,19 +220,22 @@ check(
   `http://localhost:${PORT}/h/${tokenFrom(outOpen, "h")}`,
   openCalls[0] ?? "-",
 );
-check("開いたことを banner に出す", true, /localhost で開いた/.test(outOpen));
+// ✔ 行は open の実行「後」に書かれる（banner 本体を先に Flush する設計）。readLines の待機で
+// open は完了しているはずなので、.stdout 側も少し流してから見る
+await Bun.sleep(300);
+check("開いたことを banner に出す", true, /localhost で開いた/.test(opener.out()));
 await opener.interrupt();
 
 await Bun.write(OPENED, "");
 const noFlag = await boot([], { PATH: BIN, FAKE_OPEN_LOG: OPENED });
 check(
-  "既定（--open 無し）は叩かない — dev とこの検査が毎回タブを増やさない",
+  "既定（--open 無し）は叩かない — この検査が毎回タブを増やさない",
   "",
   await readLines(OPENED, "叩いた"),
 );
 await noFlag.interrupt();
 
-// `--no-open` は `--open` に勝つ（実行ファイルは既定 ON なので、押さえるスイッチが要る）
+// `--no-open` は `--open` に勝つ（ヘッドレス・検査が押さえられるスイッチ）
 await Bun.write(OPENED, "");
 const forcedOff = await boot(["--open", "--no-open"], { PATH: BIN, FAKE_OPEN_LOG: OPENED });
 check(
@@ -271,49 +255,36 @@ check(
 );
 await noOpenBin.interrupt();
 
-console.log("=== .env（base URL・空値・優先順位）===");
-// Bun は起動時の cwd から .env を読む（実測）。一時 dir に置いて repo の .env を汚さない
-const ENVDIR = `${TMP}/envdir`;
-await Bun.spawnSync(["mkdir", "-p", ENVDIR]);
-
-const dot = await boot([], {}, { cwd: ENVDIR, dotenv: "PUBLIC_BASE_URL=https://rt.example.ts.net\nPORT=\n" });
+console.log("=== base の解決と警告（env。空値・優先順位は bun .env 節の env 版）===");
+const dot = await boot([], { PUBLIC_BASE_URL: "https://rt.example.ts.net" });
 const outDot = dot.out();
-check(".env の base が表示に出る", true, /base\s+https:\/\/rt\.example\.ts\.net/.test(outDot));
-check("★QR に載る URL が .env のドメイン名", true, outDot.includes("https://rt.example.ts.net/p/"));
-check("由来が .env だと書く（環境変数と区別できる）", true, /\.env の PUBLIC_BASE_URL/.test(outDot));
+check("PUBLIC_BASE_URL が表示に出る", true, /base\s+https:\/\/rt\.example\.ts\.net/.test(outDot));
+check("★参加者 URL が指定ドメイン名", true, outDot.includes("https://rt.example.ts.net/p/"));
+check("由来が環境変数だと書く", true, /環境変数 の PUBLIC_BASE_URL/.test(outDot));
 check("https なら secure context 警告を出さない", false, /secure context/.test(outDot));
 await dot.interrupt();
 
-const envWins = await boot([], { PUBLIC_BASE_URL: "http://127.0.0.1:9199" }, {
-  cwd: ENVDIR,
-  dotenv: "PUBLIC_BASE_URL=https://rt.example.ts.net\n",
-});
-check("環境変数が .env に勝つ（上書きされない）", true, envWins.out().includes("http://127.0.0.1:9199/p/"));
-check("そのときの由来ラベルは「環境変数」", true, /環境変数 の PUBLIC_BASE_URL/.test(envWins.out()));
-await envWins.interrupt();
-
-// 空値の回帰: `.env.example` をコピーしただけの `PUBLIC_BASE_URL=` で base が空になり、
-// QR に載るのが `/p/<token>` になっていた（どのスマホでも開けない URL）
-const blank = await boot([], {}, { cwd: ENVDIR, dotenv: "PUBLIC_BASE_URL=\nPORT=\n" });
+// 空値の回帰: `PUBLIC_BASE_URL=`（空）で base が空になり、URL が `/p/<token>` になっていた（実測）
+const blank = await boot([], { PUBLIC_BASE_URL: "" });
 const outBlank = blank.out();
 check("空値なら自動（LAN IP）へ落ちる", true, /base\s+http:\/\/[\w.-]+:8799/.test(outBlank));
-check("★QR が http:// で始まる（`/p/` だけになっていない）", true, /参加者\s+http:\/\//.test(outBlank));
+check("★参加者 URL が http:// で始まる（`/p/` だけになっていない）", true, /参加者\s+http:\/\//.test(outBlank));
 await blank.interrupt();
 
-const tsnet = await boot([], {}, { cwd: ENVDIR, dotenv: "PUBLIC_BASE_URL=https://rt.example.ts.net\n" });
+const tsnet = await boot([], { PUBLIC_BASE_URL: "https://rt.example.ts.net" });
 check("ts.net なら Funnel を案内する（開かないと会場が全滅する）", true, /Tailscale の名前/.test(tsnet.out()));
 await tsnet.interrupt();
 
-const plain = await boot([], {}, { cwd: ENVDIR, dotenv: "PUBLIC_BASE_URL=http://10.0.0.5:8787\n" });
+const plain = await boot([], { PUBLIC_BASE_URL: "http://10.0.0.5:8787" });
 check("http の外部アドレスは secure context 警告（コピー・共有が死む）", true, /secure context/.test(plain.out()));
 check("警告してもサーバは落とさない", true, await alive(BASE));
 await plain.interrupt();
 
-const localUrl = await boot([], {}, { cwd: ENVDIR, dotenv: `PUBLIC_BASE_URL=http://localhost:${PORT}\n` });
+const localUrl = await boot([], { PUBLIC_BASE_URL: `http://localhost:${PORT}` });
 check("localhost は警告しない（鳴らしていい警告だけ鳴らす）", false, /secure context/.test(localUrl.out()));
 await localUrl.interrupt();
 
-// `PORT=` 空 → `Number("")` = 0 = ランダムポート、を踏んでいないか。8787 が空いているときだけ見る
+// `PORT=` 空 → 0 = ランダムポート、を踏んでいないか。8787 が空いているときだけ見る
 if (await alive("http://localhost:8787")) {
   skip("PORT 空 → 既定 8787", "8787 が使用中");
 } else {
@@ -321,12 +292,6 @@ if (await alive("http://localhost:8787")) {
   check("PORT 空なら既定の 8787 に立つ", true, /:8787/.test(def.out()));
   await def.interrupt();
 }
-
-console.log("=== 実行ファイル（旧 `bun build --compile` 内蔵 exe）===");
-// Bun 内蔵 exe（`lts`）は Swift 版に置き換わるため退役（D-16: Swift 版 1 本に寄せる・LT-System P23）。
-// M17 以降、この節は `KonpeTools.app/Contents/MacOS/KonpeTools --lt-serve`
-// に対する同等検査として作り直す（`doc/plan-presentation-server.md` P-D）
-skip("実行ファイルの内蔵画面・保存・焼き込み base", "Bun exe は退役済み。M17 で KonpeTools --lt-serve に向けて走る");
 
 await Bun.spawnSync(["rm", "-rf", TMP]);
 if (summary() > 0) process.exit(1);

@@ -61,8 +61,15 @@ case idempotent
 `payloadStringValue`（ObjC ヘッダ由来のプロパティ）を使う。`payloadString` はこの SDK で未公開。
 （`scripts/lt-check/check-qr-decode.swift`）
 
-## 5. C 由来 struct の合成 init は全フィールド必須
+## 5. Compression の C stream API は「コンパイルは通るがランタイムで死ぬ」
 
-`compression_stream()` のようにゼロ引数では作れない。
-`compression_stream(dst_ptr:dst_size:src_ptr:src_size:state:)` と 5 フィールド揃えてから
-`compression_stream_init` を呼ぶ。`state: nil` でよい。
+`compression_stream` + `compression_stream_init` は** init まで成功するのに
+`compression_stream_process` が初回から -1（COMPRESSION_STATUS_ERROR）を返す**（実測。
+`compression_encode_scratch_size` はそもそもこの SDK で未公開）。ハンドロップの HTTP サーバで
+gzip を自作していたときに、**「圧縮失敗時に生データを返すフォールバック」が失敗を隠して
+`content-encoding: gzip` + 生データという違反応答を出し、bun/ブラウザ側が ZlibError で死んだ**。
+
+- 方策: **原生 `Compression.OutputFilter(.compress, using: .zlib)` を使う**。
+  出力は zlib ヘッダ無しの raw deflate で、gzip コンテナにそのまま積める（バイト一致を python gunzip で検証済み）
+- 教訓: **圧縮が失敗/不利ならヘッダを付けない**（生データに `content-encoding: gzip` を被せない）。
+  小さい応答は圧縮すると膨らむので、この分岐は稀ではなく毎度通る
