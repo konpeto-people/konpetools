@@ -48,6 +48,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
         let tileRect: CGRect
         /// タイル前のウィンドウ枠（AX 空間）。⌘↑ 復元とドラッグ時サイズ戻しの復元元。
         let prevFrame: CGRect
+        /// 実際に適用したタイル（半分巡回の anchored 歩目判定に使う・M18）。
+        let appliedTile: Tile
+        /// 適用先画面の `NSScreen.screens` index（跨ぎ後に別画面で anchored
+        /// 誤一致しないためのゲート・M18）。
+        let appliedScreenIndex: Int?
     }
     private var lastTile: TileRecord?
 
@@ -96,29 +101,66 @@ final class TilingCenter: Utility, @unchecked Sendable {
             return
         }
         // まだ浮いている窓なら「浮元」をここに記録。既にタイル中の窓の貼り直しなら
-        // 本物の浮元（前回の prevFrame）を守って上書きしない。
+        // 本物の浮元（前回の prevFrame）を守って上書きしない。サイズ制約でタイル通り
+        // に着地しない窓は `isTiled` に当たらないので「自分が置いた位置に留まる」
+        // 判定も通す（M18 — ここの取りこぼしは浮元が clamp 着地枠になる）。
         var prev = current.frame
-        if Tiling.isTiled(current.normalized), let last = lastTile, last.pid == app.processIdentifier {
+        if let last = lastTile, last.pid == app.processIdentifier,
+           Tiling.isTiled(current.normalized) || parkedAtLastTile(current.frame, pid: app.processIdentifier) {
             prev = last.prevFrame
         }
         // 巡回の目的地（画面・半分）。表の外なら「今いる画面・押された半分」のまま。
         var destination = current.screen
         var unit = tile.unit
+        var appliedTile = tile
         if tile == .leftHalf || tile == .rightHalf,
-           let index = NSScreen.screens.firstIndex(of: current.screen),
-           let step = Tiling.nextHalfCycleStep(
-               screenIndex: index, rect: current.normalized,
-               screenCount: NSScreen.screens.count,
-               direction: tile == .rightHalf ? 1 : -1
-           ) {
-            destination = NSScreen.screens[step.screenIndex]
-            unit = step.tile.unit
+           let index = NSScreen.screens.firstIndex(of: current.screen) {
+            let anchored = anchoredHalfStep(index: index, frame: current.frame,
+                                            pid: app.processIdentifier)
+            if let step = Tiling.nextHalfCycleStep(
+                screenIndex: index, rect: current.normalized,
+                screenCount: NSScreen.screens.count,
+                direction: tile == .rightHalf ? 1 : -1,
+                anchored: anchored
+            ) {
+                if anchored != nil {
+                    DiagLog.log("cycle: anchored 歩目 \(step.screenIndex)/\(step.tile) を採用")
+                }
+                destination = NSScreen.screens[step.screenIndex]
+                unit = step.tile.unit
+                appliedTile = step.tile
+            }
         }
         let frame = rect(for: unit, in: axVisibleFrame(of: destination))
         setFrame(frame, to: current.window)
         lastTile = TileRecord(pid: app.processIdentifier, appElement: current.appElement,
-                              tileRect: frame, prevFrame: prev)
+                              tileRect: frame, prevFrame: prev,
+                              appliedTile: appliedTile,
+                              appliedScreenIndex: NSScreen.screens.firstIndex(of: destination))
         startDragWatchIfNeeded()
+    }
+
+    /// ウィンドウが「直前に自分が適用したタイルの位置」にまだ留まっているか
+    /// （同一 pid かつ、適用時タイル枠の origin と ≤8pt）。**サイズは照合しない** —
+    /// 最小/最大サイズ制約でタイルサイズに着地できない窓（Settings 等）は
+    /// サイズ込みの `Tiling.isTiled` が永遠に当たらず、巡回歩目も浮元守りも
+    /// 不発になる（2 回目押下で画面を跨がない症状・M18）。
+    /// origin を見るのは、直後にドラッグで動いた窓を「まだ居る」と誤認しないため。
+    /// ponytail: 8pt は実測なき既定値。幅広制約の窓で position ごと clamp される
+    /// ケースは救えない — 実機で出たら適用枠との面積重複判定へ。
+    private func parkedAtLastTile(_ frame: CGRect, pid: pid_t) -> Bool {
+        guard let last = lastTile, last.pid == pid else { return false }
+        return abs(frame.minX - last.tileRect.minX) <= 8 && abs(frame.minY - last.tileRect.minY) <= 8
+    }
+
+    /// 直前に同画面で適用した半分タイルの位置に留まっていれば、その巡回歩目
+    /// （でなければ nil）。Core の `nextHalfCycleStep` は実枠照合 `matches` が
+    /// 外れたときだけこれを信用する（M18）。
+    private func anchoredHalfStep(index: Int, frame: CGRect, pid: pid_t) -> TileStep? {
+        guard let last = lastTile, last.appliedScreenIndex == index,
+              last.appliedTile == .leftHalf || last.appliedTile == .rightHalf,
+              parkedAtLastTile(frame, pid: pid) else { return nil }
+        return TileStep(screenIndex: index, tile: last.appliedTile)
     }
 
     /// 最大化 ↔ 復元（⌘↑）。最大化中に再押下ならタイル前の枠（位置・サイズ）へ戻す。
