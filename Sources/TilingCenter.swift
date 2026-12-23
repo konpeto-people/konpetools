@@ -516,7 +516,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 一括 set がまれに効き切る前に終わる（実測: 最大化で左に余白）の対策。
     /// 最小サイズ制約のあるウィンドウは相手側で clamp され、リトライも同じ結果になる（仕様）。
     /// 連鎖は開始時の `setFrameGeneration` を引き継ぎ、途中で新しい外部セットが入ったら
-    /// 自我中断する（旧連鎖が新位置を前タイルへ引き戻す連打時ちらつきの対策・M18）。
+    /// 自己中断する（旧連鎖が新位置を前タイルへ引き戻す連打時ちらつきの対策・M18）。
     private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0, chainGen: Int? = nil) {
         let gen = chainGen ?? setFrameGeneration
         guard attempt == 0 || gen == setFrameGeneration else {
