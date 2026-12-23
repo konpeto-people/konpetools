@@ -28,6 +28,48 @@
 - フルスクリーンアプリの Space に panel を出すには
   `collectionBehavior = .canJoinAllSpaces` + `.fullScreenAuxiliary` が要る（デフォルトだと出ない）
 
+## IME 変換とローカルキー監視（M16）
+
+- `addLocalMonitorForEvents` は IME の変換確定 Enter まで**先に握ってしまう**。
+  握ると「変換確定」が横取りされ、検索欄で変換確定するはずが項目選択になった
+  （2026-12-23 実機指摘）。矢印（候補選択）・Esc（変換キャンセル）・数字（候補文字）も同じ事故
+- 直し方は監視の先頭で変換中を判定して**全キー素通し**すること:
+  `(searchField.currentEditor() as? NSTextInputClient)?.hasMarkedText()`。
+  変換中なら選択系ショートカットキーを一切握らない。1 箇所で全経路が直る
+- `NSText` に `hasMarkedText` は生えてこない。`NSTextInputClient` へキャストして読む
+- nonactivating panel の検索欄での日本語 IME は実機で全正常（入力・変換確定 Enter・
+  Esc・矢印の候補移動。2026-12-23）。候補ウィンドウ位置のズレ報告なし（出典 M16）
+
+## 検索欄とキーボード（M16）
+
+- 検索欄を `makeFirstResponder` で開時にフォーカスする（Spotlight と同じ入口）。その制約として、
+  「テーブルがキーを持つ」前提の**ネイティブ矢印操作が使える保証がなくなる**。
+  矢印も ^J/^K も自前の `moveSelection(±1)` 1 経路に統一してこの穴を塞いだ（出典 M16）
+- 数字 1〜9 即選択と検索入力の衝突は「**クエリ空のときだけ即選択**」で解決。
+  トレードオフとして数字のみの検索はできない（困ったら数字選択を ⌥数字へ移す。未実施）。
+  選択に使えない数字（該当行なし・クエリ込み）はイベントを通し検索欄へ届かせる（出典 M16）
+- `NSSearchField` の action は既定で **Enter と ✕ でしか飛ばない**（タイピングでは飛ばない）。
+  ライブ絞り込みには `controlTextDidChange`（タイピング）+ action（✕ 用。Enter は
+  キー監視が先に選択として握る）の 2 入口が要る（出典 M16）
+- 表示・選択・数字選択・ダブルクリック・ペーストはすべて**絞り込み後 `items` 基準**、
+  生スナップショットは `allItems` に別保持。これで番号とペースト内容の取り違えが起きない。
+  絞り込みは `contains` ではなく `localizedCaseInsensitiveContains`
+  （大文字小文字・日本語の境界が正しい方）（出典 M16）
+
+## ホバー全文プレビュー（M16）
+
+- システムツールチップ（`toolTip`）は**システム描画でフェード等を制御できない**。
+  出現/消失にアニメーションが要るなら自作 panel しかない
+- **自作フェードプレビューを実装したが、実機比較のうえユーザー要望でツールチップへ戻した**
+  （2026-12-23）。再挑戦するときの落とし穴は下に記録
+- プレビュー panel は `ignoresMouseEvents = true` が必須。効いていないと
+  「プレビューが出る → マウスがテーブルから出た」と enter/exit が振動して即消える
+- 行単位のホバーは `tableView(_:didAdd:forRow:)` で行 view に `NSTrackingArea` を張り替える。
+  行 view は再利用されるので毎回 `trackingAreas` を空にしてから追加（積み上げ防止）。
+  セルのラベルはクリック透過なのでヒットテストは行 view まで届く
+- 行をまたぐ移動でも行 view の exit は発火する。location の `row(at:)` が有効行なら
+  隠さない判定がないと、行をまたぐたびにプレビューが点滅する
+
 ## ⌘V 自動送出（M4）
 
 - CGEvent は keyDown+keyUp に `.maskCommand`。**panel が閉じきった後 ~60ms 遅延**で送出。

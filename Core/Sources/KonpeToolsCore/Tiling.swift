@@ -22,6 +22,10 @@ public enum Tile: Equatable, Sendable, CaseIterable {
     case leftThird, centerThird, rightThird
     case leftTwoThirds, rightTwoThirds
 
+    /// 半分タイルか。画面間巡回の対象はこれのみ（シェル側の巡回入口と
+    /// anchored 歩目判定が同じゲートを使う・重複解消 #1）。
+    public var isHalf: Bool { self == .leftHalf || self == .rightHalf }
+
     /// 規格化矩形（y=上起点）。
     public var unit: UnitRect {
         switch self {
@@ -97,13 +101,23 @@ public enum Tiling {
     /// `direction` は ⌘→ = +1 / ⌘← = -1 で歩目を周回移動させる。
     /// 現在位置が巡回表のどの歩目にも当たらない（浮遊・4 分割・最大化等）なら nil —
     /// 呼び出し側は「今いる画面の該当半分」へフォールバックすること。
+    /// `anchored` はシェルが「直前に自分が適用した半分タイルの**位置**にまだ窓が
+    /// 留まっている」と判定した歩目（M18）。最小/最大サイズ制約でタイルサイズに
+    /// リサイズできない窓（Settings 等）は実枠照合 `matches` のサイズ条件で弾かれ
+    /// 巡回外 → 同画面フォールバックで画面を跨げなかったため、実枠照合が外れた
+    /// ときだけ代替の現在位置として受け入れる（同画面・巡回表内の歩目に限る）。
     public static func nextHalfCycleStep(
-        screenIndex: Int, rect: UnitRect, screenCount: Int, direction: Int
+        screenIndex: Int, rect: UnitRect, screenCount: Int, direction: Int,
+        anchored: TileStep? = nil
     ) -> TileStep? {
         let steps = halfCycle(screenCount: screenCount)
-        guard let current = steps.firstIndex(where: {
+        var current = steps.firstIndex(where: {
             $0.screenIndex == screenIndex && matches(rect, $0.tile)
-        }) else { return nil }
+        })
+        if current == nil, let anchored, anchored.screenIndex == screenIndex {
+            current = steps.firstIndex(of: anchored)
+        }
+        guard let current else { return nil }
         return steps[(current + direction + steps.count) % steps.count]
     }
 }

@@ -48,6 +48,11 @@ final class TilingCenter: Utility, @unchecked Sendable {
         let tileRect: CGRect
         /// タイル前のウィンドウ枠（AX 空間）。⌘↑ 復元とドラッグ時サイズ戻しの復元元。
         let prevFrame: CGRect
+        /// 実際に適用したタイル（半分巡回の anchored 歩目判定に使う・M18）。
+        let appliedTile: Tile
+        /// 適用先画面の `NSScreen.screens` index（跨ぎ後に別画面で anchored
+        /// 誤一致しないためのゲート・M18）。
+        let appliedScreenIndex: Int?
     }
     private var lastTile: TileRecord?
 
@@ -55,6 +60,12 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 毎ティックの焦点窓再取得結果をこれと CFEqual 照合して、フォーカスが別窓へ
     /// 移ったティック（幽霊枠）を判定から除外する。
     private var watchWindow: AXUIElement?
+
+    /// `setFrame` 再適用連鎖の世代番号。新しい外部セット（apply・⌘↑ 復元）でインクリメント
+    /// すると、走りかけの旧連鎖の読み戻しリトライが不一致で自己中断する。これがないと
+    /// 連打時に旧連鎖が窓を前タイルへ引き戻し続け、新位置と往復してちらつく
+    /// （サイズ制約窓は読み戻しが永遠に目標と一致しないので連鎖が特に長い・M18）。
+    private var setFrameGeneration = 0
 
     /// タイル記録がある間だけ回すドラッグ監視ポーリング（通常は停止 = 常駐コストなし）。
     private var dragWatchTimer: Timer?
@@ -90,35 +101,79 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 今いる画面の該当半分に適用する。4 分割・最大化はこの分岐に入らない。
     func apply(_ tile: Tile) {
         DiagLog.log("apply \(String(describing: tile)) enter enabled=\(settings.tilingDragRestoreEnabled)")
+        // 前押下から走り続けている読み戻しリトライ連鎖を無効化（連打時のちらつき対策・M18）。
+        setFrameGeneration += 1
         guard let app = NSWorkspace.shared.frontmostApplication,
               let current = currentContext() else {
             DiagLog.log("apply ctx=nil（frontmost/AX 取得失敗 or フルスクリーン）")
             return
         }
         // まだ浮いている窓なら「浮元」をここに記録。既にタイル中の窓の貼り直しなら
-        // 本物の浮元（前回の prevFrame）を守って上書きしない。
+        // 本物の浮元（前回の prevFrame）を守って上書きしない。サイズ制約でタイル通り
+        // に着地しない窓は `isTiled` に当たらないので「自分が置いた位置に留まる」
+        // 判定も通す（M18 — ここの取りこぼしは浮元が clamp 着地枠になる）。
         var prev = current.frame
-        if Tiling.isTiled(current.normalized), let last = lastTile, last.pid == app.processIdentifier {
+        if let last = lastTile(ofPid: app.processIdentifier),
+           Tiling.isTiled(current.normalized) || parkedAt(last, current.frame) {
             prev = last.prevFrame
         }
         // 巡回の目的地（画面・半分）。表の外なら「今いる画面・押された半分」のまま。
         var destination = current.screen
         var unit = tile.unit
-        if tile == .leftHalf || tile == .rightHalf,
-           let index = NSScreen.screens.firstIndex(of: current.screen),
-           let step = Tiling.nextHalfCycleStep(
-               screenIndex: index, rect: current.normalized,
-               screenCount: NSScreen.screens.count,
-               direction: tile == .rightHalf ? 1 : -1
-           ) {
-            destination = NSScreen.screens[step.screenIndex]
-            unit = step.tile.unit
+        var appliedTile = tile
+        if tile.isHalf,
+           let index = NSScreen.screens.firstIndex(of: current.screen) {
+            let anchored = anchoredHalfStep(index: index, frame: current.frame,
+                                            pid: app.processIdentifier)
+            if let step = Tiling.nextHalfCycleStep(
+                screenIndex: index, rect: current.normalized,
+                screenCount: NSScreen.screens.count,
+                direction: tile == .rightHalf ? 1 : -1,
+                anchored: anchored
+            ) {
+                if anchored != nil {
+                    DiagLog.log("cycle: anchored 歩目 \(step.screenIndex)/\(step.tile) を採用")
+                }
+                destination = NSScreen.screens[step.screenIndex]
+                unit = step.tile.unit
+                appliedTile = step.tile
+            }
         }
         let frame = rect(for: unit, in: axVisibleFrame(of: destination))
         setFrame(frame, to: current.window)
         lastTile = TileRecord(pid: app.processIdentifier, appElement: current.appElement,
-                              tileRect: frame, prevFrame: prev)
+                              tileRect: frame, prevFrame: prev,
+                              appliedTile: appliedTile,
+                              appliedScreenIndex: NSScreen.screens.firstIndex(of: destination))
         startDragWatchIfNeeded()
+    }
+
+    /// 直前のタイル記録を、指定アプリ（pid）に属するときだけ返す。
+    /// 「自分の直前タイルか」の pid ゲートはこの 1 箇所に集める（重複解消 #2）。
+    private func lastTile(ofPid pid: pid_t) -> TileRecord? {
+        guard let last = lastTile, last.pid == pid else { return nil }
+        return last
+    }
+
+    /// 窓が「記録の適用時タイル枠の origin」にまだ留まっているか（≤8pt）。
+    /// **サイズは照合しない** — 最小/最大サイズ制約でタイルサイズに着地できない窓
+    /// （Settings 等）はサイズ込みの `Tiling.isTiled` が永遠に当たらず、巡回歩目も
+    /// 浮元守りも不発になる（2 回目押下で画面を跨がない症状・M18）。
+    /// origin を見るのは、直後にドラッグで動いた窓を「まだ居る」と誤認しないため。
+    /// ponytail: 8pt は実測なき既定値。幅広制約の窓で position ごと clamp される
+    /// ケースは救えない — 実機で出たら適用枠との面積重複判定へ。
+    private func parkedAt(_ record: TileRecord, _ frame: CGRect) -> Bool {
+        abs(frame.minX - record.tileRect.minX) <= 8 && abs(frame.minY - record.tileRect.minY) <= 8
+    }
+
+    /// 直前に同画面で適用した半分タイルの位置に留まっていれば、その巡回歩目
+    /// （でなければ nil）。Core の `nextHalfCycleStep` は実枠照合 `matches` が
+    /// 外れたときだけこれを信用する（M18）。
+    private func anchoredHalfStep(index: Int, frame: CGRect, pid: pid_t) -> TileStep? {
+        guard let last = lastTile(ofPid: pid), last.appliedScreenIndex == index,
+              last.appliedTile.isHalf,
+              parkedAt(last, frame) else { return nil }
+        return TileStep(screenIndex: index, tile: last.appliedTile)
     }
 
     /// 最大化 ↔ 復元（⌘↑）。最大化中に再押下ならタイル前の枠（位置・サイズ）へ戻す。
@@ -126,6 +181,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         guard let current = currentContext() else { return }
         if Tiling.isMaximized(current.normalized), let last = lastTile {
             lastTile = nil
+            setFrameGeneration += 1  // 直前タイルの残連鎖に復元枠を潰させない（M18）
             setFrame(last.prevFrame, to: current.window)
             return
         }
@@ -459,7 +515,14 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// なる症状）。セット後 50ms で読み戻し、1pt 以上ズレていれば再適用（最大 3 回）。
     /// 一括 set がまれに効き切る前に終わる（実測: 最大化で左に余白）の対策。
     /// 最小サイズ制約のあるウィンドウは相手側で clamp され、リトライも同じ結果になる（仕様）。
-    private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0) {
+    /// 連鎖は開始時の `setFrameGeneration` を引き継ぎ、途中で新しい外部セットが入ったら
+    /// 自己中断する（旧連鎖が新位置を前タイルへ引き戻す連打時ちらつきの対策・M18）。
+    private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0, chainGen: Int? = nil) {
+        let gen = chainGen ?? setFrameGeneration
+        guard attempt == 0 || gen == setFrameGeneration else {
+            DiagLog.log("setFrame a\(attempt) 新しいセットで無効化 — 連鎖放棄")
+            return
+        }
         DiagLog.log("setFrame a\(attempt) target=(\(Int(frame.minX)),\(Int(frame.minY)))"
             + " \(Int(frame.width))x\(Int(frame.height))")
         var origin = frame.origin
@@ -474,7 +537,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
                 || abs(now.width - frame.width) > 1 || abs(now.height - frame.height) > 1 {
                 DiagLog.log("setFrame a\(attempt) 読戻し=(\(Int(now.minX)),\(Int(now.minY)))"
                     + " \(Int(now.width))x\(Int(now.height)) — 再適用")
-                self?.setFrame(frame, to: window, attempt: attempt + 1)
+                self?.setFrame(frame, to: window, attempt: attempt + 1, chainGen: gen)
             }
         }
     }
