@@ -116,13 +116,20 @@ enum PresentationServe {
 
     // MARK: - 保存
 
+    /// 原子的書き込み 1 個（CLI / GUI 共通の byte 契約）。**非同期書き込みは exit に間に合わず
+    /// 嘘の成功報告になる**ので同期で書く（TS 実測の回帰）。失敗時の報告先（CLI は stderr、GUI は
+    /// DiagLog）は呼び出し側の契約が違うため、ここでは throw するだけにとどめる
+    static func writeAtomic(_ text: String, to file: String) throws {
+        let url = URL(fileURLWithPath: file)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url, options: .atomic)
+    }
+
     /// 同期で 1 個書く。**非同期書き込みは exit に間に合わず嘘の成功報告になる**（TS 実測の回帰）
     private static func save(state: PresentationState, to file: String?) -> String? {
         guard let file else { return nil }
-        let url = URL(fileURLWithPath: file)
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(state.autosaveJSON().utf8).write(to: url, options: .atomic)
+            try writeAtomic(state.autosaveJSON(), to: file)
             return file
         } catch {
             FileHandle.standardError.write(Data("  ✗ 保存に失敗した: \(file)（\(error.localizedDescription)）\n".utf8))
@@ -196,8 +203,7 @@ enum PresentationServe {
     static func resolveBase(funnelURL: String?, port: UInt16, envValue raw: String?,
                             origin: String = "環境変数 の PUBLIC_BASE_URL") -> Base {
         if let funnelURL { return Base(url: funnelURL, label: "--funnel が開いた URL", warnings: []) }
-        let envValue = (raw ?? "").trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let envValue = PresentationURLString.normalizedBase(raw ?? "")
         if envValue.isEmpty {
             if let ip = lanIPv4() {
                 return Base(url: "http://\(ip):\(port)", label: "自動（LAN IP）。同じ WiFi の参加者向け", warnings: [])
@@ -316,7 +322,7 @@ enum PresentationServe {
         let res = run(["tailscale", "funnel", "--bg", String(port)])
         if let found = firstURL(in: res.out), res.code == 0 {
             // 末尾 `/` を残すと `${base}/p/` が `//p/` になり、その QR が読めない（URL は QR に載る）
-            return (found.replacingOccurrences(of: "/+$", with: "", options: .regularExpression), "")
+            return (PresentationURLString.normalizedBase(found), "")
         }
         if res.code == 0 && firstURL(in: res.out) == nil {
             return (nil, res.out.split(separator: "\n").first.map(String.init) ?? "出力に URL が無い（exit 0 の失敗）")

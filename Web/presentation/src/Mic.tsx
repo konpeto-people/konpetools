@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LIMITS } from "./shared";
-import { post, tokenHeaders } from "./api";
+import { post, postKeepalive } from "./api";
 
 /**
  * マイク画面（P22 字幕）。`doc/plan-subtitles.md`。
@@ -78,12 +78,7 @@ export function Mic({ token }: { token: string }) {
   /** 上映の字幕帯を空にする。ページを閉じるときは keepalive（閉じかけの fetch は普通に飛ぶ） */
   const sendClear = (keepalive = false) => {
     if (keepalive) {
-      void fetch("/api/m/subtitle", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...tokenHeaders(token) },
-        body: JSON.stringify({ text: "", final: true }),
-        keepalive: true,
-      }).catch(() => {});
+      postKeepalive("/api/m/subtitle", { text: "", final: true }, token);
       return;
     }
     void post("/api/m/subtitle", { text: "", final: true }, token);

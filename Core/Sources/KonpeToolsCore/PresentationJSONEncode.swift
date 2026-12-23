@@ -163,7 +163,9 @@ public enum PresentationJSONEncode {
         switch v {
         case .string(let s): return string(s)
         case .number(let d):
-            if d == d.rounded(), abs(d) < 9.2e18 { return String(Int(d)) }
+            // 境界は `PresentationJSON.intSafeBound` を共有（encode/intValue と同じ値を見る契約。
+            // リテラルをここに置くと「書き出しだけ守られている」非対称が再発する — レビュー#6）
+            if d == d.rounded(), abs(d) < PresentationJSON.intSafeBound { return String(Int(d)) }
             return String(d)
         case .bool(let b): return b ? "true" : "false"
         case .array(let a): return "[" + a.map(encode).joined(separator: ",") + "]"

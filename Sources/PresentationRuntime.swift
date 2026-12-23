@@ -264,15 +264,14 @@ final class PresentationRuntime: @unchecked Sendable {
         return nil
     }
 
-    /// 同期で 1 個書く（CLI と同じ。非同期は終了に間に合わず嘘の成功報告になる）。
-    /// `autosaveJSON()`（= state の読み）は呼び出し側で **server.queue 上**で済ませてから渡す
-    /// （単一所有者原則 — レビュー#4）。ディスク書き込み自体はメインで問題ない
+    /// 同期で 1 個書く（書き込み本体は CLI と共通 `PresentationServe.writeAtomic`。非同期は終了に
+    /// 間に合わず嘘の成功報告になる）。`autosaveJSON()`（= state の読み）は呼び出し側で
+    /// **server.queue 上**で済ませてから渡す（単一所有者原則 — レビュー#4）。ディスク書き込み自体はメインで問題ない
     @discardableResult
     private static func saveJSON(_ json: String, to file: String) -> String? {
-        let url = URL(fileURLWithPath: file)
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(json.utf8).write(to: url, options: .atomic)
+            // 書き込み本体は CLI と共通（PresentationServe.writeAtomic。失敗報告だけ DiagLog）
+            try PresentationServe.writeAtomic(json, to: file)
             return file
         } catch {
             DiagLog.log("lt save FAILED \(file) \(error.localizedDescription)")

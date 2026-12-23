@@ -226,9 +226,13 @@ extension PresentationServer {
         HTTPReply(200, [("content-type", "text/plain; charset=UTF-8")], .data(Data(body.utf8)))
     }
 
-    private func notFoundReply() -> HTTPReply {
+    /// 404 同型の**唯一の出所**（static。`serveFile` など静的文脈からも呼ぶ）。
+    /// 文言・ステータスはセッション存在漏洩防御と検査の byte 契約なので増やさない
+    private static func notFound() -> HTTPReply {
         HTTPReply(404, [("content-type", "text/plain; charset=UTF-8")], .data(Data("このページはありません\n".utf8)))
     }
+
+    private func notFoundReply() -> HTTPReply { Self.notFound() }
 
     private func badJson() -> HTTPReply { ng("JSON で送って") }
     private func ng(_ message: String) -> HTTPReply { json(#"{"error":\#(PresentationJSONEncode.string(message))}"#, status: 422) }
@@ -260,8 +264,10 @@ extension PresentationServer {
             if case .ng(let e) = textResult { return ng(e) }
             return badJson()
         }
-        guard case .ok(let nickname) = PresentationValidate.nickname(body["nickname"]) else {
-            if case .ng(let e) = PresentationValidate.nickname(body["nickname"]) { return ng(e) }
+        // 検証は 1 回だけ呼ぶ（結果を保持して分岐。以前は同じ呼出を 2 回書いていた）
+        let nicknameResult = PresentationValidate.nickname(body["nickname"])
+        guard case .ok(let nickname) = nicknameResult else {
+            if case .ng(let e) = nicknameResult { return ng(e) }
             return badJson()
         }
         let item = state.addItem(kind: kind, text: text, nickname: nickname)
@@ -276,8 +282,9 @@ extension PresentationServer {
             return json(#"{"error":"少し置いてからどうぞ"}"#, status: 429)
         }
         guard let body = readJSON(req, max: Self.maxBody) else { return badJson() }
-        guard case .ok(let text) = PresentationValidate.subtitle(body["text"]) else {
-            if case .ng(let e) = PresentationValidate.subtitle(body["text"]) { return ng(e) }
+        let subtitleResult = PresentationValidate.subtitle(body["text"])
+        guard case .ok(let text) = subtitleResult else {
+            if case .ng(let e) = subtitleResult { return ng(e) }
             return badJson()
         }
         // 司会が字幕をとめているあいだは中継しない。マイクには 200（認識は走り続ける。届かないだけ）
@@ -326,14 +333,16 @@ extension PresentationServer {
 
     private func postTopic(_ req: HTTPRequest) -> HTTPReply {
         guard let body = readJSON(req, max: Self.maxBody) else { return badJson() }
-        guard case .ok(let title) = PresentationValidate.topicTitle(body["title"]) else {
-            if case .ng(let e) = PresentationValidate.topicTitle(body["title"]) { return ng(e) }
+        let titleResult = PresentationValidate.topicTitle(body["title"])
+        guard case .ok(let title) = titleResult else {
+            if case .ng(let e) = titleResult { return ng(e) }
             return badJson()
         }
         // TS の `body.detail ?? ""`: 省略も null も空文字
         let detailSource: PresentationJSON? = body["detail"] == nil || body["detail"] == .null ? .string("") : body["detail"]
-        guard case .ok(let detail) = PresentationValidate.topicDetail(detailSource) else {
-            if case .ng(let e) = PresentationValidate.topicDetail(detailSource) { return ng(e) }
+        let detailResult = PresentationValidate.topicDetail(detailSource)
+        guard case .ok(let detail) = detailResult else {
+            if case .ng(let e) = detailResult { return ng(e) }
             return badJson()
         }
         return json(PresentationJSONEncode.encode(state.addTopic(title, detail)), status: 201)
@@ -408,8 +417,9 @@ extension PresentationServer {
 
     private func postIdleNote(_ req: HTTPRequest) -> HTTPReply {
         guard let body = readJSON(req, max: Self.maxBody) else { return badJson() }
-        guard case .ok(let note) = PresentationValidate.idleNote(body["note"]) else {
-            if case .ng(let e) = PresentationValidate.idleNote(body["note"]) { return ng(e) }
+        let noteResult = PresentationValidate.idleNote(body["note"])
+        guard case .ok(let note) = noteResult else {
+            if case .ng(let e) = noteResult { return ng(e) }
             return badJson()
         }
         return json(#"{"idleNote":\#(PresentationJSONEncode.string(state.setIdleNote(note)))}"#)
@@ -438,7 +448,8 @@ extension PresentationServer {
     /// 相手を叩く経路なので body の `to` は信用しない。司会→上映 / 上映→司会の 2 本に固定
     private func peerOf(_ role: PresentationRole) -> String { role == .host ? "display" : "host" }
 
-    private static let shareTypes: Set<String> = ["offer", "answer", "ice", "ready"]
+    // 通す signal 種別は Core 既定値 `presentationShareSignalTypes`（Models）が唯一の出所。
+    // 以前は同じ 4 種セットが API 側に private で二重定義されていた（Core 側は参照ゼロだった）
 
     private func shareStart(_ req: HTTPRequest) -> HTTPReply {
         guard let body = readJSON(req, max: Self.maxBody) else { return badJson() }
@@ -459,7 +470,7 @@ extension PresentationServer {
         guard let body = readJSON(req, max: Self.shareMaxBody) else { return ng("signal が不正") }
         let type: String
         if case .string(let t)? = body["type"] { type = t } else { type = "" }
-        guard Self.shareTypes.contains(type), body["to"] == .string(peerOf(from)) else { return ng("signal が不正") }
+        guard presentationShareSignalTypes.contains(type), body["to"] == .string(peerOf(from)) else { return ng("signal が不正") }
         state.touchShare() // 生きていれば証拠になる。状態は変えない（高頻度を ring に載せない）
         // 中身は見ない。sdp/candidate は**存在するキーだけ**透過する（TS の undefined は JSON.stringify で落ちる）
         var payload: [String: PresentationJSON] = ["from": .string(from.rawValue), "type": .string(type)]
@@ -520,13 +531,13 @@ extension PresentationServer {
     private static func serveFile(parts: [String], subpath: String, webRoot: URL?) -> HTTPReply {
         let relative = parts.dropFirst()
         guard !relative.isEmpty, relative.allSatisfy({ $0 != "." && $0 != ".." && !$0.hasPrefix("/") }) else {
-            return HTTPReply(404, [("content-type", "text/plain; charset=UTF-8")], .data(Data("このページはありません\n".utf8)))
+            return notFound()
         }
         guard let root = webRoot else { return missingBuild() }
         let url = relative.reduce(root.appendingPathComponent(subpath)) { $0.appendingPathComponent($1) }
         // 解決後のパスが PresentationWeb の配下であることを確認（名前に `..` を含むファイルの保険）
         guard url.path.hasPrefix(root.path + "/"), let data = try? Data(contentsOf: url) else {
-            return HTTPReply(404, [("content-type", "text/plain; charset=UTF-8")], .data(Data("このページはありません\n".utf8)))
+            return notFound()
         }
         return HTTPReply(200, [
             ("content-type", contentType(for: url.pathExtension)),

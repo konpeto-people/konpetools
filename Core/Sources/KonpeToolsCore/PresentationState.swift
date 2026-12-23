@@ -47,8 +47,12 @@ public final class PresentationState {
     /// connecting の取りこぼし検知（TS `SHARE_CONNECT_TIMEOUT_MS`）。**60 秒**で厳密 `>`
     public static let shareConnectTimeoutMs = 60_000
 
+    /// システム時計の基準実装（ミリ秒 epoch）。既定注入点を 1 本に束ねる（以前は同じ無名
+    /// クロージャがプロパティ既定値と convenience init の 2 箇所に書き写されていた）
+    static func systemNow() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
+
     /// `Date.now()` の注入点（ミリ秒 epoch）。テストで時計を固定する
-    public var now: () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
+    public var now: () -> Int = PresentationState.systemNow
     /// トークン生成の注入点（`fromSnapshot` の `m` 再生成と `createSession` が使う）
     public var makeToken: () -> String = PresentationRandom.newToken
 
@@ -64,7 +68,7 @@ public final class PresentationState {
 
     /// 新規セッションで起こす（TS のモジュール初期化 `session = createSession(baseUrl)` 相当）
     public convenience init(baseUrl: String) {
-        self.init(session: Self.createSession(baseUrl: baseUrl, now: { Int(Date().timeIntervalSince1970 * 1000) }, makeToken: PresentationRandom.newToken))
+        self.init(session: Self.createSession(baseUrl: baseUrl, now: Self.systemNow, makeToken: PresentationRandom.newToken))
     }
 
     /// 既存セッション（resume など）から起こす。ring は空 = 接続時必ず snapshot から組み直す

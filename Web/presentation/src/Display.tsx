@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  DEFAULT_THEME,
-  DEFAULT_IDLE_NOTE,
   EVT,
   ONAIR_LABEL,
   applySharedFrame,
-  offShare,
+  emptyDisplayState,
+  isSharedFrame,
   type DisplayState,
   type Item,
   type Share,
@@ -17,14 +16,8 @@ import { subscribe } from "./sse";
 import { openShare, sendSignal, type ShareSession, type Signal } from "./share";
 import { paintTheme } from "./theme";
 
-const EMPTY: DisplayState = {
-  seq: 0,
-  onair: { kind: null, id: null, title: null, detail: null },
-  control: { paused: false, clap: false, subtitles: true },
-  share: offShare(),
-  theme: DEFAULT_THEME,
-  idleNote: DEFAULT_IDLE_NOTE,
-};
+// 射影の初期値は shared.ts の 1 本（司会 EMPTY と同一リテラルの二重実装を解消）
+const EMPTY: DisplayState = emptyDisplayState();
 
 /** 映像がこれだけ進まなければ「止まった」と見る（司会タブが落ちたときの見張り） */
 const STALL_CHECK_MS = 2000;
@@ -131,13 +124,7 @@ export function Display({ token }: { token?: string }) {
               danmaku.current?.hide((data as { id: string }).id);
             } else if (name === EVT.clear) {
               danmaku.current?.clear();
-            } else if (
-              name === EVT.share ||
-              name === EVT.control ||
-              name === EVT.onair ||
-              name === EVT.theme ||
-              name === EVT.idleNote
-            ) {
+            } else if (isSharedFrame(name)) {
               setState((prev) => applySharedFrame(prev, name, data));
               // off になったら受ける準備も捨てる。error で閉じないのは、直る場合にそのまま繋がれるため
               if (name === EVT.share && (data as Share).state === "off") dropShare();
@@ -239,7 +226,8 @@ export function Display({ token }: { token?: string }) {
 
   useEffect(() => () => peer.current?.close(), []);
 
-  const qr = `/api/d/qr.svg${token ? `?t=${encodeURIComponent(token)}` : ""}`;
+  // `?t=` 組み立ては api.ts の sseUrl に集約（UrlsModal の QR と同じ口。`<img>` はヘッダを付けられない）
+  const qr = sseUrl("/api/d/qr.svg", token);
   const share = state.share;
   /**
    * 共有が始まったら（connecting から）レイアウトを「映像が主役」に組み替える。

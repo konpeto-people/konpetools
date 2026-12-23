@@ -125,14 +125,13 @@ public struct AppSettings: @unchecked Sendable {
     /// 末尾 `/` は混入防止で落として持つ（QR が `//p/` になった実測の回帰）
     public var presentationBaseURLOverride: String? {
         get {
-            let raw = defaults.string(forKey: Key.presentationBaseURL)?
-                .trimmingCharacters(in: .whitespaces)
-                .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
-            return (raw?.isEmpty ?? true) ? nil : raw
+            guard let stored = defaults.string(forKey: Key.presentationBaseURL) else { return nil }
+            let raw = PresentationURLString.normalizedBase(stored)
+            return raw.isEmpty ? nil : raw
         }
         nonmutating set {
-            let trimmed = (newValue ?? "").trimmingCharacters(in: .whitespaces)
-                .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+            // 正規化は Core 共通の純関数（4 箇所散在の trim + `/+$` 除去を 1 本に）
+            let trimmed = PresentationURLString.normalizedBase(newValue ?? "")
             if trimmed.isEmpty { defaults.removeObject(forKey: Key.presentationBaseURL) }
             else { defaults.set(trimmed, forKey: Key.presentationBaseURL) }
         }

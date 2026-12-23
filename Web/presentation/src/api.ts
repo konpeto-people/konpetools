@@ -49,6 +49,20 @@ export function sseUrl(path: string, token?: string): string {
 export const tokenHeaders = (token?: string): Record<string, string> =>
   token ? { [TOKEN_HEADER]: token } : {};
 
+/**
+ * 閉じ際送信（pagehide / blur 用）。`api()` は keepalive を付けられないので素の fetch になる
+ * （`tokenHeaders` を書く 2 箇所「export と pagehide」のうち、こちら側を 1 本に寄せる）。
+ * **失敗しても黙る** — 最後の保険はサーバ側 lease / watchdog なので、閉じる画面を汚さない
+ */
+export function postKeepalive(path: string, body: unknown, token?: string): void {
+  void fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...tokenHeaders(token) },
+    body: JSON.stringify(body),
+    keepalive: true,
+  }).catch(() => {});
+}
+
 export function safeJson(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;

@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import {
-  DEFAULT_THEME,
-  DEFAULT_IDLE_NOTE,
   EVT,
   LIMITS,
   ONAIR_LABEL,
   applySharedFrame,
-  offShare,
+  emptyDisplayState,
+  isSharedFrame,
   type HostState,
   type Item,
   type OnairView,
@@ -14,7 +13,7 @@ import {
   type ShareKind,
   type Topic,
 } from "./shared";
-import { api, post, tokenHeaders } from "./api";
+import { api, post, postKeepalive, tokenHeaders } from "./api";
 import { subscribe } from "./sse";
 import { openShare, sendSignal, type ShareSession, type Signal } from "./share";
 import { isTyping, paintTheme } from "./theme";
@@ -29,16 +28,8 @@ import { UrlsModal } from "./UrlsModal";
  *    効いているのは `styles.css` の `@media` 1 枚だけで、広い窓のレイアウトは不変（`doc/plan-host-responsive.md`）
  */
 
-const EMPTY: HostState = {
-  seq: 0,
-  onair: { kind: null, id: null, title: null, detail: null },
-  control: { paused: false, clap: false, subtitles: true },
-  share: offShare(),
-  theme: DEFAULT_THEME,
-  idleNote: DEFAULT_IDLE_NOTE,
-  topics: [],
-  items: [],
-};
+// 射影の初期値は shared.ts の 1 本（Host は topics/items を足すだけ）
+const EMPTY: HostState = { ...emptyDisplayState(), topics: [], items: [] };
 const LIST_MAX = 500; // 1 時間分流しても一覧の DOM がこれを超えない（全件は export にある）
 const FRESH_MS = 2500; // 新着行が短く光る。CSS animation なのでタイマーは不要
 
@@ -118,13 +109,7 @@ export function Host({ token }: { token?: string }) {
             setState({ ...EMPTY, ...snap });
             // 自分には接続が無いのに共有中 = このタブはリロードされた。押されたら繋ぎ直す
             if (snap.share.state === "live" || snap.share.state === "connecting") reattach.current = true;
-          } else if (
-            name === EVT.share ||
-            name === EVT.control ||
-            name === EVT.onair ||
-            name === EVT.theme ||
-            name === EVT.idleNote
-          ) {
+          } else if (isSharedFrame(name)) {
             setState((prev) => applySharedFrame(prev, name, data));
             if (name === EVT.share && (data as Share).state === "off") releaseShare(); // 止まったなら許可を返す（カメラの灯りも）
           } else if (name === EVT.signal) {
@@ -381,12 +366,7 @@ export function Host({ token }: { token?: string }) {
     const off = () => {
       if (!holding.current) return;
       stopClap(); // 指はもう離れている。ping を殺して `clap:false` を押し返す
-      void fetch("/api/h/control", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...tokenHeaders(token) },
-        body: JSON.stringify({ clap: false }),
-        keepalive: true,
-      }).catch(() => {});
+      postKeepalive("/api/h/control", { clap: false }, token); // 閉じ際 keepalive（失敗黙殺）
     };
     addEventListener("pagehide", off);
     addEventListener("blur", off);

@@ -130,6 +130,22 @@ export type DisplayState = {
 export type HostState = DisplayState & { topics: Topic[]; items: Item[] };
 
 /**
+ * 射影 state の初期値（snapshot 到着前の seed）。**司会と上映の `EMPTY` が同一リテラルの二重実装に
+ * なっていた**ので 1 本に寄せる（Host はここに `topics/items` を足すだけ）。
+ * 既定値（`offShare()` / `DEFAULT_THEME` / `DEFAULT_IDLE_NOTE`）の修正はここ 1 箇所で済む
+ */
+export function emptyDisplayState(): DisplayState {
+  return {
+    seq: 0,
+    onair: { kind: null, id: null, title: null, detail: null },
+    control: { paused: false, clap: false, subtitles: true },
+    share: offShare(),
+    theme: DEFAULT_THEME,
+    idleNote: DEFAULT_IDLE_NOTE,
+  };
+}
+
+/**
  * 司会が URL を配るための射影（P10）。バンドルには埋め込まず、`/api/h/urls` の応答にだけ載る。
  * 司会 URL もここに入る（画面には既定でマスキングして出す）
  *
@@ -190,6 +206,21 @@ export function applySharedFrame<T extends DisplayState>(prev: T, name: string, 
   if (name === EVT.theme) return { ...prev, theme: data as Theme };
   if (name === EVT.idleNote) return { ...prev, idleNote: data as string };
   return prev;
+}
+
+/**
+ * 共有フレームの 5 種かどうか。**以前は司会と上映の呼び出し口に同じ OR ガード（5 条件列挙）が
+ * 2 本あった**ので、新イベント追加時に `applySharedFrame` + ガード 2 本の 3 箇所修正 needed だった。
+ * ガードの判定はこの 1 本だけを見る（本体 `applySharedFrame` の 5 分岐と常にセットで更新すること）
+ */
+export function isSharedFrame(name: string): boolean {
+  return (
+    name === EVT.share ||
+    name === EVT.control ||
+    name === EVT.onair ||
+    name === EVT.theme ||
+    name === EVT.idleNote
+  );
 }
 
 // --- 長さ上限 -----------------------------------------------------------
