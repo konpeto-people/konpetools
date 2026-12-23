@@ -121,7 +121,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         var destination = current.screen
         var unit = tile.unit
         var appliedTile = tile
-        if tile == .leftHalf || tile == .rightHalf,
+        if tile.isHalf,
            let index = NSScreen.screens.firstIndex(of: current.screen) {
             let anchored = anchoredHalfStep(index: index, frame: current.frame,
                                             pid: app.processIdentifier)
@@ -171,7 +171,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 外れたときだけこれを信用する（M18）。
     private func anchoredHalfStep(index: Int, frame: CGRect, pid: pid_t) -> TileStep? {
         guard let last = lastTile(ofPid: pid), last.appliedScreenIndex == index,
-              last.appliedTile == .leftHalf || last.appliedTile == .rightHalf,
+              last.appliedTile.isHalf,
               parkedAt(last, frame) else { return nil }
         return TileStep(screenIndex: index, tile: last.appliedTile)
     }

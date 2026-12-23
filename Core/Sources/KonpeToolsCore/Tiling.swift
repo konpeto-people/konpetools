@@ -22,6 +22,10 @@ public enum Tile: Equatable, Sendable, CaseIterable {
     case leftThird, centerThird, rightThird
     case leftTwoThirds, rightTwoThirds
 
+    /// 半分タイルか。画面間巡回の対象はこれのみ（シェル側の巡回入口と
+    /// anchored 歩目判定が同じゲートを使う・重複解消 #1）。
+    public var isHalf: Bool { self == .leftHalf || self == .rightHalf }
+
     /// 規格化矩形（y=上起点）。
     public var unit: UnitRect {
         switch self {
