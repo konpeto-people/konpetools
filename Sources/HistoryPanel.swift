@@ -254,16 +254,15 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
             case UInt16(kVK_Return):
                 self.choose(row: self.tableView.selectedRow)
                 return nil
-            case UInt16(kVK_UpArrow):
+            // ↑=^K / ↓=^J を 1 case に畳む。`where` は末尾 pattern にのみ掛かる
+            // （Swift 6.4 で警告と挙動を実測確認）。改行はその掛かりの明示なので
+            // 1 行にまとめないこと（まとめた側は警告が出る）。
+            case UInt16(kVK_UpArrow),
+                 UInt16(kVK_ANSI_K) where ctrlOnly:
                 self.moveSelection(-1)
                 return nil
-            case UInt16(kVK_DownArrow):
-                self.moveSelection(1)
-                return nil
-            case UInt16(kVK_ANSI_K) where ctrlOnly:
-                self.moveSelection(-1)
-                return nil
-            case UInt16(kVK_ANSI_J) where ctrlOnly:
+            case UInt16(kVK_DownArrow),
+                 UInt16(kVK_ANSI_J) where ctrlOnly:
                 self.moveSelection(1)
                 return nil
             default:
