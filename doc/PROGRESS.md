@@ -57,6 +57,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M15 接続直後に ⚡ が出ない谷間の修正（AC 接続・満タン未満で ⚡） | `doc/plan-battery-menu-info.md`（追記 3）/ kb-battery-menubar | ✅（2026-12-20 ユーザー実機確認 OK。接続直後の谷間に ⚡ が出ることを確認） |
 | R5 常駐負荷実測の更新（v0.3.0・`scripts/measure-load.sh` 追加） | `doc/plan-measure-load.md` / kb-residency | ✅（2026-12-20 ユーザー実測 OK。Release 0.3.0 全モジュール ON: CPU アイドル avg 0.03%/max 0.85%、コピー流入 avg 0.35%/max 0.97%、Footprint 12MB・RSS 44〜45MB 横ばい。コピー位はユーザーが GUI ターミナルで `measure-load.sh --copy` 実行。pbcopy 不達の落とし穴は kb-residency） |
 | R6 自己アップデート（GitHub Release zip 感知 → 署名検証 → 差し替え → 再起動） | `doc/plan-self-update.md` / feasibility-self-update | ✅（2026-12-21 ユーザー実機確認 OK「とてもよい」。①メニュー手動確認で「最新です」②`MARKETING_VERSION=0.3.0` 装いビルドで v0.4.0 への更新フル経路 — 検出→確認→ダウンロード→検証→mv 差し替え→再起動、TCC 権限維持を実測。swift test 51 緑・build-check 緑） |
+| M16 クリップボード履歴パネルの操作性向上（^J/^K 移動・検索欄・ホバー全文） | `doc/plan-clipboard-panel-usability.md` / kb-clipboard | ✅（2026-12-23 ユーザー実機確認 OK。検索絞り込み・日本語変換確定 Enter の素通し・^J^K/矢印移動・ホバー全文まで実機往復で確定。フェード付き自作プレビューは作ってユーザー判断でツールチップへ戻し（pitfalls は kb-clipboard）。IME 素通しとプレビューの落とし穴は kb-clipboard） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

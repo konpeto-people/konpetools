@@ -28,6 +28,30 @@
 - フルスクリーンアプリの Space に panel を出すには
   `collectionBehavior = .canJoinAllSpaces` + `.fullScreenAuxiliary` が要る（デフォルトだと出ない）
 
+## IME 変換とローカルキー監視（M16）
+
+- `addLocalMonitorForEvents` は IME の変換確定 Enter まで**先に握ってしまう**。
+  握ると「変換確定」が横取りされ、検索欄で変換確定するはずが項目選択になった
+  （2026-12-23 実機指摘）。矢印（候補選択）・Esc（変換キャンセル）・数字（候補文字）も同じ事故
+- 直し方は監視の先頭で変換中を判定して**全キー素通し**すること:
+  `(searchField.currentEditor() as? NSTextInputClient)?.hasMarkedText()`。
+  変換中なら選択系快捷键を一切握らない。1 箇所で全経路が直る
+- `NSText` に `hasMarkedText` は生えてこない。`NSTextInputClient` へキャストして読む
+
+## ホバー全文プレビュー（M16）
+
+- システムツールチップ（`toolTip`）は**システム描画でフェード等を制御できない**。
+  出現/消失にアニメーションが要るなら自作 panel しかない
+- **自作フェードプレビューを実装したが、実機比較のうえユーザー要望でツールチップへ戻した**
+  （2026-12-23）。再挑戦するときの落とし穴は下に記録
+- プレビュー panel は `ignoresMouseEvents = true` が必須。効いていると
+  「プレビューが出る → マウスがテーブルから出た」と enter/exit が振動して即消える
+- 行単位のホバーは `tableView(_:didAdd:forRow:)` で行 view に `NSTrackingArea` を張り替える。
+  行 view は再利用されるので毎回 `trackingAreas` を空にしてから追加（積み上げ防止）。
+  セルのラベルはクリック透過なのでヒットテストは行 view まで届く
+- 行间移動でも行 view の exit は発火する。location の `row(at:)` が有効行なら
+  隠さない判定がないと、行をまたぐたびにプレビューが点滅する
+
 ## ⌘V 自動送出（M4）
 
 - CGEvent は keyDown+keyUp に `.maskCommand`。**panel が閉じきった後 ~60ms 遅延**で送出。

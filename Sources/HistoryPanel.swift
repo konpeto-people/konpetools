@@ -6,15 +6,21 @@ import KonpeToolsCore
 ///
 /// アプリを activate しないのでフォーカスが元の入力欄に残る —
 /// 「選べば貼付板に戻る → ユーザーが自分で ⌘V」の UX の前提（D-10）。
-/// 操作: ↑↓ / ダブルクリック / Enter / 先頭 9 件は数字キー 1〜9 で選択。
+/// 操作: 検索欄に打鍵で絞り込み / ↑↓・^J^K で移動 / ダブルクリック / Enter /
+/// クエリ空のとき数字キー 1〜9 で先頭 9 件を即選択。行ホバーで全文ツールチップ。
 /// Esc・再⌘⌥V・**パネル外クリック**（resignKey）で閉じる。
 /// メインスレッドからのみ触る（`@unchecked Sendable` 不要のため触らない設計のまま）。
-final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate, NSSearchFieldDelegate {
     /// 初回は nil。表示直前に `buildPanel()` で作る（nil のあいだに参照しないよう Optionals のまま扱う）。
     private var panel: NSPanel?
     private let tableView = NSTableView()
     /// パネルを開いた時点の履歴スナップショット（開いている間に裏で増えても一覧は据える）。
+    private var allItems: [HistoryItem] = []
+    /// `allItems` を検索クエリで絞り込んだ結果。表示・選択・ペーストはすべてここ基準。
     private var items: [HistoryItem] = []
+    private var query: String = ""
+    /// 検索欄（M16）。開くとここにフォーカスされ、打鍵がそのまま絞り込みになる。
+    private let searchField = NSSearchField()
     private weak var engine: PasteEngine?
     /// パネル表示中のローカルキー監視（数字キー選択・Esc・Enter）。閉じたら必ず外す。
     private var keyMonitor: Any?
@@ -63,15 +69,40 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         if panel == nil { buildPanel() }
         guard let panel else { return }
         self.engine = engine
-        items = store.items
+        allItems = store.items
+        searchField.stringValue = ""   // 前回開いたときの検索は残さない
+        query = ""
+        applyFilter()
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        // 検索欄にフォーカス — 開いてすぐ打鍵で絞り込みできる（Spotlight と同じ入口）。
+        panel.makeFirstResponder(searchField)
+        installKeyMonitor()
+    }
+
+    /// クエリで `allItems` を絞り込み、一覧を作り直して先頭行を選択する。
+    /// 大文字小文字と日本語の境界が正しい `localizedCaseInsensitiveContains` を使う。
+    private func applyFilter() {
+        query = searchField.stringValue
+        if query.isEmpty {
+            items = allItems
+        } else {
+            items = allItems.filter { $0.text.localizedCaseInsensitiveContains(query) }
+        }
         tableView.reloadData()
-        emptyLabel.isHidden = !items.isEmpty
         if !items.isEmpty {
             tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         }
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
-        installKeyMonitor()
+        emptyLabel.isHidden = !items.isEmpty
+        emptyLabel.stringValue = allItems.isEmpty ? "履歴はまだありません" : "該当なし"
+    }
+
+    /// 選択行を ±1 動かして見せる（矢印・^J/^K 共用）。先頭/末尾ではclampして動かさない。
+    private func moveSelection(_ delta: Int) {
+        guard !items.isEmpty else { return }
+        let row = min(max(tableView.selectedRow + delta, 0), items.count - 1)
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
     }
 
     /// panel / scroll / table / 空欄ラベルを組む（1 回だけ）。完成品を最後に `self.panel` へ。
@@ -108,13 +139,23 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         // ヘッダ: 左にタイトル、右に操作ヒント。リストのじゃまをしない小さな行。
         let header = NSTextField(labelWithString: "履歴")
         header.font = .systemFont(ofSize: 13, weight: .semibold)
-        let hint = NSTextField(labelWithString: "数字で選択・Enter・Esc / 外クリックで閉じる")
+        let hint = NSTextField(labelWithString: "数字選択・Enter / ^J^K・↑↓移動 / Esc閉じる")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         for view in [header, hint] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             glass.addSubview(view)
         }
+
+        // 検索欄（M16）: ヘッダ直下に左右フル幅で 1 本。タイピングは controlTextDidChange、
+        // ✕ クリアは action（Enter はキー監視が先に握って選択に使う）でライブ絞り込み。
+        searchField.placeholderString = "検索"
+        searchField.font = .systemFont(ofSize: 13)
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchFieldAction(_:))
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        glass.addSubview(searchField)
 
         // テーブル: 単一 column。行の高さは固定 26（上下マージンは row view 側で対称にする）。
         // ガラスの上に敷くので自前の背景・交互行色は全部消して透過させる。
@@ -150,7 +191,10 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
             header.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 16),
             hint.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             hint.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -16),
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            searchField.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            searchField.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 16),
+            searchField.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -16),
+            scrollView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 6),
             scrollView.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -6),
@@ -185,9 +229,20 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
     }
 
     /// パネルがキーのあいだだけキー入力を横取りする（ローカル監視なので権限不要）。
+    /// 検索欄が first responder でもローカル監視は先に通る — ここで選択系を握り、
+    /// 握らなかった文字キーだけが検索欄に届いて絞り込みになる。
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            // 日本語 IME の変換中（marked text あり）は全キーを素通しする。
+            // ここで Enter を握ると「変換確定」を横取りして項目選択してしまう。
+            // 変換中の Esc（変換キャンセル）・矢印（候補選択）・数字（候補文字）も同じ理屈。
+            if (self.searchField.currentEditor() as? NSTextInputClient)?.hasMarkedText() == true {
+                return event
+            }
+            let mods = event.modifierFlags
+            // ^ のみ併用（⌘/⌥ 付きは他所のキーとして通す）なら Vim 系移動。
+            let ctrlOnly = mods.contains(.control) && mods.isDisjoint(with: [.command, .option])
             switch event.keyCode {
             case UInt16(kVK_Escape):
                 self.close()
@@ -195,11 +250,25 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
             case UInt16(kVK_Return):
                 self.choose(row: self.tableView.selectedRow)
                 return nil
+            case UInt16(kVK_UpArrow):
+                self.moveSelection(-1)
+                return nil
+            case UInt16(kVK_DownArrow):
+                self.moveSelection(1)
+                return nil
+            case UInt16(kVK_ANSI_K) where ctrlOnly:
+                self.moveSelection(-1)
+                return nil
+            case UInt16(kVK_ANSI_J) where ctrlOnly:
+                self.moveSelection(1)
+                return nil
             default:
                 break
             }
-            // 数字キー 1〜9 で上 9 件を即選択（modifier 付きは通さない）。
-            if event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
+            // 数字キー 1〜9 で表示中 9 件を即選択。クエリ空のときだけ（検索優先）。
+            // 選択に使えない数字（該当行なし等）は握らず検索欄へ通す。
+            if mods.isDisjoint(with: [.command, .option, .control]),
+               self.query.isEmpty,
                let digit = event.charactersIgnoringModifiers?.first?.wholeNumberValue,
                (1...9).contains(digit), digit <= self.items.count {
                 self.choose(row: digit - 1)
@@ -209,17 +278,35 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         }
     }
 
+    // MARK: - 検索
+
+    /// 検索欄へのタイピングでライブ絞り込み（first responder が検索欄のあいだ呼ばれる）。
+    func controlTextDidChange(_ notification: Notification) {
+        applyFilter()
+    }
+
+    /// ✕（クリア）クリックと Enter 以外での確定時の再絞り込み。
+    /// Enter はキー監視が先に選択として握るので、実質 ✕ 用。
+    @objc private func searchFieldAction(_ sender: NSSearchField) {
+        applyFilter()
+    }
+
     // MARK: - NSTableViewDataSource / Delegate
 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
-    /// 1 行 = 「番号. 最初の行だけ」。全文は載せない（一覧は目星用、全文は貼付板で）。
+    /// 1 行 = 「番号. 最初の行だけ」。全文は載せない（一覧は目星用）。
+    /// 全文はホバーで見る: セルに `toolTip` を載せるとシステムツールチップが
+    /// 多行そのまま出してくれる（自作プレビュー panel は作ってみたが、
+    /// 実機比較の結果この方が素直ということで戻した — 2026-12-23）。
     /// セルは `HistoryRowView`（高さが行いっぱいに伸びても文字は垂直中央）。
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = (tableView.makeView(withIdentifier: HistoryRowView.id, owner: nil) as? HistoryRowView)
             ?? HistoryRowView()
-        let firstLine = items[row].text.split(separator: "\n").first.map(String.init) ?? ""
+        let item = items[row]
+        let firstLine = item.text.split(separator: "\n").first.map(String.init) ?? ""
         cell.configure(index: row + 1, text: firstLine)
+        cell.toolTip = item.text
         return cell
     }
 }
