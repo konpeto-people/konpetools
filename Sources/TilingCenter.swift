@@ -61,6 +61,12 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 移ったティック（幽霊枠）を判定から除外する。
     private var watchWindow: AXUIElement?
 
+    /// `setFrame` 再適用連鎖の世代番号。新しい外部セット（apply・⌘↑ 復元）でインクリメント
+    /// すると、走りかけの旧連鎖の読み戻しリトライが不一致で自己中断する。これがないと
+    /// 連打時に旧連鎖が窓を前タイルへ引き戻し続け、新位置と往復してちらつく
+    /// （サイズ制約窓は読み戻しが永遠に目標と一致しないので連鎖が特に長い・M18）。
+    private var setFrameGeneration = 0
+
     /// タイル記録がある間だけ回すドラッグ監視ポーリング（通常は停止 = 常駐コストなし）。
     private var dragWatchTimer: Timer?
     /// 直近ティックの実測 origin（ティック間の移動検出用）。nil = 未サンプリング。
@@ -95,6 +101,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 今いる画面の該当半分に適用する。4 分割・最大化はこの分岐に入らない。
     func apply(_ tile: Tile) {
         DiagLog.log("apply \(String(describing: tile)) enter enabled=\(settings.tilingDragRestoreEnabled)")
+        // 前押下から走り続けている読み戻しリトライ連鎖を無効化（連打時のちらつき対策・M18）。
+        setFrameGeneration += 1
         guard let app = NSWorkspace.shared.frontmostApplication,
               let current = currentContext() else {
             DiagLog.log("apply ctx=nil（frontmost/AX 取得失敗 or フルスクリーン）")
@@ -168,6 +176,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         guard let current = currentContext() else { return }
         if Tiling.isMaximized(current.normalized), let last = lastTile {
             lastTile = nil
+            setFrameGeneration += 1  // 直前タイルの残連鎖に復元枠を潰させない（M18）
             setFrame(last.prevFrame, to: current.window)
             return
         }
@@ -501,7 +510,14 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// なる症状）。セット後 50ms で読み戻し、1pt 以上ズレていれば再適用（最大 3 回）。
     /// 一括 set がまれに効き切る前に終わる（実測: 最大化で左に余白）の対策。
     /// 最小サイズ制約のあるウィンドウは相手側で clamp され、リトライも同じ結果になる（仕様）。
-    private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0) {
+    /// 連鎖は開始時の `setFrameGeneration` を引き継ぎ、途中で新しい外部セットが入ったら
+    /// 自我中断する（旧連鎖が新位置を前タイルへ引き戻す連打時ちらつきの対策・M18）。
+    private func setFrame(_ frame: CGRect, to window: AXUIElement, attempt: Int = 0, chainGen: Int? = nil) {
+        let gen = chainGen ?? setFrameGeneration
+        guard attempt == 0 || gen == setFrameGeneration else {
+            DiagLog.log("setFrame a\(attempt) 新しいセットで無効化 — 連鎖放棄")
+            return
+        }
         DiagLog.log("setFrame a\(attempt) target=(\(Int(frame.minX)),\(Int(frame.minY)))"
             + " \(Int(frame.width))x\(Int(frame.height))")
         var origin = frame.origin
@@ -516,7 +532,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
                 || abs(now.width - frame.width) > 1 || abs(now.height - frame.height) > 1 {
                 DiagLog.log("setFrame a\(attempt) 読戻し=(\(Int(now.minX)),\(Int(now.minY)))"
                     + " \(Int(now.width))x\(Int(now.height)) — 再適用")
-                self?.setFrame(frame, to: window, attempt: attempt + 1)
+                self?.setFrame(frame, to: window, attempt: attempt + 1, chainGen: gen)
             }
         }
     }
