@@ -109,4 +109,49 @@ final class TilingTests: XCTestCase {
             .init(screenIndex: 0, tile: .leftHalf)
         )
     }
+
+    // MARK: - サイズ制約窓の anchored 歩目（M18・kb-window-tiling）
+
+    func test巡回はanchored歩目をmatches外れの代替に使う() {
+        // anchored なしは従来どおり巡回外（同画面フォールバック）のまま。
+        XCTAssertNil(cycleStep(screen: 0, rect: clampedLanding, dir: 1))
+        // anchored（シェルが position 基準で決めた歩目）があればそこから次歩目へ。
+        XCTAssertEqual(
+            cycleStep(screen: 0, rect: clampedLanding, dir: 1,
+                      anchored: .init(screenIndex: 0, tile: .rightHalf)),
+            .init(screenIndex: 1, tile: .leftHalf)
+        )
+        // 逆行（⌘←）も同じ歩目から回る。
+        XCTAssertEqual(
+            cycleStep(screen: 0, rect: clampedLanding, dir: -1,
+                      anchored: .init(screenIndex: 0, tile: .rightHalf)),
+            .init(screenIndex: 0, tile: .leftHalf)
+        )
+    }
+
+    func test巡回のanchoredは同画面表内歩目のみ有効で実枠に劣後() {
+        // 窓の実在画面と別画面の anchored は無視（跨ぎ後の誤一致防止）。
+        XCTAssertNil(cycleStep(screen: 1, rect: clampedLanding, dir: 1,
+                               anchored: .init(screenIndex: 0, tile: .rightHalf)))
+        // 巡回表外の歩目（4 分割）の anchored は無視。
+        XCTAssertNil(cycleStep(screen: 0, rect: clampedLanding, dir: 1,
+                               anchored: .init(screenIndex: 0, tile: .topLeft)))
+        // 実枠が歩目に一致するときは実枠が優先（anchored で現在位置を上書きしない）。
+        XCTAssertEqual(
+            cycleStep(screen: 0, rect: Tile.rightHalf.unit, dir: 1,
+                      anchored: .init(screenIndex: 0, tile: .leftHalf)),
+            .init(screenIndex: 1, tile: .leftHalf)
+        )
+    }
+}
+
+// MARK: - anchored テスト共通（重複解消 #3・#4）
+
+/// サイズ制約窓（Settings 等）の clamp 着地を模した代表枠: x は半分位置だが幅が 0.5 に満たない。
+private let clampedLanding = UnitRect(x: 0.5, y: 0, w: 0.33, h: 1)
+
+/// 巡回次歩目導出の呼び出し畳み（M18 の新テストで共通の `screenCount: 2` を肩代わり）。
+private func cycleStep(screen: Int, rect: UnitRect, dir: Int, anchored: TileStep? = nil) -> TileStep? {
+    Tiling.nextHalfCycleStep(screenIndex: screen, rect: rect, screenCount: 2,
+                             direction: dir, anchored: anchored)
 }
