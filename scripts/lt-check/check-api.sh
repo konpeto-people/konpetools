@@ -6,7 +6,7 @@
 #   PORT=8791 AUTOSAVE=0 build-check/Build/Products/Debug/KonpeTools.app/Contents/MacOS/KonpeTools --lt-serve > "$LOG" 2>&1 &
 #   BASE=http://localhost:8791 LOG="$LOG" bash scripts/lt-check/check-api.sh
 # （旧 Phase A の bun 版: `cd ../LT-System && PORT=8791 AUTOSAVE=0 bun apps/server/src/main.ts` でも可）
-# M17（plan-presentation-server.md P-C）で対象は KonpeTools（`--lt-serve`）へ切り替わった。
+# M20（plan-presentation-server.md P-C）で対象は KonpeTools（`--lt-serve`）へ切り替わった。
 # QR の中身検査は npm qrcode との byte 一致をやめ、Vision 復号（check-qr-decode.swift）に差し替え済み（P23 §4.3）。
 #
 # ⚠ macOS の bash は 3.2 で、"$( ... )" の中で \" を扱うと本文が壊れる（実測済み・LT-System doc/kb-dev-loop.md）。

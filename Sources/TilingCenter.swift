@@ -89,7 +89,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// タイルアーム後の猶予窓の期限。`setFrame` の自己収束（位置→サイズの 2 段 set での
     /// 中間ズレと 50ms 読み戻しリトライの引き戻し）は「窓が自分で動く」動きで、
     /// これを累计変位ゲート（>24pt）がドラッグと誤認すると浮元サイズ誤復帰になる
-    /// （下 1/4 の縦が大きいバグ・M16）。窓内は判定せず基準の受け直しだけ行う。
+    /// （下 1/4 の縦が大きいバグ・M17）。窓内は判定せず基準の受け直しだけ行う。
     /// ponytail: 固定 0.3s。リトライ 3 回使い切り worst ~200ms + 余裕。
     /// 収束完了イベントで明けるほど密にするのは今のところ過剰。
     private var dragWatchGraceUntil: Date?
@@ -270,7 +270,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         }
         // タイル直後の猶予窓: 自分の setFrame 収束（中間ズレ着地→読み戻しリトライの
         // 引き戻し）をドラッグと誤認しない。窓内のティックは基準を現在着地に
-        // 受け直すだけで判定しない — 窓明けの基準が収束後の位置になる（M16）。
+        // 受け直すだけで判定しない — 窓明けの基準が収束後の位置になる（M17）。
         if let grace = dragWatchGraceUntil {
             if Date() < grace {
                 lastWatchedOrigin = frame.origin

@@ -153,7 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         // 自己アップデートの手動確認（R6）。自動確認（1 日 1 回）は Updater 内部。
         menu.addItem(withTitle: "アップデートを確認…", action: #selector(checkForUpdates), keyEquivalent: "")
-        // プレゼンツール（M17・D-18）: 配管の操作盤。項目は稼働状態で組み替える（menuNeedsUpdate）
+        // プレゼンツール（M20・D-18）: 配管の操作盤。項目は稼働状態で組み替える（menuNeedsUpdate）
         let presentationItem = menu.addItem(withTitle: "プレゼンツール…", action: nil, keyEquivalent: "")
         presentationItem.submenu = presentation.submenu
         menu.addItem(.separator())

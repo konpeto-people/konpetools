@@ -5,7 +5,7 @@
 **Xcode 27.3 (27C47) は 2026-12-14 公開の stable リリース**（beta ではない。実機で
 `xcodebuild -version` と Apple Releases ページで照合済み）。つまりこの §1 のコンパイラ
 不具合は stable に出荷されている。stable へ戻って回避できる話ではないので方策で生きる。
-M17-P-C（プレゼンツール HTTP サーバ）で実測。stable 相当の知識が通らない箇所があるので、
+M20-P-C（プレゼンツール HTTP サーバ）で実測。stable 相当の知識が通らない箇所があるので、
 Network / Vision / パターン構文を書くときはまずここを見る。
 
 ## 1. 配列リテラル pattern の `_` / `let` 束縛が構文エラー

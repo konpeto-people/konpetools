@@ -218,7 +218,7 @@ autosave / SSE data 行の byte 契約が守れない。→ Core に手書きシ
   tailscale のある `/usr/local/bin`・`/opt/homebrew/bin` が見えない → `which` が
   最小 PATH のときだけこの 2 ディレクトリを足す（PATH を差し替える検査は不変）
 
-## 12. 実環境 funnel 実測と検査台本の機械依存（2026-12-22・M17・serve 設定空 + tailscale GUI 1.106.7 の実機）
+## 12. 実環境 funnel 実測と検査台本の機械依存（2026-12-22・M20・serve 設定空 + tailscale GUI 1.106.7 の実機）
 
 **実 funnel 全循環 green**（Swift 版初）: `--lt-serve --funnel` の `funnel --bg` は ~1 秒で即戻り、
 banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参加者ページ 200、
