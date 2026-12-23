@@ -37,6 +37,24 @@
   `(searchField.currentEditor() as? NSTextInputClient)?.hasMarkedText()`。
   変換中なら選択系快捷键を一切握らない。1 箇所で全経路が直る
 - `NSText` に `hasMarkedText` は生えてこない。`NSTextInputClient` へキャストして読む
+- nonactivating panel の検索欄での日本語 IME は実機で全正常（入力・変換確定 Enter・
+  Esc・矢印の候補移動。2026-12-23）。候補ウィンドウ位置のズレ報告なし（出典 M16）
+
+## 検索欄とキーボード（M16）
+
+- 検索欄を `makeFirstResponder` で開時にフォーカスする（Spotlight と同じ入口）制約として、
+  「テーブルがキーを持つ」前提の**ネイティブ矢印操作が使える保証がなくなる**。
+  矢印も ^J/^K も自前の `moveSelection(±1)` 1 経路に統一してこの穴を塞いだ（出典 M16）
+- 数字 1〜9 即選択と検索入力の衝突は「**クエリ空のときだけ即選択**」で解決。
+  トレードオフとして数字のみの検索はできない（困ったら数字選択を ⌥数字へ移す。未実施）。
+  選択に使えない数字（該当行なし・クエリ込み）はイベントを通し検索欄へ届かせる（出典 M16）
+- `NSSearchField` の action は既定で **Enter と ✕ でしか飛ぶ**（タイピングでは飛ばない）。
+  ライブ絞り込みには `controlTextDidChange`（タイピング）+ action（✕ 用。Enter は
+  キー監視が先に選択として握る）の 2 入口が要る（出典 M16）
+- 表示・選択・数字選択・ダブルクリック・ペーストはすべて**絞り込み後 `items` 基準**、
+  生スナップショットは `allItems` に別保持。これで番号とペースト内容の取り違えが起きない。
+  絞り込みは `contains` ではなく `localizedCaseInsensitiveContains`
+  （大文字小文字・日本語の境界が正しい方）（出典 M16）
 
 ## ホバー全文プレビュー（M16）
 
