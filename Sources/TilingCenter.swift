@@ -113,8 +113,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
         // に着地しない窓は `isTiled` に当たらないので「自分が置いた位置に留まる」
         // 判定も通す（M18 — ここの取りこぼしは浮元が clamp 着地枠になる）。
         var prev = current.frame
-        if let last = lastTile, last.pid == app.processIdentifier,
-           Tiling.isTiled(current.normalized) || parkedAtLastTile(current.frame, pid: app.processIdentifier) {
+        if let last = lastTile(ofPid: app.processIdentifier),
+           Tiling.isTiled(current.normalized) || parkedAt(last, current.frame) {
             prev = last.prevFrame
         }
         // 巡回の目的地（画面・半分）。表の外なら「今いる画面・押された半分」のまま。
@@ -148,26 +148,31 @@ final class TilingCenter: Utility, @unchecked Sendable {
         startDragWatchIfNeeded()
     }
 
-    /// ウィンドウが「直前に自分が適用したタイルの位置」にまだ留まっているか
-    /// （同一 pid かつ、適用時タイル枠の origin と ≤8pt）。**サイズは照合しない** —
-    /// 最小/最大サイズ制約でタイルサイズに着地できない窓（Settings 等）は
-    /// サイズ込みの `Tiling.isTiled` が永遠に当たらず、巡回歩目も浮元守りも
-    /// 不発になる（2 回目押下で画面を跨がない症状・M18）。
+    /// 直前のタイル記録を、指定アプリ（pid）に属するときだけ返す。
+    /// 「自分の直前タイルか」の pid ゲートはこの 1 箇所に集める（重複解消 #2）。
+    private func lastTile(ofPid pid: pid_t) -> TileRecord? {
+        guard let last = lastTile, last.pid == pid else { return nil }
+        return last
+    }
+
+    /// 窓が「記録の適用時タイル枠の origin」にまだ留まっているか（≤8pt）。
+    /// **サイズは照合しない** — 最小/最大サイズ制約でタイルサイズに着地できない窓
+    /// （Settings 等）はサイズ込みの `Tiling.isTiled` が永遠に当たらず、巡回歩目も
+    /// 浮元守りも不発になる（2 回目押下で画面を跨がない症状・M18）。
     /// origin を見るのは、直後にドラッグで動いた窓を「まだ居る」と誤認しないため。
     /// ponytail: 8pt は実測なき既定値。幅広制約の窓で position ごと clamp される
     /// ケースは救えない — 実機で出たら適用枠との面積重複判定へ。
-    private func parkedAtLastTile(_ frame: CGRect, pid: pid_t) -> Bool {
-        guard let last = lastTile, last.pid == pid else { return false }
-        return abs(frame.minX - last.tileRect.minX) <= 8 && abs(frame.minY - last.tileRect.minY) <= 8
+    private func parkedAt(_ record: TileRecord, _ frame: CGRect) -> Bool {
+        abs(frame.minX - record.tileRect.minX) <= 8 && abs(frame.minY - record.tileRect.minY) <= 8
     }
 
     /// 直前に同画面で適用した半分タイルの位置に留まっていれば、その巡回歩目
     /// （でなければ nil）。Core の `nextHalfCycleStep` は実枠照合 `matches` が
     /// 外れたときだけこれを信用する（M18）。
     private func anchoredHalfStep(index: Int, frame: CGRect, pid: pid_t) -> TileStep? {
-        guard let last = lastTile, last.appliedScreenIndex == index,
+        guard let last = lastTile(ofPid: pid), last.appliedScreenIndex == index,
               last.appliedTile == .leftHalf || last.appliedTile == .rightHalf,
-              parkedAtLastTile(frame, pid: pid) else { return nil }
+              parkedAt(last, frame) else { return nil }
         return TileStep(screenIndex: index, tile: last.appliedTile)
     }
 
