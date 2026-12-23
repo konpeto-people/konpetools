@@ -103,7 +103,7 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         tableView.scrollRowToVisible(row)
     }
 
-    /// 選択行を ±1 動かして見せる（矢印・^J/^K 共用）。先頭/末尾ではclampして動かさない。
+    /// 選択行を ±1 動かして見せる（矢印・^J/^K 共用）。先頭/末尾ではクランプして動かさない。
     private func moveSelection(_ delta: Int) {
         guard !items.isEmpty else { return }
         selectRow(min(max(tableView.selectedRow + delta, 0), items.count - 1))
@@ -151,7 +151,7 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
             glass.addSubview(view)
         }
 
-        // 検索欄（M16）: ヘッダ直下に左右フル幅で 1 本。タイピングは controlTextDidChange、
+        // 検索欄（M16）: ヘッダ直下に左右インセット 16pt でフル幅 1 本。タイピングは controlTextDidChange、
         // ✕ クリアは action（Enter はキー監視が先に握って選択に使う）でライブ絞り込み。
         searchField.placeholderString = "検索"
         searchField.font = .systemFont(ofSize: 13)
