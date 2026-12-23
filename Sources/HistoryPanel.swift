@@ -91,18 +91,22 @@ final class HistoryPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, 
         }
         tableView.reloadData()
         if !items.isEmpty {
-            tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            selectRow(0)
         }
         emptyLabel.isHidden = !items.isEmpty
         emptyLabel.stringValue = allItems.isEmpty ? "履歴はまだありません" : "該当なし"
     }
 
+    /// 単一選択で行を見せる（`applyFilter` と `moveSelection` 共用）。
+    private func selectRow(_ row: Int) {
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
+    }
+
     /// 選択行を ±1 動かして見せる（矢印・^J/^K 共用）。先頭/末尾ではclampして動かさない。
     private func moveSelection(_ delta: Int) {
         guard !items.isEmpty else { return }
-        let row = min(max(tableView.selectedRow + delta, 0), items.count - 1)
-        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        tableView.scrollRowToVisible(row)
+        selectRow(min(max(tableView.selectedRow + delta, 0), items.count - 1))
     }
 
     /// panel / scroll / table / 空欄ラベルを組む（1 回だけ）。完成品を最後に `self.panel` へ。
