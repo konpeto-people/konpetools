@@ -176,14 +176,25 @@ final class TilingCenter: Utility, @unchecked Sendable {
         return TileStep(screenIndex: index, tile: last.appliedTile)
     }
 
-    /// 最大化 ↔ 復元（⌘↑）。最大化中に再押下ならタイル前の枠（位置・サイズ）へ戻す。
+    /// 最大化 ↔ 復元（⌘↑）。最大化中に再押下なら、**自分がこのアプリに置いて動かれていない
+    /// 枠**に限ってタイル前の枠（位置・サイズ）へ戻す。それ以外は再適用に落とす。
     func toggleMaximize() {
-        guard let current = currentContext() else { return }
-        if Tiling.isMaximized(current.normalized), let last = lastTile {
-            lastTile = nil
-            setFrameGeneration += 1  // 直前タイルの残連鎖に復元枠を潰させない（M18）
-            setFrame(last.prevFrame, to: current.window)
-            return
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let current = currentContext() else { return }
+        // 復元ゲート: lastTile は 1 枠のみで、①別アプリのタイルで上書きされる
+        // （apply は lastTile(ofPid:) を見るが toggle 経路は素の lastTile だった）、
+        // ②ドラッグ復帰 off では窓を別画面へドラッグしても記録が残る。無ガード復元は
+        // 別画面の浮元枠を無条件 set して窓を別ディスプレイへテレポートさせる（M19 実機
+        // バグ）。M18 の anchored と同源の既存ゲートだけで締める（kb-window-tiling）
+        if Tiling.isMaximized(current.normalized),
+           let last = lastTile(ofPid: app.processIdentifier) {
+            if parkedAt(last, current.frame) {
+                lastTile = nil
+                setFrameGeneration += 1  // 直前タイルの残連鎖に復元枠を潰させない（M18）
+                setFrame(last.prevFrame, to: current.window)
+                return
+            }
+            DiagLog.log("toggleMaximize: 記録があるが窓が自分が置いた枠にいない — 復元せず再適用")
         }
         apply(.maximized)
     }
