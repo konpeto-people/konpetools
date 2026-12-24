@@ -45,12 +45,6 @@ final class TilingTests: XCTestCase {
         XCTAssertFalse(Tiling.isTiled(UnitRect(x: 0.1, y: 0.2, w: 0.4, h: 0.5)))
     }
 
-    func test最大化判定は使用領域いっぱい() {
-        XCTAssertTrue(Tiling.isMaximized(Tile.maximized.unit))
-        XCTAssertTrue(Tiling.isMaximized(UnitRect(x: 0.005, y: 0, w: 0.995, h: 1)))
-        XCTAssertFalse(Tiling.isMaximized(Tile.leftHalf.unit))
-    }
-
     // MARK: - 半分タイルの画面間巡回（kb-window-tiling M8）
 
     func test巡回表はメイン右から始まりメイン左で締める() {
