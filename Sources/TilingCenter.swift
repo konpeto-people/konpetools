@@ -46,7 +46,8 @@ final class TilingCenter: Utility, @unchecked Sendable {
         /// 適用したタイル枠（AX 空間）。「まだタイルサイズのままか」のサイズ照合に使う。
         /// 位置は照合しない — 実位置が目標とズレて着地することは普通にある。
         let tileRect: CGRect
-        /// タイル前のウィンドウ枠（AX 空間）。⌘↑ 復元とドラッグ時サイズ戻しの復元元。
+        /// タイル前のウィンドウ枠（AX 空間）。ドラッグ時サイズ戻しの復元元
+        /// （⌘↑ の復元経路は M19 追記で廃止。消費家はこの 1 つ）。
         let prevFrame: CGRect
         /// 実際に適用したタイル（半分巡回の anchored 歩目判定に使う・M18）。
         let appliedTile: Tile
@@ -61,7 +62,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 移ったティック（幽霊枠）を判定から除外する。
     private var watchWindow: AXUIElement?
 
-    /// `setFrame` 再適用連鎖の世代番号。新しい外部セット（apply・⌘↑ 復元）でインクリメント
+    /// `setFrame` 再適用連鎖の世代番号。新しい外部セット（apply 入口）でインクリメント
     /// すると、走りかけの旧連鎖の読み戻しリトライが不一致で自己中断する。これがないと
     /// 連打時に旧連鎖が窓を前タイルへ引き戻し続け、新位置と往復してちらつく
     /// （サイズ制約窓は読み戻しが永遠に目標と一致しないので連鎖が特に長い・M18）。
@@ -176,29 +177,6 @@ final class TilingCenter: Utility, @unchecked Sendable {
         return TileStep(screenIndex: index, tile: last.appliedTile)
     }
 
-    /// 最大化 ↔ 復元（⌘↑）。最大化中に再押下なら、**自分がこのアプリに置いて動かれていない
-    /// 枠**に限ってタイル前の枠（位置・サイズ）へ戻す。それ以外は再適用に落とす。
-    func toggleMaximize() {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              let current = currentContext() else { return }
-        // 復元ゲート: lastTile は 1 枠のみで、①別アプリのタイルで上書きされる
-        // （apply は lastTile(ofPid:) を見るが toggle 経路は素の lastTile だった）、
-        // ②ドラッグ復帰 off では窓を別画面へドラッグしても記録が残る。無ガード復元は
-        // 別画面の浮元枠を無条件 set して窓を別ディスプレイへテレポートさせる（M19 実機
-        // バグ）。M18 の anchored と同源の既存ゲートだけで締める（kb-window-tiling）
-        if Tiling.isMaximized(current.normalized),
-           let last = lastTile(ofPid: app.processIdentifier) {
-            if parkedAt(last, current.frame) {
-                lastTile = nil
-                setFrameGeneration += 1  // 直前タイルの残連鎖に復元枠を潰させない（M18）
-                setFrame(last.prevFrame, to: current.window)
-                return
-            }
-            DiagLog.log("toggleMaximize: 記録があるが窓が自分が置いた枠にいない — 復元せず再適用")
-        }
-        apply(.maximized)
-    }
-
     // MARK: - ドラッグ監視（タイル済み窓をドラッグしたらタイル前のサイズへ）
 
     private func startDragWatchIfNeeded() {
@@ -213,7 +191,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         identitySkipLogs = 3
         dragWatchGraceUntil = Date().addingTimeInterval(0.3)
         // 設定ウィンドウのチェック off（M10）: 監視を張らない／走っていれば止める。
-        // lastTile は消さない — ⌘↑ の最大化復元が同じ記録を使う。
+        // lastTile は消さない — 再タイル時の prevFrame 守り（apply）が同じ記録を使う。
         guard settings.tilingDragRestoreEnabled else {
             DiagLog.log("drag: 設定 off — アームしない")
             stopDragWatch()
@@ -246,7 +224,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
     /// 確定後に位置が据わったら（ドロップ）位置・サイズ一括のフル復元で締める。
     private func watchDrag() {
         // 監視中に設定ウィンドウでチェック off → 次回ティック（0.1s 以内）で停止。
-        // lastTile は ⌘↑ 復元に残すので forgetTile はしない。
+        // lastTile はここで消さない — 次回の apply で上書きされる。
         guard settings.tilingDragRestoreEnabled else {
             stopDragWatch()
             return
@@ -380,7 +358,7 @@ final class TilingCenter: Utility, @unchecked Sendable {
         }
     }
 
-    /// 監視タイマーだけ止める（lastTile は残す — チェック off でも ⌘↑ 復元は生かす）。
+    /// 監視タイマーだけ止める（lastTile は apply の prevFrame 守りが使うので消さない）。
     private func stopDragWatch() {
         dragWatchTimer?.invalidate()
         dragWatchTimer = nil

@@ -18,7 +18,8 @@ enum TilingShortcuts {
     /// ホットキーの動作種別（登録ループから here dispatch）。
     enum Kind: Equatable {
         case tile(Tile)
-        case toggleMaximize
+        /// 今いる画面の最大化を冪等適用（⌘↑ 再押下でも最大化のまま。復元キーは無し — M19 追記）
+        case maximize
     }
 
     /// 1 キー分。id は保存・HotKeyCenter 共通の安定識別子（表示名が変わっても変えない）。
@@ -40,8 +41,8 @@ enum TilingShortcuts {
                 keyCode: UInt32(kVK_LeftArrow), mods: UInt32(cmdKey), display: "⌘←", kind: .tile(.leftHalf)),
         Binding(id: "tile-right", label: "右半分",
                 keyCode: UInt32(kVK_RightArrow), mods: UInt32(cmdKey), display: "⌘→", kind: .tile(.rightHalf)),
-        Binding(id: "tile-max", label: "最大化 ↔ 復元",
-                keyCode: UInt32(kVK_UpArrow), mods: UInt32(cmdKey), display: "⌘↑", kind: .toggleMaximize),
+        Binding(id: "tile-max", label: "最大化",
+                keyCode: UInt32(kVK_UpArrow), mods: UInt32(cmdKey), display: "⌘↑", kind: .maximize),
         Binding(id: "tile-top-left", label: "左上 1/4",
                 keyCode: UInt32(kVK_LeftArrow), mods: UInt32(cmdKey | controlKey), display: "⌘⌃←", kind: .tile(.topLeft)),
         Binding(id: "tile-top-right", label: "右上 1/4",
@@ -254,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .tile(let tile):
             let grid = tileGrid(tile)
             return tileDiagram(tile.unit, cols: grid.cols, rows: grid.rows)
-        case .toggleMaximize:
+        case .maximize:
             return tileDiagram(Tile.maximized.unit, cols: 1, rows: 1)
         }
     }
@@ -321,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func fireTiling(_ kind: TilingShortcuts.Kind) {
         switch kind {
         case .tile(let tile): tiling.apply(tile)
-        case .toggleMaximize: tiling.toggleMaximize()
+        case .maximize: tiling.apply(.maximized)  // 冪等適用。最大化中に再押下しても同じ枠を再 set するだけ
         }
     }
 
