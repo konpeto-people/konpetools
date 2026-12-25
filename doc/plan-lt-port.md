@@ -65,6 +65,6 @@
 - **フロントの動作変更は本フェーズ禁止**: LT-System と等価な成果物をそのまま載せるのが目的。
   UI の手当ては同居完了後
 - **サーバ実装（NWListener か・SSE・ポート・ファイアウォール許可・QR・Core/shell 切り分け）はスコープ外**。
-  → **作成済み**: `doc/plan-presentation-server.md`（M20・D-17/D-18）。LT-System `doc/plan-swift-menubar.md`（P23）をサーバ仕様の正としてマッピング済み
+  → **作成済み**: `doc/plan-presentation-server.md`（M21・D-17/D-18）。LT-System `doc/plan-swift-menubar.md`（P23）をサーバ仕様の正としてマッピング済み
 - 成果物コミットは minified JS の diff が読めない: `SOURCE.txt` の SHA で LT-System 側ソースを見る前提。
   レビュー対象にしない（`*.js linguist-generated` 等は必要になったら）

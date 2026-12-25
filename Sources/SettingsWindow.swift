@@ -6,7 +6,7 @@ import KonpeToolsCore
 /// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）、
 /// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 14 行）、
 /// 「メニューバー表示」（バッテリー残量チェック・M12）、
-/// 「プレゼンツール」（サーバ設定・M20・D-18。次回起動反映）、
+/// 「プレゼンツール」（サーバ設定・M21・D-18。次回起動反映）、
 /// 「ヘルプ」（メニューバーから移設した情報表示・ユーザー指示 2026-12-19）。
 /// 値は変更即保存・即反映（OK ボタン方式にしない — 甜品は軽く）。
 /// 反映の口は AppDelegate がクロージャで渡す（モジュール同士 direct 結線を避ける）。
@@ -49,7 +49,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let debugLogCheck = NSButton(checkboxWithTitle: "デバッグログを書く（diag.log）", target: nil, action: nil)
     /// バッテリー残量のメニューバー表示チェック（M12・ユーザー指示 2026-12-20）。
     private let batteryMenuBarCheck = NSButton(checkboxWithTitle: "バッテリー残量", target: nil, action: nil)
-    /// プレゼンツール（M20・D-18）。すべて**次回起動時に反映**（ポートは稼働中に動かさない）
+    /// プレゼンツール（M21・D-18）。すべて**次回起動時に反映**（ポートは稼働中に動かさない）
     private let presPortField = NSTextField()
     private let presPortStepper = NSStepper()
     private let presBaseField = NSTextField()
@@ -107,7 +107,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let menuBarTab = NSTabViewItem(identifier: "menubar")
         menuBarTab.label = "メニューバー表示"
         menuBarTab.view = menuBarContent()
-        // 「プレゼンツール」タブ: サーバの設定（M20・D-18「オプションは全部設定ウィンドウ」）。
+        // 「プレゼンツール」タブ: サーバの設定（M21・D-18「オプションは全部設定ウィンドウ」）。
         let presentationTab = NSTabViewItem(identifier: "presentation")
         presentationTab.label = "プレゼンツール"
         presentationTab.view = presentationContent()
@@ -327,7 +327,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return container(with: stack)
     }
 
-    /// タブ「プレゼンツール」（M20・D-18）。ポート・base URL・autosave・自動 open。
+    /// タブ「プレゼンツール」（M21・D-18）。ポート・base URL・autosave・自動 open。
     /// **すべて次回起動時に反映**（ポートは稼働中に移設しない。QR を配り直している最中に
     /// 土台を動かさないためで、停止→起動の 2 操作で足りる）。保存先パスは
     /// `PresentationDefaults.autosaveRelativePath` 固定（散在リテラル化と見間違い防止）
@@ -489,7 +489,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// 「ドラッグ時に元のウインドウサイズに戻す」切替（M10）。書き込みのみで、
     /// 反映は `TilingCenter` 側の読み取り（次のタイル／監視中なら 0.1s 以内）で済む。
-    // MARK: プレゼンツール（M20）。次回起動反映なので onXxxChange 結線は無し（読むのは起動時のみ）
+    // MARK: プレゼンツール（M21）。次回起動反映なので onXxxChange 結線は無し（読むのは起動時のみ）
 
     /// Enter / フォーカスアウトでポート確定（clamp 結果を戻す）。0 や特権ポートは入れない
     @objc private func presPortChanged() {

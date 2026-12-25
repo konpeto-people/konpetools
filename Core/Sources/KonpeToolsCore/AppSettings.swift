@@ -110,7 +110,7 @@ public struct AppSettings: @unchecked Sendable {
         nonmutating set { defaults.set(newValue, forKey: Key.batteryMenuBarEnabled) }
     }
 
-    // MARK: - プレゼンツール（M20・D-18。設定は次回起動時に効く）
+    // MARK: - プレゼンツール（M21・D-18。設定は次回起動時に効く）
 
     /// リッスンポート。既定 `PresentationDefaults.port`（8787）。`PresentationDefaults.portRange` に clamp。
     public var presentationPort: Int {
@@ -221,7 +221,7 @@ extension AppSettings {
     /// バッテリー稼働時間メニューバー表示の既定値（M12）。甜品として既定 ON。
     public static let defaultBatteryMenuBarEnabled = true
 
-    /// プレゼンツール メニュー起動時の司会画面自動 open の既定値（M20・D-18）。
+    /// プレゼンツール メニュー起動時の司会画面自動 open の既定値（M21・D-18）。
     public static let defaultPresentationAutoOpenHost = true
 
     /// バッテリー表示のフォールバックポーリング間隔（秒、M12/M14）。主経路は IOPS 通知だが、

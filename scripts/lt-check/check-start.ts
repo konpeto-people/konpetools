@@ -1,6 +1,6 @@
 /**
  * 起動の検査（表示・終了・設定。API は `check-api.sh` が見る）。
- * LT-System `scripts/check-start.ts` の M20 書き換え版（plan-presentation-server.md P-D）。
+ * LT-System `scripts/check-start.ts` の M21 書き換え版（plan-presentation-server.md P-D）。
  * **検査対象は `KonpeTools --lt-serve`**（`KONPE_BIN` env で差し替え可）。
  * 元の仕様は LT-System `doc/plan-start-script.md`。対象は実在した失敗の回帰:
  *   1. SIGINT で export が 1 個、**壊れずに**書けている（async 書き込みだと消えていた）

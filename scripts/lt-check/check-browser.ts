@@ -1,6 +1,6 @@
 /**
  * headless Chrome を CDP で動かして司会画面の UI を実測する検査（LT-System `check-browser.ts` の
- * M20 移植。**検査対象は KonpeTools の Swift サーバ**）。
+ * M21 移植。**検査対象は KonpeTools の Swift サーバ**）。
  * ★エージェント用シェルでは Chrome が起動しない（`caffeinate` のアサーションと同じ制約）ため、
  * **Terminal.app で実行して緑を確認するまで信用しないこと**（`doc/kb-signing-tcc.md` と同じ世界）。
  *
