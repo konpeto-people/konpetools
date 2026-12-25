@@ -244,7 +244,7 @@ banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参�
 - **banner の由来ラベル偽表示（実測→修正）**: env 空で設定値にフォールバックしたときも
   `← 環境変数 の PUBLIC_BASE_URL` と表示していた（トラブル時のにせ原因になる）。
   `resolveBase` に `origin` を渡して「設定タブの base URL」を表示するようにした
-- **check-start の一時揺れ**: 1 回だけ 45/4 を観測（SIGINT 待ち合わせの时序とみられる）。
+- **check-start の一時揺れ**: 1 回だけ 45/4 を観測（SIGINT 待ち合わせのタイミングとみられる）。
   再実行で 49/0 に戻る。同じ形が頻発するなら SIGINT 後の待ちを待つ対象付きに変える
 - **資源実測（idle / SSE 30 本・各 5 分・正式 build 品 `--lt-serve`・5 秒間隔サンプリング）**:
   idle RSS 10,080KB・CPU 合計 60ms・スレッド 4。SSE 30 接続で RSS +0.8MB
@@ -287,7 +287,7 @@ banner に funnel URL。public 経路で healthz `ok konpetools (swift)`・参�
   書き込みだけでなく **`autosaveJSON()`・メニュー表示のセッション読み**にも必要
   （CoW String をメインで読んでいては競合 crash がありうる）。`snapshotSync`（有界な queue.sync）と
   funnel 状態のロックで閉じた。`queue.sync` のデッドロック点検は「キューがメインを待たない」確認
-- **検査の偽陽性は「測っていない绿」**: 外部 `timeout` コマンドは macOS 素の環境に無い。
+- **検査の偽陽性は「測っていない緑」**: 外部 `timeout` コマンドは macOS 素の環境に無い。
   不在時 curl は走らず `grep -c` が空に 0 を返し**期待値 0 と一致して素通り**した（check-api の
   SSE 圧縮検査）。curl 内蔵 `--max-time` を使う。同じ類で、LOG の前回残骸は古いトークンで
   全検査 404 の謎全崩れになるので preflight（healthz + LOG トークン実効性）で止める

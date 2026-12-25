@@ -15,9 +15,9 @@ M0 足場で実測した制約と落とし穴。コマンドの正は README と
 - 付随して `-derivedDataPath` は `-scheme` 必須のフラグ
   （`-target` と併用すると `The flag -scheme ... is required` エラー）
 
-## -derivedDataPath build の产物パス
+## -derivedDataPath build の成果物パス
 
-- 产物は `build/Build/Products/Debug/KonpeTools.app`（`build/Debug/` ではない）。
+- 成果物は `build/Build/Products/Debug/KonpeTools.app`（`build/Debug/` ではない）。
   `build/Debug/` に来るのは SYMROOT 既定（`-derivedDataPath` なしの `-target` ビルド）のときだけ
 - `-target` 失敗後の残骸が `build/Debug/` に残り二重の .app になる。
   パスで紛らわしいので検証前に `rm -rf build` してクリーンで回すこと

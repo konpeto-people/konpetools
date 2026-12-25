@@ -21,7 +21,7 @@ EADDRINUSE の `.failed` が代入前に server.queue で発火すると callbac
    後の `.failed` は従来どおり `onListenFailure` 保険が拾う）。2s 無応答は通す
    （実測 EADDRINUSE は ~100ms 以内で着く。待ちすぎない／ハングしない）。
    初回エラーの受け渡しは queue 書き→main 読みなので signal の happens-after を使う
-   （`@unchecked Sendable` の小箱 1 個。レビュー#4 の単一所有者原則に违わない）
+   （`@unchecked Sendable` の小箱 1 個。レビュー#4 の単一所有者原則に違わない）
 2. `PresentationRuntime.start()`: 代入順序を直す — **`srv.onListenFailure` を `srv.start()` の前**に
    代入（`.waiting`→遅れて `.failed` の経路でも callback が存在する状態にする）。
    `server = srv` は成功後（従来どおり）。同期 throw は既存の catch が
@@ -37,7 +37,7 @@ EADDRINUSE の `.failed` が代入前に server.queue で発火すると callbac
    `check-api.sh`（既存挙動不変の確認）/ 破棄用 harness で GUI 手順再現の再走
 6. 知見: `doc/kb-presentation.md` へ §14（NWListener は bind 失敗を throw しない／
    初回状態を待つ until 同期化・harness の作り方・`-presentationPort` argument domain が
-   String 進入で `as? Int` 失败する副次落とし穴）
+   String 進入で `as? Int` 失敗する副次落とし穴）
 
 ## 完了条件
 

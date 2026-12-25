@@ -70,7 +70,7 @@
   → ユーザー承認のもと方針変更: 「最大容量」行は `system_profiler SPPowerDataType -json`
   の表示値そのものを優先（起動時 + 10 分・`defaultBatteryHealthRefreshInterval`。
   取得失敗中は registry 割算値で繋ぐ）。上の「±1% ずれ」リスクは解消、代わりに
-  SP のキー名非公開リスクを宽容マッチで吸収（ponytail コメント箇所）
+  SP のキー名非公開リスクを容容マッチで吸収（ponytail コメント箇所）
 
 ## 追記 2（M14・⚡ ラグ改善。M13 完了後のユーザー指摘 2026-12-20）
 
