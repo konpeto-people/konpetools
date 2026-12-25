@@ -8,12 +8,35 @@ plugins {
 
 kotlin {
     macosArm64 {
+        // cinterop（P1-B デモ①）: Carbon HIToolbox は K/N 同梱 platform に無いため .def を起こす。
+        // タスク名は `cinteropCarbon<Compilation>`（既定で macosArm64Main  compilation に紐づく）。
+        compilations.getByName("main").cinterops.create("carbon") {
+            defFile(project.file("src/nativeInterop/cinterop/carbon.def"))
+            // 生成 package は .def 側で platform.carbon。ここでは追加の compilerOpts は不要
+            //（Carbon.h 系は SDK sysroot から引ける）。
+        }
         binaries {
             // P0 足場: link 検証用のスタブ実行ファイル。B は ①Carbon ②AX ③IOKit ④socket
             // の 4 デモを別名 executable として追加する（例: `executable("bindHotKeyDemo") { ... }`）。
             // 注意: K/N 2.4 で binaryOption("entryPoint") は廃止。Executable.entryPoint（`-e` 相当）で指定。
             executable("konpeBindDemo") {
                 entryPoint = "app.konpeto.konpetools.bind.demo.main"
+            }
+            // ④ BSD socket HTTP/1.1 エコー（platform.posix のみ・cinterop 不要）
+            executable("bindHttpDemo") {
+                entryPoint = "app.konpeto.konpetools.bind.httpdemo.main"
+            }
+            // ③ IOKit 電源情報（platform.IOKit 同梱・cinterop 不要）
+            executable("bindPsDemo") {
+                entryPoint = "app.konpeto.konpetools.bind.psdemo.main"
+            }
+            // ② Accessibility focused window（platform.ApplicationServices 同梱）
+            executable("bindAxDemo") {
+                entryPoint = "app.konpeto.konpetools.bind.axdemo.main"
+            }
+            // ① Carbon ホットキー（bind-cinterop-carbon・唯一の自作 .def）
+            executable("bindHotKeyDemo") {
+                entryPoint = "app.konpeto.konpetools.bind.hotkeydemo.main"
             }
         }
     }

@@ -1,0 +1,13 @@
+# cinterop 定義: Carbon HIToolbox のグローバルホットキー / カーボンイベント群。
+# （plan-kotlin-native-migration P1-B デモ①・所有: エージェント B）
+#
+# 選定メモ（SDK 実測: /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk）:
+# - K/N 同梱 platform に Carbon は**無い**（platform.Carbon 不在を klib 一覧で確認）。
+#   RegisterEventHotKey / InstallEventHandler / GetEventParameter は
+#   HIToolbox.framework の CarbonEvents.h / CarbonEventsCore.h / Events.h にある。
+# - CarbonEvents.h はサブフレームワーク HIToolbox の中にあり、`<HIToolbox/...>` は
+#   cinterop の clang ではデフォルト検索経路に無い（実測: file not found）。
+#   umbrella `Carbon/Carbon.h` 起点ならフレームワーク文脈からサブヘッダが解決できる。
+package = platform.carbon
+headers = Carbon/Carbon.h
+linkerOpts = -framework Carbon

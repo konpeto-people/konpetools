@@ -87,3 +87,28 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
 - Gradle daemon / `~/.gradle` キャッシュ / `~/.konan` klib cache はプロセス間ロックで待つだけだが、
   link 待ちが伸びる。**並列エージェントは `--no-daemon` + 自分の `:<mod>:` タスクのみ**（plan の鉄則）
 - git は司会がコミットする（エージェントは `git add`/`commit` しない — index.lock 競合と混在コミット防止）
+
+## 7. cinterop / platform interop の陷阱（P1-B・2026-12-25）
+
+出典: `Kmp/bind/P1-REPORT.md`（実測ログ・demo スクリプト全文あり）。P2 のシステム機能移植はここを前提に読む。
+
+- **同梱 platform を先に疑え**: K/N 2.4.21 同梱 klib に `platform.ApplicationServices`（AX 一式）・
+  `platform.IOKit`（IOPS 一式）・`platform.CoreGraphics` などが**既に生成済み**。
+  P1-B の 4 デモで自作 .def が必要だったのは **Carbon のみ**。存在確認は
+  `strings ~/.konan/kotlin-native-prebuilt-*/klib/platform/macos_arm64/org.jetbrains.kotlin.native.platform.<X>/default/linkdata/*/*.knm | grep <symbol>`
+- サブフレームワークヘッダ（`HIToolbox/...`）は cinterop に通らない。umbrella（`Carbon/Carbon.h`）起点で解決
+- **CFRelease/CFRetain/CFGetTypeID は生成されない**（CFTypeRef の RC はランタイム自動）。
+  CF 辞書読みは toll-free bridging cast（`CFDictionaryRef as? NSDictionary`）が最速安全。
+  `CFSTR` 系定数は Kotlin `String` に畳まれるので、CFStringRef 引数には `CFStringCreateWithCString` で明示変換
+- `staticCFunction` はコールバック引数の `const void*` が `CPointer<out CPointed>?`（通常関数の out 側は `CValuesRef<*>?`）。
+  シグネチャ 1 個のズレは `C function signature element mismatch` で黙殺される。キャプチャ不可 → 状態は file-scope `AtomicInt`
+- pass-by-value C 構造体は `cValue<T> {}`（`EventHotKeyID` 等）。alloc 実体をそのまま渡せない
+- マクロ関数（`htons` 等）は生成されない。`kotlinx.cinterop` の `ptr/value/refTo/plus` は個別 import 必須
+- kexe の stdout はリダイレクト時ブロックバッファ → サーバ系デモは `fflush(null)` 必須
+- `NSWorkspace.runningApplications` は AppKit interop に無い（生成漏れ相当）→
+  `NSRunningApplication.runningApplicationsWithBundleIdentifier` を使う
+- resident size 計測口: `platform.osx.proc_pidinfo(PROC_PIDTASKINFO)` の `pti_resident_size`。
+  `GC.collect()` は `@OptIn(NativeRuntimeApi::class)`。リーク検査は「GC 暖機 → ループ → GC → 計測」
+- **未署名 kexe では TCC 権限（アクセシビリティ等）は取れない**（bundle ID+署名 ID 紐付け・kb-signing-tcc と同じ壁）。
+  AX/ホットキー系の実機検証はターミナル経由許可か、P3 の .app バンドル（`kn-bundle.sh`）でやる
+- BSD socket: macOS は切断先 send で SIGPIPE 死 → `SO_NOSIGPIPE` + `SO_RCVTIMEO` を各 fd に
