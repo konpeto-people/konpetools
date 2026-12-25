@@ -18,6 +18,8 @@ public struct UnitRect: Equatable, Sendable {
 public enum Tile: Equatable, Sendable, CaseIterable {
     case leftHalf, rightHalf
     case topLeft, topRight, bottomLeft, bottomRight
+    /// 使用領域いっぱい。⌘↑（id `tile-max`）はこれの冪等適用 — 最大化中の再押下でも同じ枠を
+    /// 再 set するだけで最大化のまま（復元経路は M19 で廃止・kb-window-tiling）
     case maximized
     case leftThird, centerThird, rightThird
     case leftTwoThirds, rightTwoThirds
@@ -76,11 +78,6 @@ public enum Tiling {
     /// どのタイル位置にもいるか（最大化含む）。「今の枠はタイル由来で、浮元に戻る余地があるか」の判定に使う。
     public static func isTiled(_ window: UnitRect) -> Bool {
         Tile.allCases.contains { matches(window, $0) }
-    }
-
-    /// 最大化中か（≈使用領域いっぱい）。最大化↔復元トグルの判定に使う。
-    public static func isMaximized(_ window: UnitRect, tolerance: Double = tolerance) -> Bool {
-        matches(window, .maximized, tolerance: tolerance)
     }
 
     // MARK: - 半分タイルの画面間巡回（⌘←/→ 連打。ユーザー指定 2026-12-19）
