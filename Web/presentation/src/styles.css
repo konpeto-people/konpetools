@@ -1,0 +1,1243 @@
+/* 配色はここだけに集約する。白背景版は `html.light` を 1 枚被せるだけで済ませる（`src/theme.ts`） */
+:root {
+  --bg: #0d0f12;
+  --fg: #f5f7fa;
+  --dim: #8b94a3;
+  --accent: #ffd166;
+  --on-accent: #1a1a1a; /* accent の上に置く文字。dark は黄背景なので黒 */
+  --surface: #12161c; /* ひと段明るい面（入力欄・カード） */
+  --question: #7ee0c0;
+  --error: #ff9b9b;
+  --line: #262b33;
+  --shadow: 0 2px 8px rgb(0 0 0 / 85%); /* 弾幕の縁取り。白背景では不要 */
+  --sel: rgb(255 209 102 / 14%); /* 司会一覧のカーソル行 */
+  --onair-bg: rgb(255 209 102 / 22%);
+  --fresh: rgb(126 224 192 / 30%); /* 新着行が短く光る */
+  --warn: #ff8a5c;
+  color-scheme: dark; /* スクロールバーと入力欄を OS に任せる */
+  --font: -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP",
+    "Yu Gothic", sans-serif; /* web font を読まない（Funnel の band 制限 + 会場の低速回線） */
+}
+
+/* 明るい会場・映写機向け。`?light` を 1 回付けるか、画面で `L` を押すと切り替わる */
+html.light {
+  --bg: #f7f8fa;
+  --fg: #10151c;
+  --dim: #59626f;
+  --accent: #b45309; /* 白地で消えない琥珀。淡い黄色は映写機で飛ぶ */
+  --on-accent: #fff;
+  --surface: #fff;
+  --question: #0f766e;
+  --error: #b42318;
+  --line: #d3d9e2;
+  --shadow: none;
+  --sel: rgb(180 83 9 / 10%);
+  --onair-bg: rgb(180 83 9 / 18%);
+  --fresh: rgb(15 118 110 / 18%);
+  --warn: #b42318;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- 上映画面 ---------- */
+
+.screen {
+  height: 100%;
+  display: grid;
+  grid-template-rows: minmax(0, 40fr) minmax(0, 60fr) auto;
+  background: var(--bg);
+}
+
+/* 待機中（QR 全画面）だけ QR 帯を広く取る。開会前は「QR が一番大きなもの」でいい。
+   弾幕レーンは 9 → 7 に減るが、開会前・休憩中は 1 秒 1 件も打たれないので十分
+   （上映中は 40/60 のまま = 毎秒 1.9 件の処理能力を維持する。`doc/kb-danmaku-lanes.md`） */
+.screen.idle-screen {
+  grid-template-rows: minmax(0, 55fr) minmax(0, 45fr) auto;
+}
+
+.idle-screen .onair {
+  padding: 1.25rem 4rem; /* QR 1 枚ぶんの余白でもらう */
+}
+
+.onair {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.4em;
+  padding: 2.5rem 4rem;
+  border-bottom: 2px solid var(--line);
+}
+
+.badge {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--accent);
+}
+
+.badge.question {
+  color: var(--question);
+}
+
+.onair-title {
+  margin: 0;
+  font-size: clamp(2.5rem, 5.2vw, 5.5rem);
+  font-weight: 700;
+  line-height: 1.25;
+  text-wrap: balance;
+  padding-right: 14rem; /* QR と重ねない */
+}
+
+.onair-title.question {
+  font-size: clamp(2rem, 3.6vw, 3.6rem);
+}
+
+/* 議題の補足（plan-display の 32px）。200 字入るので 3 行で切る */
+.onair-detail {
+  margin: 0;
+  padding-right: 14rem; /* QR と重ねない */
+  max-width: 52ch;
+  font-size: clamp(1.15rem, 1.9vw, 2rem);
+  font-weight: 500;
+  line-height: 1.55;
+  color: var(--fg);
+  opacity: 0.78;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 目次を上映中（P19）。**議題や質問の一枚と同じ顔だと「今どれを話しているのか」と間違える**ので、
+   別の顔にする: ① badge を accent 地の pill（=  mode だと分かる）② 一覧を panel で囲む
+   ③ 番号を accent（何を順番に話すかが主役）。番号は `list-style` に振らせる（"1." を焼かない） */
+.badge.toc {
+  width: fit-content;
+  padding: 0.06em 0.6em;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.onair-toc {
+  margin: 0;
+  /* 左は番号ぶん（`list-style` の外側マーカー）。**幅は内容ぴったり + QR ぶん引く** —
+     全幅にすると panel の地が QR の下を走って重なる（`.onair` の padding 位置 = QR の右端） */
+  padding: 0.7em 1.6em 0.7em 2.4em;
+  width: fit-content;
+  max-width: calc(100% - 12rem); /* QR 11rem + 余白 1rem */
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--surface);
+  font-size: clamp(1.3rem, 2.4vw, 2.6rem);
+  font-weight: 600;
+  line-height: 1.7;
+  min-height: 0; /* `.onair`（flex column）で縮むために要る。無いと帯を越えてはみ出す */
+  overflow-y: auto;
+  scrollbar-width: none; /* 大型スクリーンにスクロールバーを出さない */
+}
+
+.onair-toc li::marker {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 目次は「今どこにいるか」の一枚。共有レイヤーを出さない（`Display.tsx`）ぶん帯を広げる。
+   弾幕は 45% で足りる（待機中と同じ。レーンは読み込み時の高さから決まり組み直らない） */
+.screen.toc-screen {
+  grid-template-rows: minmax(0, 55fr) minmax(0, 45fr) auto;
+}
+
+.qr {
+  position: absolute;
+  top: 2.5rem;
+  right: 4rem;
+  width: 11rem;
+  background: #fff; /* QR は白地じゃないと読めない */
+  padding: 0.5rem;
+  border-radius: 0.5rem;
+}
+
+.idle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  /* .onair（40% 帯）いっぱいに広げる。**min-height:0 が無いと flex が縮まず**、
+     QR が帯の高さを越えて上にはみ出し、画面上端で切れていた（実測） */
+  flex: 1;
+  min-height: 0;
+}
+
+.qr.huge {
+  position: static;
+  /* 幅を vh で決めると帯の高さ（=画面の40% − padding − 注記）を知らないので必ず越える。
+     **高さを帯から受け取って幅を 1:1 で返す**方向にすると、どんな窓でも絶対に切れない */
+  flex: 1 1 0;
+  min-height: 0;
+  width: auto;
+  aspect-ratio: 1;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.idle-note {
+  margin: 0;
+  font-size: 1.75rem;
+  color: var(--dim);
+  flex: none; /* 縮められると「QR が大きく見える」より先にここが潰れる */
+}
+
+.danmaku-area {
+  position: relative;
+  overflow: hidden;
+}
+
+/* 共有映像（P11）。**弾幕 band の中央に大きく**置き、弾幕は上から流れ続ける。
+   `.danmaku-area` の absolute 子にして、`.danmaku-stage`（z-index: 2）に常に上で流れている
+   もらう。帯の高さを変えてもレーンは読み込み時に決まったまま組み直らない（`kb-danmaku-lanes.md`）。
+   共有中の大きさ・位置の調整は下の `.screen.sharing` */
+.share-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+  padding: 1rem 2rem;
+}
+
+.share-video {
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: #000;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  box-shadow: 0 1rem 3rem rgb(0 0 0 / 55%);
+}
+
+/* 接続中に黒い枠を出さない（「映ってるのか？」を聞かせない）。文字だけをそっと出す */
+.share-layer.connecting .share-video {
+  visibility: hidden;
+}
+
+/* 接続中・止まった、の**ときだけ**出る（live のあいだは映像だけを見せる）。
+   映像の高さを削らないように overlay（映像のしたに掛かる） */
+.share-caption {
+  position: absolute;
+  bottom: 0.9rem;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 0.3em 0.9em;
+  border-radius: 0.6rem;
+  font-size: 1.05rem;
+  background: var(--bg); /* 白背景テーマでも読めるように pill にする */
+  color: var(--fg);
+  opacity: 0.92;
+}
+
+.share-layer.error .share-caption {
+  color: var(--warn);
+}
+
+/* --- 共有中は映像が主役（`.sharing`）。`doc/kb-host-screen.md` §10 ------------------
+   議題帯を詰めて hr を上げ、そのぶんを映像に渡す。grid の**比率だけ**組み替えているので
+   弾幕のレーンは壊れない（レーンは読み込み時の高さから 56px 刻みで決まり、band が伸びても
+   位置はそのまま。10 レーン上限なので 1080p では本番と同じ本数を保てる）。
+   「待機中（QR 全画面）」より後に置く = 両方付いたときは共有が勝つ */
+.screen.sharing {
+  grid-template-rows: minmax(0, 20fr) minmax(0, 80fr) auto;
+}
+
+/* 細い帯に収まるだけ小さくする。はみ出すと hr を跨いで映像側に乗り出す */
+.screen.sharing .onair {
+  padding: 0.9rem 4rem;
+  gap: 0.15em;
+}
+
+.screen.sharing .badge {
+  font-size: 0.95rem;
+}
+
+.screen.sharing .onair-title {
+  font-size: clamp(1.5rem, 2.6vw, 2.5rem);
+}
+
+.screen.sharing .onair-detail {
+  font-size: clamp(0.9rem, 1.15vw, 1.1rem);
+  -webkit-line-clamp: 2;
+}
+
+/* ★QR は**映像より上に浮かせる**（`.onair` には z-index が無いので、そのままでは
+   映像 z-index: 1 に埋もれて読めなくなる）。弾幕（z-index: 2）より上にするのは、
+   共有中に入って来る人にとって QR が一番重要だから。白 pill なので何を跨いも読める。
+   これで**右の余白を映像に返せる**（重なっても QR は死なない） */
+.screen.sharing .qr:not(.huge) {
+  top: 0.6rem;
+  z-index: 3;
+}
+
+/* ★映像を帯いっぱい広げる。右だけ 6rem 残して中心を少し左に寄せる — 16:9 の映像は
+   **高さで幅が決まる**ので、この残り方は実寸に効かない（帯が伸びたぶんだけ大きい）。
+   1080p では QR の下端 186px が映像の上端 215px より上にあり、そもそも触れない。
+   窓が細くて被るとき（1280×700 だと角の 21×53px だけ）も上の z-index で QR が前に出る */
+.screen.sharing .share-layer {
+  padding: 0.4rem 6rem 0.4rem 1rem;
+}
+
+.danmaku-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 2; /* ★弾幕は共有映像の上を流す（共有で弾幕が消えるのはこのシステムの目的に反する） */
+}
+
+.danmaku-item {
+  position: absolute;
+  left: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  white-space: pre;
+  font-size: 2.125rem; /* 34px。プロジェクタだと細字は消える */
+  font-weight: 700;
+  color: var(--fg);
+  text-shadow: var(--shadow);
+  will-change: transform;
+  contain: layout paint style;
+  animation-name: fly;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.danmaku-nick {
+  font-size: 0.68em;
+  font-weight: 500;
+  color: var(--dim);
+}
+
+/* 拍手（P12）。**サイズも書式もコメントと同じ**で色だけ accent。縦の寄せ方だけ違う
+   （コメントは 56px のレーン、拍手は 17px 刻み → 縦位置が 37 通り）。`CLAP_ROW_H` / `CLAP_H`
+   とこの 34px は揃える。→ `doc/plan-applause.md` §4.1 */
+.danmaku-item[data-clap] {
+  color: var(--accent);
+  line-height: 1; /* 箱の高さを 34px きっちり＝`CLAP_H` とそろえる（下端ではみ出さないため） */
+}
+
+@keyframes fly {
+  to {
+    transform: translateX(var(--travel, -100vw));
+  }
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.6rem 4rem;
+  font-size: 1rem;
+  color: var(--dim);
+  border-top: 1px solid var(--line);
+}
+
+.dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: #5cd685;
+}
+
+.dot.down {
+  background: #ff6b6b;
+  animation: blink 1s steps(2) infinite;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+/* ---------- 参加者画面 ---------- */
+
+.pad {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem calc(1.25rem + env(safe-area-inset-bottom));
+}
+
+/* 上部の枠付きカードは廃止した（2026-11-05）。議題名をでかく出すと画面からの
+   挨拶に読めるし、なにより入力欄が下へ押される。情報は下の `.pad-foot` 1 行に寄せる */
+
+.pad-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.pad-input {
+  width: 100%;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--fg);
+  /* 16px 未満だと iOS が入力時に自動ズームする */
+  font: inherit;
+  font-size: 1.0625rem;
+  resize: none;
+}
+
+.pad-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pad-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.count {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9375rem;
+  color: var(--dim);
+}
+
+.count.full {
+  color: var(--accent);
+}
+
+.mode {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  overflow: hidden;
+}
+
+.mode button {
+  padding: 0.5rem 0.9rem;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 0.9375rem;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.mode button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+}
+
+.nick-label {
+  font-size: 0.9375rem;
+  color: var(--dim);
+}
+
+.pad-nick {
+  flex: 1;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 1.0625rem;
+  text-align: right;
+}
+
+.pad-send {
+  padding: 1rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 1.125rem;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.pad-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 参加者画面のフッター。送信状態と「いま何について書いているか」をここ 1 行に寄せる。
+   `margin-top: auto` で画面下に固定（短い内容でも居場所が変わらない） */
+.pad-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  min-height: 1.4em;
+  margin: auto 0 0;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.8125rem;
+  color: var(--dim);
+}
+
+.pad-onair {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pad-sent {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.error {
+  color: var(--error);
+  font-weight: 600; /* 13px でも「エラーだと分かる」ように */
+}
+
+.stale {
+  margin: 4rem 1rem;
+  font-size: 1.125rem;
+  line-height: 1.8;
+  text-align: center;
+}
+
+/* ---------- 司会画面 ---------- */
+
+.host {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.host-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.host-onair {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  font-size: 1.0625rem;
+}
+
+.host-onair strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.idle-tag {
+  color: var(--dim);
+}
+
+.host-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.host-conn {
+  font-size: 0.85rem;
+  color: var(--dim);
+}
+
+/* 共有している間だけヘッダに出す標識（押した直後に「効いたか」が分からない状態を作らない） */
+.share-tag {
+  font-size: 0.85rem;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.share-bad {
+  color: var(--warn);
+}
+
+.host-panes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-height: 0;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+}
+
+.pane:last-child {
+  border-right: 0;
+}
+
+.pane h2 {
+  margin: 0;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+  border-bottom: 1px solid var(--line);
+}
+
+/* 議題ペインの見出し行（P19: `目次を上映` を同じ行に載せる）。区切り線は**行側**が持つ —
+   h2 にも残ると線が 2 本並ぶ。他の 2 ペインは `.pane h2` のまま（見出しにボタンが無い） */
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-right: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.pane-head h2 {
+  flex: 1;
+  border-bottom: 0;
+}
+
+/* 待機中文面の入力（P21）。「目次を上映」の右に収まる小ぶりな入力。
+   `.host-add input` と同じ見た目で、見出し行の `gap` に寄せるため padding を落とす。
+   狭い窓（`h2` が畳まる）でも縮むよう `flex` で幅を受け取る */
+.note-input {
+  flex: 1 1 5rem;
+  min-width: 0;
+  max-width: 16rem;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.note-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 件数の badge（3 ペインの見出し 3 個 + 狭い窓のタブ 3 個 = 同じ `.n`）。数字だけを置くと
+   ラベルの続きに読めるので、pill にして「いま何件あるか」だと分ける。
+   色は `--surface` + `--fg` で持ち、テーマ増や accent は増やさない（onair と主役を争わない）。
+   `em` 指定なのは見出し 0.78rem とタブ 0.9375rem の両方に寄せるため（`doc/plan-host-responsive.md` §7） */
+.n {
+  display: inline-block;
+  min-width: 1.6em; /* 2 → 3 桁でも隣が揺れない。`tabular-nums` と併用 */
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.82em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pane-empty {
+  margin: 1rem 0.7rem;
+  font-size: 0.9rem;
+  color: var(--dim);
+}
+
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  outline: none;
+}
+
+.rows:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.row.quiet {
+  cursor: default;
+}
+
+.row.sel {
+  background: var(--sel);
+}
+
+/* **`is-` を付ける**: `onair` だと上映画面の `.onair`（flex column）が司会一覧の行にも効いて、
+   「上映中」の行だけが縦積みに潰れていた（`.row` は `flex-direction` を明示していないので
+   初期値の `row` は宣言に負ける）。`.row.is-hidden` と同じ書き方 */
+.row.is-onair {
+  background: var(--onair-bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.row.is-hidden .row-text {
+  opacity: 0.45;
+}
+
+.row-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.95rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.row-sub {
+  display: block;
+  margin-top: 0.1rem;
+  font-style: normal;
+  font-size: 0.75rem;
+  color: var(--dim);
+}
+
+/* 新着だけ 1 回光る。CSS animation なので JS のタイマーは要らない */
+.fresh {
+  animation: flash 2s ease-out 1;
+}
+
+@keyframes flash {
+  from {
+    background: var(--fresh);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  border-radius: 0.45rem;
+  padding: 0.3rem 0.55rem;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  border-color: var(--dim);
+}
+
+.btn.mini {
+  font-size: 0.75rem;
+  padding: 0.15rem 0.4rem;
+}
+
+.btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  font-weight: 700;
+}
+
+.btn.warn {
+  border-color: var(--warn);
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 拍手ボタン（P12）だけ。長押ししてドラッグすると一覧のテキストが選択されて画面が汚れる。
+   司会画面にテキストを選択する用事は無いので、このボタンでは選ばせない */
+.btn.clap {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+kbd {
+  font: inherit;
+  font-size: 0.72em;
+  padding: 0 0.3em;
+  border: 1px solid var(--line);
+  border-radius: 0.25em;
+  color: var(--dim);
+}
+
+.host-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem 0.6rem;
+  border-top: 1px solid var(--line);
+}
+
+.host-add input {
+  flex: 1 1 7rem;
+  min-width: 0;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.host-add input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.host-foot {
+  display: flex;
+  align-items: center;
+  min-height: 2rem;
+  margin: 0;
+  padding: 0.4rem 1rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.85rem;
+}
+
+.hint {
+  color: var(--dim);
+}
+
+.foot-x {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--error);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+/* ---------- 司会画面: 狭い窓（スマホ）-------------------------------------
+   広い窓の見た目を 1 ピクセルも変えないために、**効くのはこの 1 枚の中だけ**。
+   ☰ とタブバーは既定で出さないので、state（`data-menu` / `data-tab`）は何を持っていても
+   広い窓では何も起きない = 狭い窓で開いたまま窓を広げても壊れない。`doc/plan-host-responsive.md` §1 */
+
+.host-burger,
+.host-tabs,
+.host-scrim {
+  display: none;
+}
+
+@media (max-width: 48rem) {
+  .host-top {
+    position: relative; /* ☰ のパネルをヘッダの直下にぶら下げる */
+  }
+
+  .host-onair {
+    flex: 1;
+    /* 折り返し不可にすると「議題」badge + onair タイトル（nowrap）+ `上映をやめる` ボタン（nowrap）の
+       合計 379px がそのままヘッダの min-content になり、320px の窓で画面から溢れた（実測）。
+       タイトルだけが縮むと期待していたが `text-overflow: ellipsis` でも min-content は落ちない */
+    flex-wrap: wrap;
+  }
+
+  /* `flex: 1` した行の中だと「議題」badge まで縮んで 2 行に折れる。縮ませるのはタイトルだけ */
+  .host-onair .badge {
+    flex: none;
+  }
+
+  .host-burger {
+    display: block;
+  }
+
+  /* 切断時だけ ☰ に ⚠（パネルが閉じていると `● 再接続中` が読めないため、§3） */
+  .host-burger.down {
+    border-color: var(--warn);
+    color: var(--warn);
+    font-weight: 700;
+  }
+
+  /* ボタン一覧は ☰ の中に畳む。閉じている間はヘッダの下に出すものがない。
+     幅は画面いっぱい（abspos の shrink-to-fit だと 132px になり、実測で一覧を潰した） */
+  .host-tools {
+    display: none;
+    position: absolute;
+    top: 100%;
+    left: 0.6rem;
+    right: 0.6rem;
+    z-index: 5;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.35rem;
+    max-height: 70vh;
+    overflow-y: auto;
+    overscroll-behavior: contain; /* 端で止まったら背後の一覧をスクロールさせない（モーダルと同じ） */
+    padding: 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 0.6rem;
+    background: var(--surface);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+  }
+
+  .host-top[data-menu] .host-tools {
+    display: flex;
+  }
+
+  /* ☰ のパネルを開いたら**パネルの外を叩くと閉じる**。狭い窓だけの面（既定 `display: none` なので
+     ☰ を開いたまま窓を広げても宙に浮かない — §13 の CSS 決定主義）。パネルは `left/right` で
+     画面いっぱいなので、残る余白はしたの一帯＝そこがそのまま「閉じる」面になる */
+  .host-top[data-menu] .host-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1; /* パネル（5）より下 */
+    background: rgb(0 0 0 / 35%); /* 閉じられる余白だと分かるようにわずかに落とす */
+  }
+
+  /* ヘッダ自前の部品は scrim より上（☰ をもう 1 回押して閉じる／タブ切り替えが生きている）。
+     `.host-tools` を除外するのは、効いてしまうとパネルの `position: absolute` が消えるから
+     （`:not()` は引数の分も効くので特定度が `.host-tools` より上で、除外が唯一の安全な手） */
+  .host-top > :not(.host-scrim):not(.host-tools) {
+    position: relative;
+    z-index: 2;
+  }
+
+  /* 共有の標識は `nowrap` なので、縦に畳んだパネルの中で幅を越える。折り返させる */
+  .share-tag {
+    white-space: normal;
+  }
+
+  /* タブバーは参加者画面の `.mode` そのもの。`flex: 0 0 100%` でヘッダの 2 行目に張る */
+  .host-tabs {
+    display: flex;
+    flex: 0 0 100%;
+  }
+
+  .host-tabs button {
+    flex: 1;
+    min-width: 0; /* 縮む役目はここで決める（狭い窓でも「コメント」が折れて収まる） */
+    /* `.mode button` の 0.9rem 左右だと、3 桁 badge（実測 41px）と並んで「コメント」が 2 行に折れた。
+       画面幅を 3 等分するものなので狭い窓だけ詰める。`nowrap` にしない — 収まらない日は
+       隣に文字がはみ出るより折れた方がマシ（`min-width: 0` で幅は増やせない） */
+    padding: 0.5rem 0.3rem;
+  }
+
+  /* 3 ペインは 1 枚だけ見せる。他は DOM に置いたまま購読・カーソル・新着フラッシュが走る
+     （`display: none` は a11y ツリーからも外れる。タブを戻れば続きが見える） */
+  .host-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .host-panes .pane {
+    display: none;
+    border-right: 0;
+  }
+
+  .host-panes[data-tab="topics"] .pane[data-pane="topics"],
+  .host-panes[data-tab="questions"] .pane[data-pane="questions"],
+  .host-panes[data-tab="comments"] .pane[data-pane="comments"] {
+    display: flex;
+  }
+
+  /* 見出しはタブバーが同じ名前を出すので畳む（縦 1 行ぶんの節約） */
+  .pane h2 {
+    display: none;
+  }
+
+  /* ホームインジケータがフッター（エラー表示）を踏まない */
+  .host-foot {
+    padding-bottom: calc(0.4rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* ---------- 司会の URL / QR モーダル（P10）---------- */
+
+.urls {
+  width: min(54rem, 94vw);
+  max-height: 92vh;
+  overflow: auto;
+  overscroll-behavior: contain; /* 端で止まったら背後の司会一覧をスクロールさせない */
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--fg);
+  padding: 1rem 1.1rem 1.2rem;
+  box-shadow: 0 12px 48px rgb(0 0 0 / 60%);
+}
+
+.urls::backdrop {
+  background: rgb(0 0 0 / 62%);
+}
+
+.urls-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.4rem;
+}
+
+.urls-head h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.urls-head .spacer {
+  flex: 1;
+}
+
+.url-row {
+  margin: 0.6rem 0;
+}
+
+.url-label {
+  display: flex;
+  gap: 0.45rem;
+  align-items: baseline;
+  margin: 0 0 0.2rem;
+  font-size: 0.8rem;
+  color: var(--dim);
+}
+
+.url-hint {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* 折り返して全文見せる。1 行に収めると末尾（トークン）が見えなくて打ち間違いの元になる */
+.url-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  line-height: 1.35;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  padding: 0.4rem 0.5rem;
+}
+
+.url-acts {
+  display: flex;
+  gap: 0.35rem;
+  justify-content: flex-end;
+  margin-top: 0.3rem;
+}
+
+.urls-qr {
+  display: flex;
+  gap: 0.8rem;
+  align-items: flex-start;
+  margin: 0.7rem 0;
+}
+
+.qr-img {
+  width: 9rem;
+  background: #fff; /* QR は白地じゃないと読めない */
+  padding: 0.4rem;
+  border-radius: 0.5rem;
+}
+
+/* 拡大: 窓の高さから幅を受け取る。55vh 以上なら会場の後ろからでも撮れる */
+.qr-img.huge {
+  width: min(55vh, 100%);
+}
+
+.urls-qr-acts {
+  display: grid;
+  gap: 0.4rem;
+  justify-items: start;
+}
+
+.urls-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.78rem;
+  color: var(--dim);
+}
+
+.urls-err {
+  color: var(--error);
+}
+
+.urls-warn {
+  margin: 0.5rem 0 0;
+  font-size: 0.78rem;
+  color: var(--warn);
+}
+
+.urls-warn code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ---------- 字幕（P22） ---------- */
+
+/* 画面下部に固定する字幕帯。`.danmaku-area` の absolute 子（`share-caption` の手本）。
+   **不透明な var(--bg)** で後ろを通過する弾幕を隠す — 字幕と弾幕が同じ 1 行を奪い合うより、
+   帯のぶんだけ弾幕の通り道が狭くなるほうを選んだ（`doc/plan-subtitles.md` §5）。
+   z-index 4: 弾幕(2)・共有中 QR(3) より上。帯の高さぶん最下段レーンとは物理的に重なるが、
+   レーンは読み込み時高さで確定したまま組み直らないので壊れない（`kb-danmaku-lanes.md`） */
+.subtitle-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  padding: 0.35em 2rem 0.55em;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  text-align: center;
+}
+
+.subtitle-final {
+  margin: 0;
+  font-size: 2rem; /* 32px。34px の弾幕とほぼ同じ。2 行分の確定文を載せる */
+  font-weight: 700;
+  color: var(--fg);
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+
+.subtitle-interim {
+  margin: 0;
+  font-size: 1.4rem;
+  color: var(--dim); /* 書きかけは格下。確定行と混ざらないように色で分ける */
+  overflow-wrap: break-word;
+}
+
+/* ---------- マイク画面（/m・P22） ---------- */
+
+.mic-page {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 3rem;
+  color: var(--fg);
+}
+
+.mic-page h1 {
+  font-size: 1.5rem;
+  margin: 0 0 0.4rem;
+}
+
+.mic-note,
+.mic-status {
+  font-size: 0.85rem;
+  color: var(--dim);
+  margin: 0.35rem 0;
+}
+
+.mic-toggle {
+  width: 100%;
+  margin: 0.8rem 0;
+  padding: 1.1rem;
+  font-size: 1.35rem;
+  font-weight: 700;
+  border-radius: 0.8rem;
+  border: 1px solid var(--line);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.mic-toggle.on {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.mic-engine {
+  margin: 0.3rem 0;
+  font-size: 0.9rem;
+}
+
+.mic-engine.local {
+  color: var(--question);
+}
+
+.mic-engine.cloud {
+  color: var(--warn); /* 「音声は外へ出る」を黙らせない */
+}
+
+.mic-preview {
+  margin-top: 1rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+  background: var(--surface);
+  min-height: 6rem;
+}
+
+.mic-interim {
+  margin: 0 0 0.4rem;
+  color: var(--dim);
+}
+
+.mic-latest {
+  margin: 0 0 0.3rem;
+  font-weight: 700;
+}
+
+.mic-old {
+  margin: 0 0 0.3rem;
+  color: var(--dim);
+  font-size: 0.9rem;
+}
+
+/* ---------- どのルートにも乗らなかったとき ---------- */
+
+.no-page {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--dim);
+  font-size: 1.125rem;
+}

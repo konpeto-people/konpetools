@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var tiling = TilingCenter()
     private lazy var battery = BatteryCenter(settings: settings)
     private lazy var updater = Updater()
+    private lazy var presentation = PresentationModule()
     private let hotKeys = HotKeyCenter.shared
 
     /// 現在登録中のホットキー表示（ホットキー衝突時にもそのまま見せる）。
@@ -96,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 登録済みモジュール。`Utility` として出稿された機能をここに積む。
     /// `updater` は設定タブを出さないが、モジュール登録の規約どおりここ数に含める
     /// （ヘルプタブの「モジュール: N 件」の実態と一致させる）。
-    private var utilities: [any Utility] { [historyModule, tiling, battery, updater] }
+    private var utilities: [any Utility] { [historyModule, tiling, battery, updater, presentation] }
 
     /// ステータスアイテムとメニューを作り、記録とホットキーを起動する。
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -110,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        installEditMenu() // ⌘C/⌘V を効かせる（LSUIElement は放置だと編集メニューが無い）
         DiagLog.log("launch pid=\(getpid()) dragRestore=\(settings.tilingDragRestoreEnabled)")
 
         // ツール系アイコン（sf symbol）。画像リソースを持たない方針（軽量）。
@@ -150,6 +152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         // 自己アップデートの手動確認（R6）。自動確認（1 日 1 回）は Updater 内部。
         menu.addItem(withTitle: "アップデートを確認…", action: #selector(checkForUpdates), keyEquivalent: "")
+        // プレゼンツール（M21・D-18）: 配管の操作盤。項目は稼働状態で組み替える（menuNeedsUpdate）
+        let presentationItem = menu.addItem(withTitle: "プレゼンツール…", action: nil, keyEquivalent: "")
+        presentationItem.submenu = presentation.submenu
         menu.addItem(.separator())
         menu.addItem(withTitle: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
@@ -159,12 +164,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updater.start()
         applyInitialHotkey()
         applyTilingHotkeys()
+        presentation.checkFunnelLeak() // funnel を開いたまま死亡した痕跡の警告（次回起動時に拾う）
+    }
+
+    /// アプリ終了（Cmd-Q・「終了」メニュー）。プレゼンが動いていれば**保存 → funnel を閉じて**から
+    /// 終わる。繋がないと開いたまま終了した（実測事故 2026-12-22）。kill -9 はここを通らないので
+    /// 証跡フラグで次回起動時に警告する（`checkFunnelLeak`）
+    func applicationWillTerminate(_ notification: Notification) {
+        presentation.shutdown()
+    }
+
+    /// LSUIElement アプリにはメインメニューが無く、テキストフィールドで **⌘C/⌘V が効かない**
+    /// （実機指摘 2026-12-22。設定の base URL にコピペができない）。設定ウインドウ等の
+    /// フォーカス中に出る最小の編集メニュー。target は nil = レスポンダチェーンでテキスト側が受ける
+    private func installEditMenu() {
+        let mainMenu = NSMenu()
+        let editItem = mainMenu.addItem(withTitle: "編集", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "編集")
+        editItem.submenu = edit
+        // undo:/redo: は Selector 文字列で（NSResponder に公開定数がない）
+        let items: [(String, Selector, String)] = [
+            ("取り消す", Selector(("undo:")), "z"),
+            ("やり直す", Selector(("redo:")), "Z"),
+            ("カット", #selector(NSText.cut(_:)), "x"),
+            ("コピー", #selector(NSText.copy(_:)), "c"),
+            ("ペースト", #selector(NSText.paste(_:)), "v"),
+            ("すべて選択", #selector(NSText.selectAll(_:)), "a"),
+        ]
+        for (title, sel, key) in items {
+            let item = edit.addItem(withTitle: title, action: sel, keyEquivalent: key)
+            item.target = nil
+        }
+        NSApp.mainMenu = mainMenu
     }
 
     /// メニューを開く直前。タイル項目は静的（実効キー表示をやめた）なので、
     /// ライブ更新は貼付権限の状態行だけ。
     func menuNeedsUpdate(_ menu: NSMenu) {
         pastePermissionItem.title = pastePermissionTitle
+        presentation.refresh()
     }
 
     /// 貼付権限メニュー項目のタイトル。初回構築と `menuNeedsUpdate` で共有する

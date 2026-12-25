@@ -6,6 +6,7 @@ import KonpeToolsCore
 /// タブ: 「クリップボード履歴」（件数上限・履歴ショートカット・ログイン時起動）、
 /// 「タイルショートカット」（`TilingShortcuts.bindings` から生成的に組む 14 行）、
 /// 「メニューバー表示」（バッテリー残量チェック・M12）、
+/// 「プレゼンツール」（サーバ設定・M21・D-18。次回起動反映）、
 /// 「ヘルプ」（メニューバーから移設した情報表示・ユーザー指示 2026-12-19）。
 /// 値は変更即保存・即反映（OK ボタン方式にしない — 甜品は軽く）。
 /// 反映の口は AppDelegate がクロージャで渡す（モジュール同士 direct 結線を避ける）。
@@ -48,6 +49,11 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private let debugLogCheck = NSButton(checkboxWithTitle: "デバッグログを書く（diag.log）", target: nil, action: nil)
     /// バッテリー残量のメニューバー表示チェック（M12・ユーザー指示 2026-12-20）。
     private let batteryMenuBarCheck = NSButton(checkboxWithTitle: "バッテリー残量", target: nil, action: nil)
+    /// プレゼンツール（M21・D-18）。すべて**次回起動時に反映**（ポートは稼働中に動かさない）
+    private let presPortField = NSTextField()
+    private let presPortStepper = NSStepper()
+    private let presBaseField = NSTextField()
+    private let presAutoOpenCheck = NSButton(checkboxWithTitle: "メニューから起動とき司会画面を自動で開く（localhost）", target: nil, action: nil)
     private let settings: AppSettings
 
     init(settings: AppSettings) {
@@ -76,7 +82,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     private func build() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 550),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 550),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -101,9 +107,14 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let menuBarTab = NSTabViewItem(identifier: "menubar")
         menuBarTab.label = "メニューバー表示"
         menuBarTab.view = menuBarContent()
+        // 「プレゼンツール」タブ: サーバの設定（M21・D-18「オプションは全部設定ウィンドウ」）。
+        let presentationTab = NSTabViewItem(identifier: "presentation")
+        presentationTab.label = "プレゼンツール"
+        presentationTab.view = presentationContent()
         tabView.addTabViewItem(historyTab)
         tabView.addTabViewItem(tilingTab)
         tabView.addTabViewItem(menuBarTab)
+        tabView.addTabViewItem(presentationTab)
         tabView.addTabViewItem(helpTab)
 
         // 警告・報告はタブ共通の最下行ラベルに出す（どちらのタブからでも見える）。
@@ -122,9 +133,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             // タブ高さはタイル 14 行ぶん＋下の余白（行 22pt×14 + spacing 8×13 + 内側の余白 + タブバー）。
             // 足りないと最下行が枠外へはみ出て警告ラベルと重なる（9 行時代に実測）。
-            // 幅は 4 タブ（クリップボード履歴/タイルショートカット/メニューバー表示/ヘルプ）が
-            // タブとして読める広さ（388 ではラベルが詰まって潰れた — ユーザー実機指摘 2026-12-20）。
-            tabView.widthAnchor.constraint(equalToConstant: 520),
+            // 幅は 5 タブ（クリップボード履歴/タイルショートカット/メニューバー表示/プレゼンツール/ヘルプ）が
+            // タブとして読める広さ（388 では 4 タブですらラベルが詰まって潰れた — ユーザー実機指摘 2026-12-20。
+            // プレゼンツールタブ追加で +20）
+            tabView.widthAnchor.constraint(equalToConstant: 540),
             tabView.heightAnchor.constraint(equalToConstant: 470),
         ])
         window.contentView = content
@@ -315,6 +327,54 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         return container(with: stack)
     }
 
+    /// タブ「プレゼンツール」（M21・D-18）。ポート・base URL・autosave・自動 open。
+    /// **すべて次回起動時に反映**（ポートは稼働中に移設しない。QR を配り直している最中に
+    /// 土台を動かさないためで、停止→起動の 2 操作で足りる）。保存先パスは
+    /// `PresentationDefaults.autosaveRelativePath` 固定（散在リテラル化と見間違い防止）
+    private func presentationContent() -> NSView {
+        presPortField.alignment = .right
+        presPortField.delegate = self
+        presPortField.target = self
+        presPortField.action = #selector(presPortChanged)
+        presPortField.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        presPortStepper.minValue = Double(PresentationDefaults.portRange.lowerBound)
+        presPortStepper.maxValue = Double(PresentationDefaults.portRange.upperBound)
+        presPortStepper.increment = 1
+        presPortStepper.target = self
+        presPortStepper.action = #selector(presStepperChanged)
+
+        presBaseField.placeholderString = "空欄で自動（LAN IP）。例 https://your-name.ts.net"
+        presBaseField.delegate = self
+        presBaseField.target = self
+        presBaseField.action = #selector(presBaseChanged)
+        // 幅は実機指摘（2026-12-22「入力が小さくて折り返されて全体が見えない」）でタブ幅いっぱい。
+        // ⌘C/⌘V は AppDelegate の編集メニューで効くようになった（従来は LSUIElement で効かなかった）
+        presBaseField.widthAnchor.constraint(equalToConstant: 430).isActive = true
+
+        presAutoOpenCheck.target = self
+        presAutoOpenCheck.action = #selector(presAutoOpenToggled)
+
+        let pathNote = NSTextField(labelWithString: "※ 保存は手動（メニュー「保存」）と停止時のみ。保存先 ~/\(PresentationDefaults.autosaveRelativePath)")
+        pathNote.font = .systemFont(ofSize: 10)
+        pathNote.textColor = .secondaryLabelColor
+        let applyNote = NSTextField(labelWithString: "※ 変更はプレゼンツールの次回起動時に効きます")
+        applyNote.font = .systemFont(ofSize: 10)
+        applyNote.textColor = .secondaryLabelColor
+
+        let stack = NSStackView(views: [
+            row(leading: NSTextField(labelWithString: "ポート:"), trailing: NSStackView(views: [presPortField, presPortStepper])),
+            row(leading: NSTextField(labelWithString: "base URL:"), trailing: presBaseField),
+            pathNote,
+            presAutoOpenCheck,
+            applyNote,
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return container(with: stack)
+    }
+
     /// 「ラベル: ── コントロール」の横 1 行。コントロール列は均等に伸びる。
     private func row(leading: NSView, trailing: NSView) -> NSView {
         let stack = NSStackView(views: [leading, trailing])
@@ -344,6 +404,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         dragRestoreCheck.state = settings.tilingDragRestoreEnabled ? .on : .off
         debugLogCheck.state = settings.debugLogEnabled ? .on : .off
         batteryMenuBarCheck.state = settings.batteryMenuBarEnabled ? .on : .off
+        presPortField.integerValue = settings.presentationPort
+        presPortStepper.integerValue = settings.presentationPort
+        presBaseField.stringValue = settings.presentationBaseURLOverride ?? ""
+        presAutoOpenCheck.state = settings.presentationAutoOpenHost ? .on : .off
         recorder.setDisplay(settings.shortcutDisplay ?? "")
         let displays = tilingDisplaysProvider?() ?? [:]
         for binding in TilingShortcuts.bindings {
@@ -355,8 +419,10 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     // MARK: - アクション（変更即反映）
 
-    /// 入力中のリアルタイム反映。打っている途中の中途半端な値（空・下限未満）は適用しない。
+    /// 入力中のリアルタイム反映。**件数フィールドのみ**（プレゼン系は Enter / フォーカスアウトで確定。
+    /// base URL の途中入力やポートの途中値を毎回当てにいく意味がない）
     func controlTextDidChange(_ notification: Notification) {
+        guard (notification.object as? NSTextField) === countField else { return }
         let raw = countField.integerValue
         guard raw >= AppSettings.maxHistoryCountRange.lowerBound else { return }
         settings.maxHistoryCount = raw
@@ -423,6 +489,36 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// 「ドラッグ時に元のウインドウサイズに戻す」切替（M10）。書き込みのみで、
     /// 反映は `TilingCenter` 側の読み取り（次のタイル／監視中なら 0.1s 以内）で済む。
+    // MARK: プレゼンツール（M21）。次回起動反映なので onXxxChange 結線は無し（読むのは起動時のみ）
+
+    /// Enter / フォーカスアウトでポート確定（clamp 結果を戻す）。0 や特権ポートは入れない
+    @objc private func presPortChanged() {
+        let range = PresentationDefaults.portRange
+        let value = min(max(presPortField.integerValue, range.lowerBound), range.upperBound)
+        presPortField.integerValue = value
+        presPortStepper.integerValue = value
+        settings.presentationPort = value
+        statusLabel.stringValue = "ポート \(value)：プレゼンツールの次回起動時に効きます"
+    }
+
+    @objc private func presStepperChanged() {
+        presPortField.integerValue = presPortStepper.integerValue
+        presPortChanged()
+    }
+
+    /// base URL 上書き。空で自動（LAN IP）へ戻る。末尾 `/` は AppSettings 側で落ちる（`//p/` 回帰）
+    @objc private func presBaseChanged() {
+        settings.presentationBaseURLOverride = presBaseField.stringValue
+        presBaseField.stringValue = settings.presentationBaseURLOverride ?? ""
+        statusLabel.stringValue = presBaseField.stringValue.isEmpty
+            ? "base URL: 自動（LAN IP）に戻しました。次回起動時に効きます"
+            : "base URL: \(presBaseField.stringValue) に設定。次回起動時に効きます"
+    }
+
+    @objc private func presAutoOpenToggled() {
+        settings.presentationAutoOpenHost = presAutoOpenCheck.state == .on
+    }
+
     @objc private func dragRestoreToggled() {
         settings.tilingDragRestoreEnabled = dragRestoreCheck.state == .on
     }

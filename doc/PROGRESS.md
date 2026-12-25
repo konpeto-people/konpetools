@@ -6,7 +6,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 
 ## 関連ドキュメント
 
-- `doc/DESIGN.md` — 設計・選定記録（D-1〜D-13）・iPadOS の現実
+- `doc/DESIGN.md` — 設計・選定記録（D-1〜D-18）・iPadOS の現実
 - `doc/feasibility-window-tiling.md` — ウィンドウタイルの実現可能性調査（macOS / iPadOS）
 - `doc/kb-xcodeproj.md` — 手書き pbxproj / xcodebuild 運用の知見（scheme 必須・产物パス・リンク構造）
 - `doc/kb-crash-triage.md` — クラッシュログ（.ips）の読み方と IUO 初回表示クラッシュの落とし穴
@@ -26,6 +26,12 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-battery-menubar.md` — バッテリー情報取得の落とし穴（**Apple Silicon で IOPS が空**・BatteryInstalled 判定）
 - `doc/plan-battery-menu-info.md` — バッテリークリックメニューの計画（最大容量・充電 W・M13）
 - `doc/feasibility-self-update.md` — GitHub Release zip 感知の自己アップデート調査（**可能・障害は repo private のみ**。PAT か public 化が分岐）
+- `doc/kb-presentation.md` — プレゼンツール（LT-System 移植）で Swift 実装に効く知見の集約（認可/SSE/funnel/終了/env）
+- `doc/kb-swift64.md` — このツールチェーン（Swift 6.4.4 / macOS 27 SDK）の実測はまり所（配列 pattern の `_` 不可・Network `SendCompletion` 改版・Vision `payloadStringValue`）
+- `doc/plan-lt-port.md` — LT-System 移植フェーズ A（リポジトリ同居・D-16）の計画。サーバ実装は次計画
+- `doc/plan-presentation-server.md` — プレゼンツールサーバ実装と同居統合（M21・D-17/D-18）。仕様は LT-System の P23（`plan-swift-menubar.md`）が正
+- `doc/plan-lt-review-fixes.md` — feature/lt-port 3並列レビュー指摘（Blocker1+Major10）の対処計画。1 指摘 1 コミット
+- `doc/plan-lt-bind-race.md` — R8。bind 失敗が 1 回あると以後の起動が silent no-op になる問題の対処（bind 失敗の同期化）
 
 > 完了済み plan md は知見を `kb-*.md` へ移管して都度削除する（2026-12-19・12-20 バッチ実施、
 > 原本は git 履歴）。
@@ -61,6 +67,10 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 | M17 タイル直後の自己収束移動をドラッグと誤認する誤復帰の修正（下 1/4 の縦が大きい） | kb-window-tiling | ✅（2026-12-21 ユーザー実機確認 OK。下 1/4 直貼り・上経由・半分・最大化↔復元・ドラッグ浮元復帰すべて正常。真因: 自己セットの収束引き戻しを変位ゲートがドラッグ誤認。系譜は kb-window-tiling。旧番号 M16 は 12-21 の R6 コミットでタスク行ごと誤削除して孤立していたため M17 に採番し直し） |
 | M18 サイズ制約窓（Settings 等）の半分タイル巡回が画面を跨がない修正 | kb-window-tiling | ✅（2026-12-23 ユーザー実機確認 OK。Settings で ⌘→ 連打の画面跨ぎ周回が回り、連打時ちらつき（真因: 読み戻しリトライ旧連鎖の前タイル引き戻し）の解消まで確認。真因 2 件と教訓は kb-window-tiling） |
 | M19 ⌘↑ 最大化復元が別ディスプレイへ窓をテレポートする修正 | kb-window-tiling | ✅（2026-12-24 ユーザー実機確認 OK。⌘↑ 再押下で最大化のまま留まる・画面テレポート無し・ドラッグ浮元復帰の回帰を確認。最終形は ⌘↑＝現在画面の最大化の冪等適用（復元経路廃止・ユーザー指定）。真因と系譜の詳細: kb-window-tiling） |
+| M20 LT-System 移植 A: リポジトリ同居（フロントソース移植・成果物コミット・検査と知見の移管） | `doc/plan-lt-port.md` / D-16 | ✅（2026-12-22 ユーザー実機確認 OK。Debug .app の `Contents/Resources/PresentationWeb/` に 3 個が構造保持で入り、コミット済み成果物とハッシュ一致を実測。自動検証: bun build 3 個緑・build-check 緑・swift test 緑・`scripts/lt-check` を bun サーバに向けて流し check-api 176/0・check-start 50/skip1/0・kb-presentation.md 作成。旧番号 M16 は 12-24 合流で main 側 M16（クリップボード履歴パネル）と衝突のため M19、12-25 合流で main 側 M19（⌘↑ 最大化修正）と衝突のため M20 へ再採番し直し） |
+| R7 feature/lt-port マルチレビュー指摘の対処（Blocker1+Major10・1 指摘 1 コミット） | `doc/plan-lt-review-fixes.md` / kb-presentation §13 | 🚧（#1〜#11 の修正**すべてコミット済み**・1 指摘 1 コミット。自動検証: `swift test` **123/0**・build-check 緑・check-api **180/0**（不正 Content-Length の回帰検査 4 本込み）・check-start **49/0**・check-web-artifact 差分ゼロ・check-interop は当機械に LT-System 無しで preflight exit 2（正直スキップ）。**ユーザー実機確認待ち**: メニュー停止のフリーズ解消 / bind 失敗時のアラート / funnel 閉じ損ないの警告と証跡保持。Minor/Nit は対象外（レビュー結果に保留）。**実機確認で新バグ判明 → R8 へ切り出し**（bind 失敗以後の起動不可）） |
+| R8 bind 失敗が 1 回あると以後の起動が silent no-op になる問題（bind 失敗の同期化） | `doc/plan-lt-bind-race.md` / kb-presentation §14 | 🚧（実機フィードバック「ポート競合→相手を殺しても起動失敗が続く」を**再現確定**: NWListener の `.failed` が `onListenFailure` 代入前に発火して握りつぶされ、死んだ srv が running のまま残留。対処 = 初回状態イベントを待って bind 失敗を `start()` の同期 throw に変える + callback 代入順序修正。自動検証済（2026-12-22）: swift test **123/0**・build-check 緑・check-start **52/0**（回帰 3 項目追加: 競合→exit(1)→競合解消→再投入 OK）・check-api **180/0**・GUI 手順再現 harness で「占有中 start=即エラー文 / 競合消滅後 start=ready・HTTP 疎通」実測。**ユーザー実機確認待ち**: メニューでポート競合→相手終了→もう一度起動、で復活すること） |
+| M21 プレゼンツールサーバ実装と同居統合（P23 の KonpeTools マッピング・LTCore→API→ライフサイクル→UI 統合→実働切替） | `doc/plan-presentation-server.md` / D-17 / D-18 / D-19 / LT-System `plan-swift-menubar.md`（P23） | ✅（2026-12-22 ユーザー実機確認 OK。**P-F も完了扱いとするユーザー判断**。P-A 済・QR extent 実測 PASS。P-B LTCore 済: `swift test` 113 個 0 失敗・autosave golden が TS と byte 一致（`kb-presentation.md` §7 §8）。P-C 済（自動検証・2026-12-22）: `--lt-serve` に `check-api.sh` **176/0 緑**（QR は Vision 復号 `check-qr-decode.swift`）。P-D 済（自動検証・2026-12-22）: ライフサイクル一式（base 自動解決/funnel/電源警告/autosave/resume/終了 1 経路/--open）で `check-start.ts` **49/0 緑** + 新 `check-interop.sh` **29/0 緑**（TS⇄Swift の autosave 往復・export form）。ターミナル QR は撤退（D-19）。P-E 済（自動検証・2026-12-22）: メニュー「プレゼンツール…」トグル + 設定タブ + localhost 自動 open + `THIRD-PARTY-NOTICES.md` 同梱（`PresentationRuntime`/`PresentationModule`。`check-browser.ts` を Swift 対象へ移植）。P-E 実機フィードバック 5 件対応済（funnel 非同期化・終了フック・autosave 撤退 D-20・メニュー短文化 + 起動ダイアログ化・コピペ修正。`kb-presentation.md` §10・再実機確認 OK）。ツールチェーンの罠は `kb-swift64.md`、往復検査の罠は `kb-presentation.md` §9。**実環境 funnel 全循環 green + 検査台本の機械依存修正済（2026-12-22・自動検証）**: serve 設定空 + tailscale GUI 1.106.7 の実機で実 funnel 開閉・public 疎通・SSE 初帧まで実測。check-start 49/0（設定 UserDefaults を argument domain で隔離）・check-api 176/0・check-browser 24/0（trusted クリック化）。詳細 `kb-presentation.md` §12。残実測: 初回 listen のファイアウォール/ローカルネットワーク許可・実 funnel 30 分 SSE・App Nap・メニュー GUI 操作。次: P-F 実働切替。旧番号 M17 は 12-24 合流で main 側 M17（タイル誤認修正）と衝突のため M20、12-25 合流で LT 移植の M20 繰り上げに伴い M21 へ再採番し直し） |
 
 > ✅ への更新はユーザーの実機確認 OK を受けてから行う（progress-flow / agents.md 実装フロー）。
 > 新しいフェーズは着手前に `doc/plan-*.md` を作り、この表の「詳細」列に plan を張る

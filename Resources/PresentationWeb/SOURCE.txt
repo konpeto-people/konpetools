@@ -1,0 +1,12 @@
+LT-System apps/web + packages/shared からのビルド成果物（触手工事不要）
+
+source repo : ~/github/LT-System (git@github.com:konpeto-people/LT-System)
+source commit: 765ebd2b4e206112e903ae4a5cfd2c85517cef0e
+build        : cd Web/presentation && bun install && STABLE_ASSET_NAMES=1 bun run build
+sync         : dist/{index.html,assets/index.js,assets/index.css} をここへコピーし、上の commit を更新する（plan-lt-port.md 手順2）
+
+当リポジトリでの再ビルド検証（レビュー#9・plan-lt-review-fixes.md）:
+  依存は exact 固定（react/react-dom 19.3.1・vite 8.4.5・@vitejs/plugin-react 6.3.1、bun.lock に解決記録）。
+  検証は `bash scripts/check-web-artifact.sh`（bun 必要）。どの機械で再実行しても同じ 3 ファイルが出る前提。
+  最終確認: 2026-12-22、リポジトリコミット 9b52781 のソースで差分ゼロ。
+  **成果物を更新したら上の build 行とこの行のコミットを必ず更新する**（ズレを人力でなく script が検る）

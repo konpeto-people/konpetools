@@ -19,6 +19,9 @@ public struct AppSettings: @unchecked Sendable {
         static let tilingDragRestoreEnabled = "tilingDragRestoreEnabled"
         static let debugLogEnabled = "debugLogEnabled"
         static let batteryMenuBarEnabled = "batteryMenuBarEnabled"
+        static let presentationPort = "presentationPort"
+        static let presentationBaseURL = "presentationBaseURL"
+        static let presentationAutoOpenHost = "presentationAutoOpenHost"
     }
 
     private let defaults: UserDefaults
@@ -107,6 +110,39 @@ public struct AppSettings: @unchecked Sendable {
         nonmutating set { defaults.set(newValue, forKey: Key.batteryMenuBarEnabled) }
     }
 
+    // MARK: - プレゼンツール（M21・D-18。設定は次回起動時に効く）
+
+    /// リッスンポート。既定 `PresentationDefaults.port`（8787）。`PresentationDefaults.portRange` に clamp。
+    public var presentationPort: Int {
+        get {
+            let raw = defaults.object(forKey: Key.presentationPort) as? Int
+            return clamp(raw ?? PresentationDefaults.port, PresentationDefaults.portRange)
+        }
+        nonmutating set { defaults.set(clamp(newValue, PresentationDefaults.portRange), forKey: Key.presentationPort) }
+    }
+
+    /// base URL の手入力上書き（`PUBLIC_BASE_URL` の GUI 版）。空・未設定なら nil = 自動（LAN IP）。
+    /// 末尾 `/` は混入防止で落として持つ（QR が `//p/` になった実測の回帰）
+    public var presentationBaseURLOverride: String? {
+        get {
+            guard let stored = defaults.string(forKey: Key.presentationBaseURL) else { return nil }
+            let raw = PresentationURLString.normalizedBase(stored)
+            return raw.isEmpty ? nil : raw
+        }
+        nonmutating set {
+            // 正規化は Core 共通の純関数（4 箇所散在の trim + `/+$` 除去を 1 本に）
+            let trimmed = PresentationURLString.normalizedBase(newValue ?? "")
+            if trimmed.isEmpty { defaults.removeObject(forKey: Key.presentationBaseURL) }
+            else { defaults.set(trimmed, forKey: Key.presentationBaseURL) }
+        }
+    }
+
+    /// メニュー起動時に司会画面を localhost で自動で開くか（D-18）。既定 true
+    public var presentationAutoOpenHost: Bool {
+        get { (defaults.object(forKey: Key.presentationAutoOpenHost) as? Bool) ?? Self.defaultPresentationAutoOpenHost }
+        nonmutating set { defaults.set(newValue, forKey: Key.presentationAutoOpenHost) }
+    }
+
     // MARK: - per-id ユーザー上書きショートカット（M6・タイル等。生値のみ — D-11）
 
     /// 機能ごとのユーザー設定ショートカット（生値 3 つ）。未設定なら nil（シェルが既定を使う）。
@@ -184,6 +220,9 @@ extension AppSettings {
 
     /// バッテリー稼働時間メニューバー表示の既定値（M12）。甜品として既定 ON。
     public static let defaultBatteryMenuBarEnabled = true
+
+    /// プレゼンツール メニュー起動時の司会画面自動 open の既定値（M21・D-18）。
+    public static let defaultPresentationAutoOpenHost = true
 
     /// バッテリー表示のフォールバックポーリング間隔（秒、M12/M14）。主経路は IOPS 通知だが、
     /// Apple Silicon では通知がサードパーティに不達（M12 実測）なので実質このポーリングが
