@@ -1,0 +1,7 @@
+# 版本の正はここ。Kotlin 2.4.21 は Konpainter / Konpetomoide と一致させている
+# （`~/.konan/kotlin-native-prebuilt-macos-aarch64-2.4.21` が既にあり再ダウンロード不要）。
+[versions]
+kotlin = "2.4.21"
+
+[plugins]
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

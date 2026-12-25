@@ -1,0 +1,5 @@
+# Gradle / Kotlin のローカル生成物（成果物 kexe は build/ 配下なのでルートの build/ で既に無視対象）
+.gradle/
+.kotlin/
+local.properties
+*.hprof
