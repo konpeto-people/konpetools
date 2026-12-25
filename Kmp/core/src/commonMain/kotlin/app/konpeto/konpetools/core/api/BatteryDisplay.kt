@@ -1,5 +1,8 @@
 package app.konpeto.konpetools.core.api
 
+import kotlin.math.abs
+import kotlin.math.floor
+
 /**
  * バッテリー稼働時間メニューバー表示の**表示規則（純関数）**（Swift `BatteryDisplay` の契約写し）。
  *
@@ -36,7 +39,30 @@ object BatteryDisplay {
         remainingMinutes: Int?,
         minutesToFull: Int? = null,
     ): MenuDisplay? {
-        TODO("P1-A")
+        if (!hasBattery) return null
+        if (isCharging) {
+            // 充電中はテキスト=充電完了予測のみ（`1:20`）。未推定ならテキストなし
+            // （⚡ はアイコン側が常に担う — ユーザー指示 2026-12-20）。
+            val text = minutesToFull?.let { duration(it) } ?: ""
+            return MenuDisplay(text = text, percent = percent, isCharging = true)
+        }
+        if (isOnBattery) {
+            // バッテリー駆動: 残り時間。不明ならアイコンのパーセントだけで戦う。
+            val minutes = remainingMinutes
+            if (minutes != null && minutes > 0) {
+                return MenuDisplay(text = duration(minutes), percent = percent)
+            }
+            if (percent != null) {
+                return MenuDisplay(text = "", percent = percent)
+            }
+            return MenuDisplay(text = "バッテリー", percent = null)
+        }
+        // AC 接続・非充電（満充電・充電保留・接続直後で IsCharging がまだ立っていない遷移の谷間）。
+        // ⚡ は Apple のメニューバーと同じ建て方で「接続中かつ満タン未満」（M15）。
+        if (percent != null) {
+            return MenuDisplay(text = "", percent = percent, isCharging = percent < 100)
+        }
+        return MenuDisplay(text = "AC", percent = null)
     }
 
     /** クリックメニュー（情報表示・M13）の 1 表示。各行 null は「その行を出さない」。 */
@@ -57,11 +83,33 @@ object BatteryDisplay {
         voltageMillivolts: Int?,
         amperageMilliamps: Int?,
     ): MenuInfo {
-        TODO("P1-A")
+        val healthLine = healthPercent?.let { "最大容量 $it%" }
+        var powerLine: String? = null
+        val volts = voltageMillivolts
+        val amps = amperageMilliamps
+        if (isCharging && volts != null && amps != null) {
+            val watts = abs(volts.toDouble()) * abs(amps.toDouble()) / 1_000_000.0
+            // 常識域（0.05〜250W）外は単位疑いで行を出さない（実機で「出ない」ならここを疑う）
+            if (watts > 0.05 && watts < 250) {
+                powerLine = "充電中 ${formatOneDecimal(watts)} W"
+            }
+        }
+        return MenuInfo(healthLine = healthLine, chargePowerLine = powerLine)
     }
 
     /** 分数 → `h:mm`（1 時間未満も `0:45` の形でそろえる）。 */
     fun duration(minutes: Int): String {
-        TODO("P1-A")
+        val h = minutes / 60
+        val m = minutes % 60
+        return if (m < 10) "$h:0$m" else "$h:$m"
+    }
+
+    /**
+     * `String(format: "%.1f", v)` 相当（小数 1 桁・四捨五入）。common stdlib に
+     * `String.format` が無いため自前（kb-kotlin-native）。入力这里是正の有限（常識域で弾いた後）。
+     */
+    private fun formatOneDecimal(v: Double): String {
+        val scaled = floor(v * 10.0 + 0.5).toLong()
+        return "${scaled / 10}.${scaled % 10}"
     }
 }

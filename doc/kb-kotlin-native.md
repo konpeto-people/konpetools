@@ -46,19 +46,43 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
 - 二重 optional（`PresentationShareKind??`）は Kotlin に無い → `kindSpecified: Boolean` フラグで
   「明示 null」を表現する契約にした（`PresentationSharePatch`）
 - `kotlin.time.Clock`（epoch ミリ秒）は 2.4.21 で opt-in なしで使用可（`nowEpochMillis()`）
-- common stdlib に**無いもの**（移植時に自前実装が必要・A 実測待ちで追記）:
-  `String.format`（`%.1f` 等）、`codePointCount`（JS と同じコードポイント数）、ISO8601 日時変換。
+- common stdlib に**無いもの**（移植時に自前実装が必要・**A 実装済み**: `Kmp/core` を参照）:
+  `String.format`（`%.1f` 等）、`codePointCount`（JS と同じコードポイント数）、ISO8601 日時変換、
+  JSON パーサ、base64（url）、Swift 風 float 文字列化（`1e+300` 形）。
   `Regex` は common にあり native で使える
 
-## 4. 依存方向の境界（Kmp での D-7 模倣）
+## 4. P1-A（core 移植）で出た知見（2026-12-25）
 
-- `:core` は `platform.*` を import しない（pure Kotlin）。OS の穴は protocol 注入で塞ぐ:
+- **テスト本数は実測 124**（`swift test --package-path Core` = `Executed 124 tests`）。
+  plan 記載の 123 は試算数字で、`AppSettingsTests.swift` に 2 クラス（`AppSettingsTests` と
+  `HistoryStoreMaxCountTests`）が入っていた。kotlin.test 移管もクラス 1:1 で **124 本**が合否ライン
+- **platform 穴の線引き（司会承認済み）**: core の `macosArm64Main` に **internal expect/actual で
+  「OS プリミティブの穴」だけ持込可**（HOME 参照・posix ファイル IO・`arc4random_buf` CSPRNG。
+  条件: commonMain は `platform.*` import ゼロ・public 契約無変更）。
+  `PasteboardBridge` / `KeyValueStore` のような**機能抽象は shell 側注入のまま**（D-7 境界の基準線）
+- **契約読み替え（司会判断）**: `PresentationJSON.intValue` は `Int?` → **`Long?`**。
+  Swift の `Int` は 64bit で、Kotlin `Int`（32bit）だと `since` 検査や状態復旧の挙動がずれるため。
+  境界定数 `9.2e18` は encode/intValue 共有のまま
+- **K/N raw string（`"""`）は先頭改行を含む**（Swift の multiline リテラルは含まない）→
+  pretty-printed golden が 1 バイトズレる。`removePrefix("\n")` で吸収（逆移植時も同じ罠）
+- **ISO8601 自前実装（Hinnant civil_from_days）は 1〜2 月の「年 +1」調整が定番陷阱**
+  （1 年ズレで round-trip テストに弾かれた）
+- stdlib 差分の定番（移植時に毎回効く）: Kotlin `%` は負オペランドで負を返す（巡回索引は二重 `%`）、
+  Swift `split(separator:)` は空要素を省く（Kotlin は `filter{it.isNotEmpty()}` 要）、
+  `max/min` の Comparable 総称 generic が無い（clamp 自前）、`trim()` 既定は NBSP/全角を落とすので
+  CharacterSet 相当は字母集合を明示
+- `String(9.0e18)` 系: Double→Long 変換は 64bit 幅のまま `toLong()` で一致（`9_000_000_000_000_000_000L`）
+
+## 5. 依存方向の境界（Kmp での D-7 模倣）
+
+- `:core` の **commonMain は `platform.*` を import しない**（pure Kotlin）。機能抽象の穴は protocol 注入で塞ぐ:
   `KeyValueStore`（macOS 実装 = CFPreferences 直叩きは shell/bind 側で提供する・P2）
   / `PasteboardBridge` / `SecureRandomSource`（CSPRNG。`PresentationRandom.source` に注入）
-- 例外申請が必要な場合（例: CSPRNG を core の macosArm64Main で `platform.posix.arc4random_buf` 直呼び）は
-  司会承認制（contract 変更と同じ gate）
+- **司会承認済みの特例**（§4 参照）: core の `macosArm64Main` に internal expect/actual で
+  「OS プリミティブの穴」（HOME 参照・posix ファイル IO・`arc4random_buf`）だけ持込可。
+  機能抽象の shell 注入まで持ち込む線引きではない（境界を動かすときは司会承認・contract と同じ gate）
 
-## 5. ビルド競合（3 体並列）
+## 6. ビルド競合（3 体並列）
 
 - Gradle daemon / `~/.gradle` キャッシュ / `~/.konan` klib cache はプロセス間ロックで待つだけだが、
   link 待ちが伸びる。**並列エージェントは `--no-daemon` + 自分の `:<mod>:` タスクのみ**（plan の鉄則）

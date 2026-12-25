@@ -1,5 +1,8 @@
 package app.konpeto.konpetools.core.api
 
+import kotlin.math.abs
+import kotlin.math.floor
+
 // プレゼンツール（LT-System 移植）のドメイン型（Swift `PresentationModels` の契約写し）。
 // LT-System `packages/shared/src/index.ts` との JSON 相互運用が契約:
 // **キー名・型・キー順・エスケープまで TS 版と一致**させる（autosave.json / SSE data）。
@@ -295,7 +298,7 @@ sealed interface PresentationJSON {
     data object Null : PresentationJSON
 
     /** TS 的な数値フィールド検査用。整数値でなければ null（`since=1.5` を弾くのに使う）。 */
-    val intValue: Int?
+    val intValue: Long?
         get() = (this as? Num)?.intValueOrNull()
 
     /** 文字列でなければ null。 */
@@ -311,12 +314,18 @@ sealed interface PresentationJSON {
         get() = (this as? Obj)?.fields?.get("type")?.stringValue
 }
 
-/** encode/intValue で同じ境界を見る絶対値上限（Int に安全に載る範囲。レビュー#6）。 */
+/** encode/intValue で同じ境界を見る絶対値上限（Swift の Int=64bit に安全に載る範囲。レビュー#6）。 */
 const val PRESENTATION_JSON_INT_SAFE_BOUND: Double = 9.2e18
 
-/** [PresentationJSON.Num] の安全な整数化。境界外・非整数は null。 */
-fun PresentationJSON.Num.intValueOrNull(): Int? {
-    TODO("P1-A")
+/**
+ * [PresentationJSON.Num] の安全な整数化。境界外・非整数は null。
+ * 返り値は `Long`（Swift の `Int` = 64bit と同幅。P0 契約の `Int?` は Kotlin 32bit のため
+ * 状態復旧・API 検査の挙動がずれるので司会判断で 2026-12-25 に `Long?` へ読み替えた — P1-REPORT 申請②）。
+ */
+fun PresentationJSON.Num.intValueOrNull(): Long? {
+    val d = value
+    if (!d.isFinite() || d != floor(d) || abs(d) >= PRESENTATION_JSON_INT_SAFE_BOUND) return null
+    return d.toLong()
 }
 
 /**
@@ -324,7 +333,172 @@ fun PresentationJSON.Num.intValueOrNull(): Int? {
  * フォールバックに乗せる）。**パース自前は外部依存ゼロの方針・A の実装責任**（kb-kotlin-native）。
  */
 fun parsePresentationJSON(text: String): PresentationJSON? {
-    TODO("P1-A")
+    // 自前再帰下降パーサ（外部依存ゼロ方針・kb-kotlin-native）。
+    // 壊れた JSON は null。深さ上限で病的な入れ子からのスタックオーバーフローを防ぐ
+    // （autosave.json は外部ファイルなので信頼しない — Swift 側 JSONDecoder の depth limit 相当）
+    return try {
+        JSONTextParser(text).parseDocument()
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+/** [parsePresentationJSON] の実体。失敗は null を返す（例外を呼び出し側へ漏らさない）。 */
+private class JSONTextParser(private val s: String) {
+    private var i = 0
+
+    fun parseDocument(): PresentationJSON? {
+        skipWs()
+        val value = parseValue(0) ?: return null
+        skipWs()
+        if (i != s.length) return null // 末尾ゴミは拒否（Swift JSONDecoder と同じ）
+        return value
+    }
+
+    private fun skipWs() {
+        while (i < s.length) {
+            val c = s[i]
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') i++ else break
+        }
+    }
+
+    private fun parseValue(depth: Int): PresentationJSON? {
+        if (depth > MAX_DEPTH) return null
+        if (i >= s.length) return null
+        return when (s[i]) {
+            '{' -> parseObject(depth)
+            '[' -> parseArray(depth)
+            '"' -> parseString()?.let { PresentationJSON.Str(it) }
+            't' -> if (s.startsWith("true", i)) { i += 4; PresentationJSON.Bool(true) } else null
+            'f' -> if (s.startsWith("false", i)) { i += 5; PresentationJSON.Bool(false) } else null
+            'n' -> if (s.startsWith("null", i)) { i += 4; PresentationJSON.Null } else null
+            else -> parseNumber()
+        }
+    }
+
+    private fun parseObject(depth: Int): PresentationJSON? {
+        i++ // '{'
+        val fields = LinkedHashMap<String, PresentationJSON>()
+        skipWs()
+        if (i < s.length && s[i] == '}') {
+            i++
+            return PresentationJSON.Obj(fields)
+        }
+        while (true) {
+            skipWs()
+            if (i >= s.length || s[i] != '"') return null
+            val key = parseString() ?: return null
+            skipWs()
+            if (i >= s.length || s[i] != ':') return null
+            i++
+            skipWs()
+            val value = parseValue(depth + 1) ?: return null
+            fields[key] = value
+            skipWs()
+            if (i >= s.length) return null
+            when (s[i]) {
+                ',' -> i++
+                '}' -> {
+                    i++
+                    return PresentationJSON.Obj(fields)
+                }
+                else -> return null
+            }
+        }
+    }
+
+    private fun parseArray(depth: Int): PresentationJSON? {
+        i++ // '['
+        val items = mutableListOf<PresentationJSON>()
+        skipWs()
+        if (i < s.length && s[i] == ']') {
+            i++
+            return PresentationJSON.Arr(items)
+        }
+        while (true) {
+            skipWs()
+            val value = parseValue(depth + 1) ?: return null
+            items.add(value)
+            skipWs()
+            if (i >= s.length) return null
+            when (s[i]) {
+                ',' -> i++
+                ']' -> {
+                    i++
+                    return PresentationJSON.Arr(items)
+                }
+                else -> return null
+            }
+        }
+    }
+
+    private fun parseString(): String? {
+        i++ // 開始 '"'
+        val out = StringBuilder()
+        while (i < s.length) {
+            val c = s[i]
+            when (c) {
+                '"' -> {
+                    i++
+                    return out.toString()
+                }
+                '\\' -> {
+                    i++
+                    if (i >= s.length) return null
+                    when (val e = s[i]) {
+                        '"' -> out.append('"')
+                        '\\' -> out.append('\\')
+                        '/' -> out.append('/')
+                        'b' -> out.append('\u0008')
+                        'f' -> out.append('\u000C')
+                        'n' -> out.append('\n')
+                        'r' -> out.append('\r')
+                        't' -> out.append('\t')
+                        'u' -> {
+                            if (i + 4 >= s.length) return null
+                            val hex = s.substring(i + 1, i + 5)
+                            val cp = hex.toIntOrNull(16) ?: return null
+                            out.append(cp.toChar()) // サロゲート上位/下位は対のまま並べば UTF-16 として復元される
+                            i += 4
+                        }
+                        else -> return null
+                    }
+                    i++
+                }
+                else -> {
+                    if (c.code < 0x20) return null // 制御文字生混入は拒否（JSON 標準）
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return null // 閉じ引用符無し
+    }
+
+    private fun parseNumber(): PresentationJSON? {
+        val start = i
+        if (i < s.length && (s[i] == '-' || s[i] == '+')) i++
+        while (i < s.length && s[i].isDigit()) i++
+        if (i < s.length && s[i] == '.') {
+            i++
+            while (i < s.length && s[i].isDigit()) i++
+        }
+        if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
+            i++
+            if (i < s.length && (s[i] == '-' || s[i] == '+')) i++
+            while (i < s.length && s[i].isDigit()) i++
+        }
+        val token = s.substring(start, i)
+        // 先頭ゼロ（"01"）や空・記号のみの数字は拒否（Swift JSONDecoder と同じ方向に弾く）
+        if (!NUMBER_SHAPE.matches(token)) return null
+        val d = token.toDoubleOrNull() ?: return null
+        return PresentationJSON.Num(d)
+    }
+
+    private companion object {
+        const val MAX_DEPTH = 256
+        val NUMBER_SHAPE = Regex("""-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?""")
+    }
 }
 
 /** 配信フレームの data。型があるものは型で、透過するもの（signal など）は [Json] で持つ。 */
@@ -380,7 +554,19 @@ data class PresentationFrame(
     val data: PresentationFrameData,
 ) {
     /** SSE の `data:` 行に載せる JSON 文字列。 */
-    fun sseData(): String {
-        TODO("P1-A")
+    fun sseData(): String = when (val d = data) {
+        is PresentationFrameData.Item -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.Topics -> PresentationJSONEncode.topics(d.value)
+        is PresentationFrameData.Onair -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.Control -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.Hide -> "{\"id\":${PresentationJSONEncode.string(d.id)}}"
+        is PresentationFrameData.Clear -> "{}"
+        is PresentationFrameData.Share -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.Theme -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.IdleNote -> PresentationJSONEncode.string(d.value)
+        is PresentationFrameData.Subtitle -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.DisplayState -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.HostState -> PresentationJSONEncode.encode(d.value)
+        is PresentationFrameData.Json -> PresentationJSONEncode.encode(d.value)
     }
 }

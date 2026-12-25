@@ -41,7 +41,22 @@ sealed interface PresentationValidated<out T> {
 object PresentationValidate {
     /** 絵文字やサロゲートペアを 1 字として数える（コードポイント数）。 */
     fun charLen(s: String): Int {
-        TODO("P1-A") // K/N: String.codePointCount 系が common に無いため自前（surrogate ペア数え）
+        // Swift の `s.unicodeScalars.count`（UTF-32 符号点）と同じ数え方。
+        // Kotlin の String は UTF-16 なので、サロゲートペア 1 組を 1 と数える
+        // （= JS の `[...s].length`。レビュー依頼文の「サロゲート 2 で合わせていた」は
+        // Swift の unicodeScalars は実際 1 を返すため、Swift ソース実測側を正とした）
+        var count = 0
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c.isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) {
+                i += 2
+            } else {
+                i += 1
+            }
+            count++
+        }
+        return count
     }
 
     /**
@@ -70,24 +85,80 @@ object PresentationValidate {
 
     /** 共有ラベルの正規化（TS `shareLabel`）。非文字列は空、改行/NUL は空白 1 個に潰し trim 後コードポイント max 字で切る。 */
     fun label(value: PresentationJSON?, max: Int = 80): String {
-        TODO("P1-A")
+        val s = (value as? PresentationJSON.Str)?.value ?: return ""
+        val v = jsTrim(collapseLineBreaks(s))
+        return takeCodePoints(v, max)
     }
 
     /** 共通の 1 行検証。 */
     fun line(value: PresentationJSON?, field: String, max: Int, required: Boolean): PresentationValidated<String> {
-        TODO("P1-A")
+        if (value == null || value == PresentationJSON.Null) {
+            return if (required) PresentationValidated.Ng("$field は空にできない") else PresentationValidated.Ok("")
+        }
+        val raw = (value as? PresentationJSON.Str)?.value
+            ?: return PresentationValidated.Ng("$field は文字列で")
+        val v = jsTrim(collapseLineBreaks(raw))
+        if (v.isEmpty()) {
+            return if (required) PresentationValidated.Ng("$field は空にできない") else PresentationValidated.Ok("")
+        }
+        val n = charLen(v)
+        if (n > max) return PresentationValidated.Ng("$field は $max 字まで（現在 $n 字）")
+        return PresentationValidated.Ok(v)
     }
 
     /** `/[\r\n\u0000]+/g → " "`。SSE の data 行と上映 DOM を改行から守る。 */
     fun collapseLineBreaks(s: String): String {
-        TODO("P1-A")
+        val out = StringBuilder(s.length)
+        var inRun = false
+        for (c in s) {
+            if (c == '\r' || c == '\n' || c == '\u0000') {
+                if (!inRun) {
+                    out.append(' ')
+                    inRun = true
+                }
+            } else {
+                out.append(c)
+                inRun = false
+            }
+        }
+        return out.toString()
     }
 
     /**
      * JS の `String.prototype.trim()` が落とす集合（WhiteSpace + LineTerminator、U+FEFF 含む）。
      * Kotlin stdlib の trim は NBSP/全角/U+FEFF を落とさないため**自前集合**（レビュー#7）。
+     * 集合はすべて BMP 符号点なので UTF-16 char 直接判定で Swift の scalar 判定と同値。
      */
+    private fun isJsTrimChar(c: Char): Boolean =
+        c in '\u0009'..'\u000D' ||
+            c == '\u0020' ||
+            c == '\u00A0' ||
+            c == '\u1680' ||
+            c in '\u2000'..'\u200A' ||
+            c == '\u2028' ||
+            c == '\u2029' ||
+            c == '\u202F' ||
+            c == '\u205F' ||
+            c == '\u3000' ||
+            c == '\uFEFF'
+
     fun jsTrim(s: String): String {
-        TODO("P1-A")
+        var start = 0
+        var end = s.length
+        while (start < end && isJsTrimChar(s[start])) start++
+        while (end > start && isJsTrimChar(s[end - 1])) end--
+        return s.substring(start, end)
+    }
+
+    /** 先頭 [max] コードポイント分だけ取る（サロゲートペアを割って切らない）。 */
+    private fun takeCodePoints(s: String, max: Int): String {
+        var count = 0
+        var i = 0
+        while (i < s.length && count < max) {
+            val c = s[i]
+            i += if (c.isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) 2 else 1
+            count++
+        }
+        return s.substring(0, i)
     }
 }

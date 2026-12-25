@@ -9,6 +9,9 @@ package app.konpeto.konpetools.core.api
 object PresentationURLString {
     /** 前後の空白を trim し、末尾の `/`（連続含む）を落とす。 */
     fun normalizedBase(raw: String): String {
-        TODO("P1-A")
+        // Swift の CharacterSet.whitespaces = U+0020 と U+0009 のみ（改行は含ない）。
+        // Kotlin の trim() は ISWSPACE 全集で範囲が違うため、集合を明示して 1:1 に寄せる。
+        val trimmed = raw.trim { it == ' ' || it == '\t' }
+        return trimmed.trimEnd('/')
     }
 }

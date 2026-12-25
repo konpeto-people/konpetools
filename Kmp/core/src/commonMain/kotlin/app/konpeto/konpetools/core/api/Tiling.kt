@@ -1,5 +1,8 @@
 package app.konpeto.konpetools.core.api
 
+import kotlin.math.abs
+import kotlin.math.max
+
 /**
  * 画面「使用領域」（visibleFrame）に規格化した矩形（Swift `UnitRect` の契約写し）。
  * 各辺 0...1、**y 起点は上**（画面座標系）。Cocoa 座標（左下原点）への変換はシェル責任（D-7）。
@@ -53,17 +56,27 @@ object Tiling {
 
     /** ウィンドウ（規格化枠）が tile と許容内で一致するか。 */
     fun matches(window: UnitRect, tile: Tile, tolerance: Double = TOLERANCE): Boolean {
-        TODO("P1-A")
+        val u = tile.unit
+        return abs(window.x - u.x) <= tolerance &&
+            abs(window.y - u.y) <= tolerance &&
+            abs(window.w - u.w) <= tolerance &&
+            abs(window.h - u.h) <= tolerance
     }
 
     /** どのタイル位置にもいるか（最大化含む）。「浮元に戻る余地があるか」の判定に使う。 */
     fun isTiled(window: UnitRect): Boolean {
-        TODO("P1-A")
+        return Tile.entries.any { matches(window, it) }
     }
 
     /** 半分タイルの巡回表: `[メイン右] + サブ画面の(左,右)組を screens 順 + [メイン左]`。 */
     fun halfCycle(screenCount: Int): List<TileStep> {
-        TODO("P1-A")
+        val steps = mutableListOf(TileStep(screenIndex = 0, tile = Tile.RIGHT_HALF))
+        for (s in 1..<max(screenCount, 1)) {
+            steps.add(TileStep(screenIndex = s, tile = Tile.LEFT_HALF))
+            steps.add(TileStep(screenIndex = s, tile = Tile.RIGHT_HALF))
+        }
+        steps.add(TileStep(screenIndex = 0, tile = Tile.LEFT_HALF))
+        return steps
     }
 
     /**
@@ -75,6 +88,16 @@ object Tiling {
         screenIndex: Int, rect: UnitRect, screenCount: Int, direction: Int,
         anchored: TileStep? = null,
     ): TileStep? {
-        TODO("P1-A")
+        val steps = halfCycle(screenCount = screenCount)
+        var current = steps.indexOfFirst {
+            it.screenIndex == screenIndex && matches(rect, it.tile)
+        }
+        if (current == -1 && anchored != null && anchored.screenIndex == screenIndex) {
+            current = steps.indexOf(anchored)
+        }
+        if (current == -1) return null
+        // Kotlin の % は負値で負を返すため、周回索引は明示的に正へ寄せる（Swift の (x + n) % n と同じ意図）
+        val index = ((current + direction) % steps.size + steps.size) % steps.size
+        return steps[index]
     }
 }

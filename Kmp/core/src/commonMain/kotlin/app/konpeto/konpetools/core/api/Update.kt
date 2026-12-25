@@ -1,5 +1,7 @@
 package app.konpeto.konpetools.core.api
 
+import kotlin.math.max
+
 /**
  * GitHub Releases API（`/releases/latest`）応答の最小フィールド（R6 自己アップデート。
  * Swift `ReleaseInfo` の契約写し）。JSON キーは `tag_name` / `browser_download_url`
@@ -50,16 +52,45 @@ object SelfUpdate {
      * null = **更新対象外扱い**（フェイルセーフ: dev ビルドが本番 zip で上書きされる事故を防ぐ）。
      */
     fun parseVersion(raw: String): List<Int>? {
-        TODO("P1-A")
+        val body = if (raw.startsWith("v")) raw.substring(1) else raw
+        // Swift の split(separator:) は空部分列を省く（"0..1" → [0,1]）。Kotlin の split とは
+        // 空要素の扱いが違うため明示的に除く（Swift 1:1 のための差分吸収）
+        val parts = body.split(".").filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
+        val numbers = ArrayList<Int>(parts.size)
+        for (part in parts) {
+            val value = part.toIntOrNull() ?: return null
+            if (value < 0) return null
+            numbers.add(value)
+        }
+        return numbers
     }
 
     /** 数値比較（短い側を 0 補完: `0.4` == `0.4.0`）。どちらか parse 不能なら false。 */
     fun isVersion(candidate: String, newerThan: String): Boolean {
-        TODO("P1-A")
+        val newer = parseVersion(candidate) ?: return false
+        val older = parseVersion(newerThan) ?: return false
+        val count = max(newer.size, older.size)
+        for (index in 0..<count) {
+            val a = if (index < newer.size) newer[index] else 0
+            val b = if (index < older.size) older[index] else 0
+            if (a != b) return a > b
+        }
+        return false
     }
 
     /** 最新リリース応答と現行版数から更新判定を決める。zip アセット欠落は [Decision.WaitingAsset]。 */
     fun decide(release: ReleaseInfo, currentVersion: String): Decision {
-        TODO("P1-A")
+        val version = if (release.tagName.startsWith("v")) release.tagName.substring(1) else release.tagName
+        if (!isVersion(version, newerThan = currentVersion)) return Decision.UpToDate
+        // zip アセット必須: タグだけ先行した谷間（D-14 のリリースフロー）は WaitingAsset で見送り。
+        // Swift は URL(string:)+scheme=="https" で検査するが、common に URL パーサが無いため
+        // 「https:// で始まる」で同等の防御をする（非 TLS / パース不能はすべて見送り側に倒れる）
+        val name = assetName(version)
+        val asset = release.assets.firstOrNull { it.name == name }
+        if (asset != null && asset.browserDownloadUrl.startsWith("https://")) {
+            return Decision.Update(UpdateTarget(version = version, downloadUrl = asset.browserDownloadUrl))
+        }
+        return Decision.WaitingAsset(version = version)
     }
 }

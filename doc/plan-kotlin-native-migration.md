@@ -47,8 +47,8 @@ Kmp/
 
 **エージェント A「core」**（所有: `Kmp/core/`）
 - Swift Core 14 ファイル 2,048 LOC を Kotlin へ。`AppSettings` の UserDefaults → CFPreferences 直叩き
-- `swift test` 123 本を **1 対 1 で kotlin.test へ移管**（本数の一致が合否ライン）
-- 完了条件: `:core` ビルド緑・テスト 123 本緑・presentation JSON の golden（TS 互換）が Swift 版と byte 一致
+- `swift test` **124 本**（plan 策定時の試算 123 は実測で 124 に修正・kb-kotlin-native §4）を **1 対 1 で kotlin.test へ移管**（本数の一致が合否ライン）
+- 完了条件: `:core` ビルド緑・テスト 124 本緑・presentation JSON の golden（TS 互換）が Swift 版と byte 一致
 
 **エージェント B「binders」**（所有: `Kmp/bind/`）
 - cinterop .def 4 個 + 自己検証デモ（各 1 実行ファイル）:
@@ -98,6 +98,6 @@ R2/R8 の Swift 側残クローズは本 series と独立に進めてよい
 ## 完了条件（全体）
 
 1. `Kmp/` 産の .app で全機能（クリップボード・タイル・バッテリー・設定・プレゼン）が現行同等に動く
-2. `swift test` 123 → `kotlin.test` 123 緑、lt-check（api 180 / start 52）が Kotlin バイナリで緑
+2. `swift test` 124（実測）→ `kotlin.test` 124 緑、lt-check（api 180 / start 52）が Kotlin バイナリで緑
 3. `measure-load.sh`: Footprint ≤35MB・CPU avg ≤0.2%
 4. ユーザー実機確認 OK → ✅（progress-flow 準守。✅ はユーザー判定のみ）
