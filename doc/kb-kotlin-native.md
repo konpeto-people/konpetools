@@ -112,3 +112,9 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
 - **未署名 kexe では TCC 権限（アクセシビリティ等）は取れない**（bundle ID+署名 ID 紐付け・kb-signing-tcc と同じ壁）。
   AX/ホットキー系の実機検証はターミナル経由許可か、P3 の .app バンドル（`kn-bundle.sh`）でやる
 - BSD socket: macOS は切断先 send で SIGPIPE 死 → `SO_NOSIGPIPE` + `SO_RCVTIMEO` を各 fd に
+
+## 8. AppKit interop について
+
+AppKit（メニュー・窓・TableView・target-action）の陷阱は **`doc/kb-kotlin-native-appkit.md`** に分離
+（最重要: K/N 2.4 では Kotlin カスタムメソッドが ObjC runtime に露出せず、target-action は
+`class_addMethod`+trampoline が唯一の口。実装は `Kmp/ui/.../ObjCTargetAction.kt`）。
