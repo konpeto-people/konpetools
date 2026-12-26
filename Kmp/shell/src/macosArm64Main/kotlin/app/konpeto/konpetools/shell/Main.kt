@@ -6,6 +6,9 @@
 package app.konpeto.konpetools.shell
 
 import app.konpeto.konpetools.shell.presentation.PresentationServe
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.toKString
 import platform.AppKit.NSApplication
 import platform.AppKit.NSApplicationActivationPolicy
@@ -19,11 +22,25 @@ private var delegateHolder: ShellApplication? = null
 @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 private fun redirectStdoutToLogFileUnlessTty() {
     if (platform.posix.isatty(1) != 0) return // 端末（tty）なら何もしない
+    if (stdoutIsPipe()) return // パイプ（Bun/検査台が読んでいる）もそのまま（§下注記）
     val home = platform.posix.getenv("HOME")?.toKString() ?: return
     val dir = "$home/Library/Logs/KonpeShell"
     // 0x1C0 = 0o700（self のみ rwx）。ACCESS_DEFAULT は platform.posix に無い（kb-kotlin-native §7）
     platform.posix.mkdir(dir, 0x1C0u)
     platform.posix.freopen("$dir/konpeShell.log", "a", platform.posix.stdout)
+}
+
+/// stdout がパイプかどうか（S_ISFIFO マクロは klib に生成されないため S_IFMT マスクで自己実装）。
+/// 意図: `open`/launchd 起動（stdout=/dev/null 等）はログへ逃がすが、**検査台（check-start.ts の
+/// Bun.spawn pipe など）が明示的にパイプで読んでいる場合は stdout を返す**。
+/// 親が `> file` にしたときは従来どおりログ freopen（自分の運用で確立済みなので変えない）。
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+private fun stdoutIsPipe(): Boolean = memScoped {
+    val st = alloc<platform.posix.stat>()
+    if (platform.posix.fstat(1, st.ptr) != 0) return@memScoped false
+    val S_IFMT = platform.posix.S_IFMT.toInt()
+    val S_IFIFO = platform.posix.S_IFIFO.toInt()
+    (st.st_mode.toInt() and S_IFMT) == S_IFIFO
 }
 
 /// konpeShell 入口。モードは 4 つ:

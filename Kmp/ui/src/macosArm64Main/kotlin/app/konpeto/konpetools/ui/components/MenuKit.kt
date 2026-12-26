@@ -67,23 +67,27 @@ class MenuLiveEntry(
     val titleProvider: () -> String?,
 ) : MenuNode
 
-/// メニューの `keyEquivalent` に載せるファンクションキー文字（R7）。
-/// AppKit はメニューのキー表記を私的領域（U+F7xx）の文字で受け取り、描画時に
+/// メニューの `keyEquivalent` に載せるファンクションキー文字（R7・マッピング訂正 R8）。
+/// AppKit はメニューのキー表記を私的領域（U+F700 台）の文字で受け取り、描画時に
 /// グリフ（←↑→↓）へ変換する。**表示は AppKit 描画の仕事**なので、文字列としては
 /// 生コードが不変であること selftest（`menucheck`）で検証する（K/N は `\u` エスケープ
 /// 構築で mojibake チェーン非依存・P1 §8 と同じ作法）。
+///
+/// **R8 実機訂正**: 当初「F702〜F705」並べ（LEFT=F702 は偶然正解）で、RIGHT が F1 表示に
+/// なった。Apple の正（`NSEvent.h` の NSUpArrowFunctionKey 群・当リポジトリでは
+/// [KeySymbols] の変換表 F700=↑/F701=↓/F702=←/F703=→ と一致）を下記に採用。
 object ArrowKeys {
+    /// ↑ （NSUpArrowFunctionKey = U+F700）。
+    const val UP = "\uF700"
+
+    /// ↓ （NSDownArrowFunctionKey = U+F701）。
+    const val DOWN = "\uF701"
+
     /// ← （NSLeftArrowFunctionKey = U+F702）。
     const val LEFT = "\uF702"
 
-    /// ↑ （NSUpArrowFunctionKey = U+F703）。
-    const val UP = "\uF703"
-
-    /// → （NSRightArrowFunctionKey = U+F704）。
-    const val RIGHT = "\uF704"
-
-    /// ↓ （NSDownArrowFunctionKey = U+F705）。
-    const val DOWN = "\uF705"
+    /// → （NSRightArrowFunctionKey = U+F703）。
+    const val RIGHT = "\uF703"
 }
 
 /// SF Symbol を menu 項目の template アイコンとして載せる（R7・MenuEntry/MenuSubmenu 共用）。

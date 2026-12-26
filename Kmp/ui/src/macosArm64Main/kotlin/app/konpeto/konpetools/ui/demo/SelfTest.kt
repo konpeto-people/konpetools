@@ -2,6 +2,7 @@
 
 package app.konpeto.konpetools.ui.demo
 
+import app.konpeto.konpetools.ui.components.ArrowKeys
 import app.konpeto.konpetools.ui.components.HistoryPanel
 import app.konpeto.konpetools.ui.components.KeyRecorder
 import app.konpeto.konpetools.ui.components.KeySymbols
@@ -145,11 +146,14 @@ internal fun runSelfTest(): Boolean {
     return ok
 }
 
-/// R7 メニュー検査（headless と `--gui-selftest` で共用）。生 GUI 不要の構造検査 3 項:
+/// R7 メニュー検査（headless と `--gui-selftest` で共用・R8 で矢印マッピング訂正）。
+/// 生 GUI 不要の構造検査 3 項:
 /// a) `MenuSubmenu`（「タイルデモ…」）が実 NSMenu として items=3 + 親項目に SF Symbol アイコン、
-/// b) 矢印 keyEquivalent: `ArrowKeys.LEFT`（U+F702）が NSMenuItem の生文字列として不変
-///    （codepoint 検証・mojibake チェーン非依存）。mask=⌘。**表示（⌘← グリフ）は AppKit の
-///    描画仕事**なので実機目視（自己宣言できるのは「生値が不変に渡っている」まで・正直記録）
+/// b) 矢印 keyEquivalent: **Apple 正式マッピング ↑=U+F700 / ↓=U+F701 / ←=U+F702 / →=U+F703**
+///    （R8 訂正。当初 F702〜F705 並べで → が F1 表示になった実機反馈うけ）が NSMenuItem の
+///    生文字列として不変（codepoint 検証・mojibake チェーン非依存）。mask=⌘。
+///    **表示（⌘← グリフ）は AppKit の描画仕事**なので実機目視（自己宣言できるのは
+///    「生値が不変に渡っている」まで・正直記録）
 /// c) `MenuLiveEntry` の空→hidden 切替（Swift battery visible=false 相当）。
 internal fun checkMenuR7(delegate: DemoDelegate): Boolean {
     val menu = delegate.buildStatusMenu()
@@ -177,17 +181,28 @@ internal fun checkMenuR7(delegate: DemoDelegate): Boolean {
     )
     ok = ok && structOk
 
-    // b) 矢印 keyEquivalent（U+F702 が生値で不変 + mask + アイコン）
-    val left = tileSub?.let { s ->
+    // b) 矢印 keyEquivalent（R8 訂正: Apple 正式マッピング ↑=F700/↓=F701/←=F702/→=F703 の
+    // 実コードポイント照合。item 実値 ←→ + 定数 ↑。生値不変 + mask + アイコン）
+    fun subItem(id: String) = tileSub?.let { s ->
         (0L until s.numberOfItems).mapNotNull { s.itemAtIndex(it) }
-            .firstOrNull { (it.representedObject as? String) == "tile-demo-left" }
+            .firstOrNull { (it.representedObject as? String) == id }
     }
+    val cmdMask = platform.AppKit.NSEventModifierFlagCommand
+    val left = subItem("tile-demo-left")
+    val right = subItem("tile-demo-right")
+    val up = subItem("tile-demo-max")
     val ke = left?.keyEquivalent ?: ""
     val cps = codePoints(ke)
-    val maskOk = (left?.keyEquivalentModifierMask ?: 0uL) == platform.AppKit.NSEventModifierFlagCommand
-    val arrowOk = cps == "f702" && ke.length == 1 && maskOk && left?.image != null
+    val cpsRight = codePoints(right?.keyEquivalent ?: "")
+    val cpsUp = codePoints(up?.keyEquivalent ?: "")
+    val upConst = codePoints(ArrowKeys.UP)
+    val maskOk = (left?.keyEquivalentModifierMask ?: 0uL) == cmdMask &&
+        (right?.keyEquivalentModifierMask ?: 0uL) == cmdMask &&
+        (up?.keyEquivalentModifierMask ?: 0uL) == cmdMask
+    val arrowOk = cps == "f702" && cpsRight == "f703" && cpsUp == "f700" && upConst == "f700" &&
+        ke.length == 1 && maskOk && left?.image != null
     DemoLog.line(
-        "menucheck arrow keyEquivalent cps=[$cps](期待 f702=U+F702 ←) len=${ke.length} mask⌘=$maskOk 子アイコン=${left?.image != null} = $arrowOk",
+        "menucheck arrow keyEquivalent ←=[$cps](期待 f702) →=[$cpsRight](期待 f703) ↑=[$cpsUp] 定数↑=[$upConst](期待 f700) len=${ke.length} mask⌘=$maskOk 子アイコン=${left?.image != null} = $arrowOk",
     )
     ok = ok && arrowOk
 

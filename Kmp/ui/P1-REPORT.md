@@ -760,3 +760,44 @@ ui 公開 API 後方互換 = ShellApplication 既存呼び出しそのまま可�
 **ユーザー実機確認（1 行）**: メニューバーの KD アイコン →「タイルデモ…」に**矢印付きキー表記
 （⌘←・⌘→）が表示される**ことと、「バッテリー 87%（デモ）」行の表示（アイコンは macOS 27 では
 上記のとおり既定で隠れる — 隠れていればむしろ OS 挙動どおり）。
+
+### §16 訂正（R8・2026-12-26・ArrowKeys コードポイント 1 ズレの実機反馈）
+
+**症状（実機）**: メニュー「その他…」のキー表記が `左半分 ⌘←`（正しい）に対し
+`右半分 ⌘F1`・`最大化 ⌘▶`・`右上 1/4 ^⌘F1` と化けていた。
+
+**原因（正直記録）**: R7 の ArrowKeys を「F702〜F705 の連番」と**思い込みで並べた**。
+Apple の正は私的領域の**先頭 4 つ**で、矢印は F700 番台の途中ではなく始まりに居る:
+
+| 定数 | R7 の誤り | 正（NSEvent.h） | 誤時の実表示 |
+|---|---|---|---|
+| UP | U+F703 | **U+F700**（NSUpArrowFunctionKey） | →（右グリフ） |
+| DOWN | U+F705 | **U+F701**（NSDownArrowFunctionKey） | F2 |
+| LEFT | U+F702 | **U+F702**（NSLeftArrowFunctionKey） | （偶然正解） |
+| RIGHT | U+F704 | **U+F703**（NSRightArrowFunctionKey） | F1 |
+
+教訓: **LEFT が偶然合っていたため menucheck（LEFT のみ検証）を通過してしまった**。
+「1 本正しければ連番の残りも正しい」は成立しない（F704/F705 は本当に F1/F2 キー）。
+当リポジトリの `KeySymbols` 変換表（F700=↑/F701=↓/F702=←/F703=→）が既に正だった —
+**既存の単一データ源を先に照合すべき**だった（自前定数を置く前に気付け、という話）。
+
+**修正**: `ArrowKeys` を正のマッピングへ（**公開名 UP/DOWN/LEFT/RIGHT は不変**なので
+ShellApplication 側は無変換で表示が ⌘→・⌘↑ に直る）。menucheck は「LEFT 1 本」から
+**←=f702 / →=f703 / ↑=f700 の 3 方向 item 実値 + 定数 ↑** の照合に強化した
+（デモ「最大化」に ↑⌘ を追加して item 実値検証の口にした）。
+
+**訂正後の menucheck 出力（`--selftest` / `gui-selftest menuR7` 共通）**:
+
+```
+menucheck submenu title='タイルデモ…' items=3(期待3) 親アイコン=true = true
+menucheck arrow keyEquivalent ←=[f702](期待 f702) →=[f703](期待 f703) ↑=[f700]
+  定数↑=[f700](期待 f700) len=1 mask⌘=true 子アイコン=true = true
+menucheck liveRow 空→hidden=true 非空→表示=true = true
+```
+
+検証連鎖（R8）: `:ui:build` 緑 → `--selftest` PASS(exit 0) → bundle →
+`gui-selftest` 全検査維持 + menuR7 PASS → sentinel 終了 OK → `:shell:build` 緑
+（ArrowKeys 名前参照のみで再結線不要の実証）。
+
+**ユーザー実機確認（1 行）**: メニュー「その他…」で `右半分 ⌘→`・`右上 1/4 ⌃⌘→`・
+（デモの）`最大化 ⌘↑` と**矢印グリフが揃って表示される**こと（F1/F2 表記が消えていれば OK）。

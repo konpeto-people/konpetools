@@ -291,6 +291,8 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
                     ),
                     MenuEntry(
                         title = "最大化", id = "tile-demo-max", symbolName = "rectangle.fill",
+                        keyEquivalent = ArrowKeys.UP, // R8: ↑=F700 の item 実値検証も兼ねる
+                        keyEquivalentModifierMask = NSEventModifierFlagCommand,
                         onClick = { tileDemoApplied = "max" },
                     ),
                 ),
