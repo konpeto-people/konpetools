@@ -1,21 +1,25 @@
-package app.konpeto.konpetools.ui.demo
+package app.konpeto.konpetools.ui.components
 
 import platform.AppKit.NSEvent
 import platform.AppKit.NSEventMaskKeyDown
 import platform.AppKit.NSButton
 
-/// 録音部品のデモ（Swift 側 ShortcutRecorder の K/N 版・P1-C）。
+/// ショートカット録音部品（Swift 側 ShortcutRecorder の K/N 版・P2 で components 化）。
 ///
 /// 「クリック → 次のキー入力を capture」を `NSEvent.addLocalMonitorForEvents`
 /// （**局所イベント監視**。このアプリに届いたキーだけ見える・権限不要）で実装する。
-/// グローバルホットキー（Carbon）は :bind 領域なので本デモでは使わない（plan P1-C）。
+/// グローバルホットキー（Carbon RegisterEventHotKey）は :bind / shell/system（B）の領域で、
+/// ここでは使わない。
+///
+/// 出力の意味（D-11 の解釈境界）: `onChange` の `modifiers` は **NSEvent の modifierFlags**
+/// （UI が拾った生の値）。Carbon 生値への換算（RegisterEventHotKey が欲しい形）は
+/// 結線側（shell/uimods の SettingsModule）の責務。
 ///
 /// Swift 側からの教訓を反映（doc/kb-hotkey-recorder.md）:
-/// - 録音は同時 1 本。2 つの local monitor が同じキーを二度食べる事故の回避
-///   → 所有側（設定窓）で単一スロット管理し、開始時に旧録音を中止する
+/// - 録音は同時 1 本。所有側（設定窓）で単一スロット管理し、開始時に旧録音を中止する
 /// - Esc 中止は成功経路（onChange）を通さない → onCancel を分ける
-/// - 修飾キー単体押下は採らない（⌃⌥⌘ のいずれかと組むこと）
-internal class LocalKeyRecorder(
+/// - 修飾キー単体押下は採らない（⌃⌥⌘ のいずれかと組むこと。⇧ 単独不可・併用可）
+class KeyRecorder(
     /// 表示に使うボタン（title を書き換える）。
     private val button: NSButton,
     /// 録音成功時: (keyCode, NSEvent 修飾キービット, 表示文字列)。
@@ -62,51 +66,20 @@ internal class LocalKeyRecorder(
             onCancel()
             return null
         }
-        val hasModifier = (flags and MODIFIER_ACCEPT_MASK) != 0uL
-        if (!hasModifier) return null // 修飾なし単発キーは「ショートカット」として採らない
+        if ((flags and KeySymbols.acceptModifierMask) == 0uL) return null // 修飾なし単発キーは採らない
         // K/N は NSString* を Kotlin String として出す（NSString の length を見ないで済む）
         val keyChar = event?.charactersIgnoringModifiers?.firstOrNull()
         if (keyChar == null || keyChar == ' ') return null
         stop()
-        val text = displayString(flags, keyChar)
+        val text = KeySymbols.displayString(flags, keyChar)
         display = text
         onChange(keyCode, flags, text)
         return null // 録音に使ったキーはアプリ側ショートカットとして再発火させない
-    }
-
-    /// 表示文字列（⌃⌥⇧⌘ 順 + キー記号）。Swift 側 ShortcutRecorder.displayString 相当。
-    private fun displayString(flags: ULong, key: Char): String {
-        val sb = StringBuilder()
-        for ((symbol, bit) in DemoSettings.modifierSymbols) {
-            if (flags and bit != 0uL) sb.append(symbol)
-        }
-        return sb.append(keySymbol(key)).toString()
     }
 
     companion object {
         private const val PLACEHOLDER = "ショートカットを記録"
         private const val RECORDING_TITLE = "キーを押してください…（Esc で中止）"
         private const val ESC_KEYCODE = 53L
-
-        /// 「採る」に必要な修飾キー（⌃⌥⌘。⇧ 単独は不可・併用は上の表示側で通る）。
-        private val MODIFIER_ACCEPT_MASK: ULong =
-            DemoSettings.modifierSymbols
-                .filter { it.first != SYMBOL_SHIFT }
-                .fold(0uL) { acc, entry -> acc or entry.second }
-
-        /// 矢印キー等の charactersIgnoringModifiers は私的領域コード（0xF7xx）。
-        /// そのまま表示するとグリフ無く「?」になる（kb-hotkey-recorder 実測）→ 記号マップ。
-        /// 記号は `\u` エスケープ（ソースバイト符号化に依存しない・ラウンド 2 対策）。
-        private fun keySymbol(key: Char): String = when (key.code) {
-            0xF700 -> "\u2191" // ↑
-            0xF701 -> "\u2193" // ↓
-            0xF702 -> "\u2190" // ←
-            0xF703 -> "\u2192" // →
-            0x7F -> "\u232B" // ⌫
-            0x0D, 0x03 -> "\u21A9" // ↩
-            0x09 -> "\u21E5" // ⇥
-            else -> key.uppercase()
-        }
     }
 }
-

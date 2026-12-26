@@ -2,6 +2,16 @@
 
 package app.konpeto.konpetools.ui.demo
 
+import app.konpeto.konpetools.ui.components.HistoryPanel
+import app.konpeto.konpetools.ui.components.KeySymbols
+import app.konpeto.konpetools.ui.components.MenuController
+import app.konpeto.konpetools.ui.components.MenuDivider
+import app.konpeto.konpetools.ui.components.MenuEntry
+import app.konpeto.konpetools.ui.components.MenuGroup
+import app.konpeto.konpetools.ui.components.MenuLiveEntry
+import app.konpeto.konpetools.ui.components.MenuNode
+import app.konpeto.konpetools.ui.components.SettingsFormWindow
+import app.konpeto.konpetools.ui.components.StatusItemHost
 import platform.AppKit.*
 import platform.Foundation.NSBundle
 import platform.Foundation.NSFileManager
@@ -11,31 +21,46 @@ import platform.darwin.NSObject
 import platform.posix.getpid
 import platform.posix.sleep
 
-/// デモアプリ本体（AppDelegate 相当）。Swift 側 Sources/AppDelegate.swift の
-/// 「ステータスメニュー構成・終了」を手本に、K/N で同等の骨格を作る（P1-C）。
+/// デモアプリ本体（AppDelegate 相当・P2 で components の薄い消費者へ）。
+///
+/// P2 R1 以降の役割: 「宣言したメニュー項目（[statusMenuSpecs]）と窓パラメータを
+/// components に渡す」だけ。メニュー組立・target-action 結線・窓・録音はすべて
+/// `app.konpeto.konpetools.ui.components` 側（shell 結線と同じ口を消費している = デモが
+/// 結線リハーサルになる構成）。
 ///
 /// - `NSApplication.sharedApplication` を main() で握り、delegate はここ（NSObject サブクラス）
-/// - `NSStatusItem` + `NSMenu`: submenu・target-action・`menuNeedsUpdate` のライブ表示
-/// - 局所イベント監視（[startKeyMonitor]）: デモショートカットと打鍵カウンタ。
-///   録音部品（LocalKeyRecorder）も同じ `addLocalMonitorForEvents` の使い回し
-/// - 「終了」は AppKit 標準 `terminate:` へ直結 → `applicationWillTerminate` にログ
+/// - `MenuController` + `StatusItemHost`: NSStatusItem+NSMenu（submenu・ライブ行込み）
+/// - 局所イベント監視（[startKeyMonitor]）: デモショートカットと打鍵カウンタ
+/// - 「終了」は `NSApplication.terminate:`（情報タブボタンは selector 直結、
+///   メニュー項目はクロージャ経由で同じ terminate: を呼ぶ）
 ///
-/// グローバルホットキー（Carbon RegisterEventHotKey）は :bind 領域のため本デモは使わない。
+/// グローバルホットキー（Carbon RegisterEventHotKey）は :bind / shell/system（B）領域。
 /// 代替として **局所監視**（このアプリが前面の時だけ効く）でショートカットデモを実現する。
-internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol, NSMenuDelegateProtocol {
-
-    /// メニューバーアイコン（ステータスアイテム）。
-    private var statusItem: NSStatusItem? = null
-
-    /// メニューのライブ更新用項目（キー打鍵数。menuNeedsUpdate で書き換える）。
-    private var keyCountItem: NSMenuItem? = null
-
-    /// サブメニューのラジオ状態表示用（表示モード 3 択のデモ）。
-    private var radioItems: List<NSMenuItem> = emptyList()
+internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
 
     private val settings = DemoSettings()
-    private val settingsWindow = DemoSettingsWindow(settings)
-    private val historyWindow = DemoHistoryWindow()
+
+    /// メニュー組立（自らが NSMenuDelegate としてライブ行も更新する）。
+    private val menuController = MenuController()
+
+    /// メニューバー常駐アイコン。
+    private val statusHost = StatusItemHost()
+
+    private val settingsWindow = SettingsFormWindow(
+        target = DemoSettingsTarget(settings),
+        windowTitle = "KonpeTools Kotlin/Native UI デモ 設定",
+        aboutText = "KonpeTools Kotlin/Native UI デモ（P2-R1)\n" +
+            "bundle id: app.konpeto.konpetools.ui.demo\n" +
+            "AppKit interop 検証用。本番 app.konpeto.konpetools とは別 ID（TCC 保護）",
+        quitButtonTitle = "デモを終了",
+        countRange = 1L..100L,
+        autostartTitle = "ログイン時に起動（ダミー・ファイルは書きません）",
+    )
+    private val historyWindow = HistoryPanel(
+        source = DummyHistorySource(),
+        windowTitle = "履歴リスト",
+        titleSuffix = "（デモ 5 件）",
+    )
 
     /// アプリ全体に入っている局所キー監視のハンドル（removeMonitor に渡す）。
     private var keyMonitor: Any? = null
@@ -60,16 +85,15 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol, NSMenuD
             }
         }
 
-        // ステータスアイテム（メニューバー常駐の入口）。title にデモ識別文字列を出す
-        // （検証要件: 実機で本番アプリと見分けられること。SF Symbol も併用）。
-        val item = NSStatusBar.systemStatusBar()
-            .statusItemWithLength(NSVariableStatusItemLength)
-        item.button?.title = "KD"
-        item.button?.image = NSImage.imageWithSystemSymbolName(
-            "wrench.and.screwdriver", accessibilityDescription = "KonpeTools K/N UI Demo",
+        // ステータスアイテム（メニューバー常駐の入口）: 宣言 → rebuild → install。
+        val byId = menuController.rebuild(statusMenuSpecs())
+        byId["mode-0"]?.state = NSControlStateValueOn // ラジオ初期値（表示モード=標準）
+        statusHost.install(
+            title = "KD", // 検証要件: 実機で本番アプリと見分けられる識別文字列（SF Symbol 併用）
+            symbolName = "wrench.and.screwdriver",
+            accessibilityDescription = "KonpeTools K/N UI Demo",
+            menu = menuController.menu,
         )
-        item.menu = buildStatusMenu()
-        statusItem = item
 
         startKeyMonitor()
         installQuitSentinel()
@@ -86,105 +110,82 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol, NSMenuD
                     "historyVisible=${historyWindow.isVisible()} " +
                     "（設定窓=タブ2+GridView4行 / 履歴窓=テーブル5行）",
             )
-            // ラウンド 2 指摘の機械検査: フォームが tab view 内に収まっているか +
-            // 録音ボタンの表示（⌥⌘U）が不変か。座標と codepoint を実測してログへ出す。
+            // ラウンド 2/3 指摘の機械検査: フォームが tab view 内に収まっているか +
+            // tabView がタイトルバー下に余白を持って収まるか + 録音ボタンの表示（⌥⌘U）が
+            // 不変か。座標と codepoint を実測してログへ出す（components 側の検証面）。
             DemoLog.line("gui-selftest layout: ${settingsWindow.selfTestReport()}")
         }
     }
 
-    /// メニュー構成（**GUI 自己テストからも同じ函数を通す** — ステータスバーを作らず
-    /// NSMenu だけを返すので window server 無しでも組み立てられる）。
+    /// メニューを構築して NSMenu を返す（**GUI 自己テストからも同じ函数を通す** —
+    /// ステータスバーを作らず NSMenu だけを組み立てられる）。再入可（rebuild は差し替え）。
     internal fun buildStatusMenu(): NSMenu {
-        val menu = NSMenu()
-        menu.delegate = this // NSMenuDelegate: menuNeedsUpdate でライブ更新
-
-        // ステータスメニューの keyEquivalent はアプリ前面時にだけ効く（グローバルではない）
-        // ので、表示ショートカット表記 + 局所監視の二本立てにする（実運用の ⌘⌥V 相当は
-        // P2 で :bind の Carbon ホットキーが担う）。
-        // 自前 action は installTargetAction で runtime 登録（理由・機構は ObjCTargetAction.kt）。
-        // 同一 selector への再登録はハンドラ表の差し替えだけなので buildStatusMenu 再入も安全。
-        val menuAction = installTargetAction(this, "demoMenuAction:") { demoMenuAction(it) }
-        val radioAction = installTargetAction(this, "demoRadioClicked:") { demoRadioClicked(it) }
-        // 表示用ショートカット記号は \u エスケープ定数（SYMBOL_*）で組み立てる
-        // （mojibake 対策・ラウンド 2。`--selftest` strcheck が往復不変を検証する）
-        val so = SYMBOL_OPTION
-        val sc = SYMBOL_COMMAND
-        val showMenuItem = makeItem("メニュー表示（${so}${sc}M）", menuAction, rep = "show-menu")
-        val settingsItem = makeItem("設定窓を開閉（${so}${sc}S）", menuAction, rep = "settings", key = ",")
-        settingsItem.keyEquivalentModifierMask =
-            NSEventModifierFlagOption.toULong() or NSEventModifierFlagCommand.toULong()
-        val historyItem = makeItem("履歴リストを開閉（${so}${sc}H）", menuAction, rep = "history", key = "h")
-        historyItem.keyEquivalentModifierMask =
-            NSEventModifierFlagOption.toULong() or NSEventModifierFlagCommand.toULong()
-        val tileItem = makeItem("ダミー操作: タイル風クリック（representedObject 参照）", menuAction, rep = "tile-dummy")
-
-        // submenu デモ: 表示モード 3 択（state をラジオのように 1 個だけ ON）。
-        val submenuParent = NSMenuItem(title = "表示モード…", action = null, keyEquivalent = "")
-        val submenu = NSMenu(title = "表示モード")
-        radioItems = listOf("標準", "ミニマル", "プレゼン").mapIndexed { index, label ->
-            val radio = NSMenuItem(title = label, action = radioAction, keyEquivalent = "")
-            radio.target = this
-            radio.representedObject = index.toString()
-            radio.state = if (index == 0) NSControlStateValueOn else NSControlStateValueOff
-            submenu.addItem(radio)
-            radio
-        }
-        submenuParent.submenu = submenu
-
-        // ライブ表示行（action なし = 自動で disabled になる情報専用行。menuNeedsUpdate で更新）。
-        val live = NSMenuItem(title = "打鍵数: 0（局所イベント監視）", action = null, keyEquivalent = "")
-        keyCountItem = live
-
-        val quit = NSMenuItem(title = "終了", action = TERMINATE_SEL, keyEquivalent = "q")
-        quit.target = NSApplication.sharedApplication // AppKit 標準 terminate:（自前 selector なし）
-
-        menu.addItem(showMenuItem)
-        menu.addItem(settingsItem)
-        menu.addItem(historyItem)
-        menu.addItem(tileItem)
-        menu.addItem(NSMenuItem.separatorItem())
-        menu.addItem(submenuParent)
-        menu.addItem(live)
-        menu.addItem(NSMenuItem.separatorItem())
-        menu.addItem(quit)
-        return menu
+        val byId = menuController.rebuild(statusMenuSpecs())
+        byId["mode-0"]?.state = NSControlStateValueOn
+        return menuController.menu
     }
 
-    /// メニュー項目 1 本（部品単位のコメント: タイトル・selector・dispatch キー）。
-    private fun makeItem(title: String, action: SelRef, rep: String, key: String = ""): NSMenuItem {
-        val item = NSMenuItem(title = title, action = action, keyEquivalent = key)
-        item.target = this // action は installTargetAction 済みの `demoMenuAction:`（trampoline 経由）
-        item.representedObject = rep // アクション側の dispatch キー
-        return item
-    }
-
-    /// メニューを開く直前のライブ更新（Swift 側 menuNeedsUpdate 相当）。
-    override fun menuNeedsUpdate(menu: NSMenu) {
-        keyCountItem?.title = "打鍵数: $keyDownCount（局所イベント監視）"
-    }
-
-    // MARK: - メニューアクション（selector: `demoMenuAction…` / `demoRadioClicked…`）
-
-    /// メニュー項目クリック共通 dispatch。representedObject の id で引く
-    /// （Swift 側 tileMenuClicked と同じ流儀・単一のデータ源）。
-    fun demoMenuAction(sender: Any?) {
-        val rep = (sender as? NSMenuItem)?.representedObject?.toString() ?: return
-        DemoLog.line("menu action: $rep")
-        when (rep) {
-            "show-menu" -> statusItem?.button?.performClick(null) // メニューを実際にポップアップ
-            "settings" -> settingsWindow.toggle()
-            "history" -> historyWindow.toggle()
-            "tile-dummy" -> DemoLog.line("ダミータイル発火（P2 で :bind/:core と結線する場所）")
-        }
-    }
-
-    /// サブメニューのラジオ選択。selector: `demoRadioClicked…`
-    fun demoRadioClicked(sender: Any?) {
-        val index = (sender as? NSMenuItem)?.representedObject?.toString()?.toIntOrNull() ?: return
-        radioItems.forEachIndexed { i, item ->
-            item.state = if (i == index) NSControlStateValueOn else NSControlStateValueOff
-        }
-        DemoLog.line("display mode = $index")
+    /// メニューの宣言（components.MenuKit へ渡すだけ。結線は MenuController が肩代わり）。
+    /// 表示用ショートカット記号は [KeySymbols] エスケープ定数から組み立てる
+    /// （mojibake 対策・ラウンド 2。`--selftest` strcheck が往復不変を検証する）。
+    private fun statusMenuSpecs(): List<MenuNode> {
+        val so = KeySymbols.OPTION
+        val sc = KeySymbols.COMMAND
+        val optCmd = NSEventModifierFlagOption or NSEventModifierFlagCommand
+        return listOf(
+            // ステータスメニューの keyEquivalent はアプリ前面時にだけ効く（グローバルではない）
+            // ので、表示ショートカット表記 + 局所監視の二本立てにする（実運用の ⌘⌥V 相当は
+            // P2 で :bind の Carbon ホットキーが担う）。
+            MenuEntry(
+                title = "メニュー表示（${so}${sc}M）", id = "show-menu",
+                onClick = {
+                    DemoLog.line("menu action: show-menu")
+                    statusHost.button?.performClick(null) // メニューを実際にポップアップ
+                },
+            ),
+            MenuEntry(
+                title = "設定窓を開閉（${so}${sc}S）", id = "settings",
+                onClick = { settingsWindow.toggle() },
+                keyEquivalent = ",", keyEquivalentModifierMask = optCmd,
+            ),
+            MenuEntry(
+                title = "履歴リストを開閉（${so}${sc}H）", id = "history",
+                onClick = { historyWindow.toggle() },
+                keyEquivalent = "h", keyEquivalentModifierMask = optCmd,
+            ),
+            MenuEntry(
+                title = "ダミー操作: タイル風クリック（representedObject 参照）", id = "tile-dummy",
+                onClick = {
+                    DemoLog.line("ダミータイル発火（P2 で :bind/:core と結線する場所）")
+                },
+            ),
+            MenuDivider,
+            // submenu デモ: 表示モード 3 択（sender.menu の兄弟を radio に切り替える）。
+            MenuGroup(
+                title = "表示モード…",
+                children = listOf("標準", "ミニマル", "プレゼン").mapIndexed { index, label ->
+                    MenuEntry(
+                        title = label, id = "mode-$index",
+                        onClick = { item ->
+                            item.menu?.itemArray?.forEach { sibling ->
+                                (sibling as? NSMenuItem)?.state =
+                                    if (sibling === item) NSControlStateValueOn else NSControlStateValueOff
+                            }
+                            DemoLog.line("display mode = $index")
+                        },
+                    )
+                },
+            ),
+            // ライブ表示行（action なし = 自動 disabled の情報行。menuNeedsUpdate で更新）。
+            MenuLiveEntry(id = "keycount", titleProvider = { "打鍵数: $keyDownCount（局所イベント監視）" }),
+            MenuDivider,
+            // 終了: terminate: 直結（情報タブのボタンが selector 直結経路を維持している）。
+            MenuEntry(
+                title = "終了", id = "quit",
+                onClick = { NSApplication.sharedApplication.terminate(null) },
+                keyEquivalent = "q",
+            ),
+        )
     }
 
     // MARK: - 局所イベント監視（デモショートカット + 打鍵カウンタ）
@@ -200,8 +201,8 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol, NSMenuD
             keyDownCount++
             val keyCode = event?.keyCode?.toLong() ?: -1L
             val flags = event?.modifierFlags ?: 0uL
-            val cmdOpt = flags and NSEventModifierFlagCommand.toULong() != 0uL &&
-                flags and NSEventModifierFlagOption.toULong() != 0uL
+            val cmdOpt = flags and NSEventModifierFlagCommand != 0uL &&
+                flags and NSEventModifierFlagOption != 0uL
             val ch = event?.charactersIgnoringModifiers?.firstOrNull()?.lowercaseChar() ?: ' '
             when {
                 keyCode == ESC_KEYCODE -> { // Esc = 前面のデモ窓を閉じる
@@ -209,7 +210,7 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol, NSMenuD
                     historyWindow.closeIfKey()
                     null
                 }
-                cmdOpt && ch == 'm' -> { statusItem?.button?.performClick(null); null }
+                cmdOpt && ch == 'm' -> { statusHost.button?.performClick(null); null }
                 cmdOpt && ch == 's' -> { settingsWindow.toggle(); null }
                 cmdOpt && ch == 'h' -> { historyWindow.toggle(); null }
                 else -> event // それ以外のキーは素通し（窓のテキスト入力などを壊さない）

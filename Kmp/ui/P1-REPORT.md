@@ -302,3 +302,58 @@ gui-selftest layout: form 317x108 at(40,131) tabContent 420x230 at(20,25) formIn
 
 **ユーザー再確認（1 行）**: `open Kmp/ui/build/bundle/KonpeUiDemo.app` → 設定窓を開いて
 **「タブ見出し（一般/情報）がタイトルバーに切れず完全に visible」**なら OK。
+
+## 10. P2 ラウンド 1（2026-12-26・components 抽出 + shell/uimods 結線）
+
+### 10-1. `app.konpeto.konpetools.ui.components` public API 一覧
+
+| ファイル | 公開シンボル | 役割 |
+|---|---|---|
+| `TargetAction.kt` | `installTargetAction(target, selectorName, handler): SelRef` / `typealias SelRef` / `TERMINATE_SEL` | K/N で AppKit target-action に Kotlin クロージャを結線する唯一の口（`class_addMethod` + trampoline・§5-1/§5-3 の教訓の実装体。demo から昇格） |
+| `KeySymbols.kt` | `object KeySymbols`（`CONTROL/OPTION/SHIFT/COMMAND`・`modifierSymbols`・`acceptModifierMask`・`displayString`・`keySymbol`） | キー記号 ⇔ NSEvent ビットの単一データ源。`\u` エスケープ構築（§8 mojibake 対策） |
+| `KeyRecorder.kt` | `class KeyRecorder(button, onChange, onCancel)`・`display`・`start/stop/isRecording` | 局所監視ショートカット録音（`LocalKeyRecorder` の一般化。出力 modifiers は **NSEvent 生値**＝換算は結線側） |
+| `SettingsFormWindow.kt` | `class SettingsFormWindow(target, windowTitle, aboutText, quitButtonTitle, countRange, autostartTitle)`・`SettingsFormTarget` protocol | 設定窓部品（tab/grid レイアウトの約束は §8/§9 のまま・崩すな）。保存先は protocol 注入 |
+| `HistoryPanel.kt` | `class HistoryPanel(source, windowTitle, titleSuffix, emptyText)`・`HistoryRowSource` protocol | 履歴窓部品。**ダミー 5 行 → protocol 注入データソース化**。0 件で「履歴はまだありません」ラベル表示・`refresh()` で再評価 |
+| `MenuKit.kt` | `MenuEntry/MenuDivider/MenuGroup/MenuLiveEntry`（`MenuNode` sealed）・`MenuController`・`StatusItemHost` | メニュー宣言→NSMenu 組立→selector 結線まで肩代わり（Swift 版 Utility の「出稿」思想）。ライブ行は `menuNeedsUpdate` で再評価 |
+
+`ui/demo` は薄い消費者（`DemoSettingsTarget`/`DummyHistorySource` 注入）に移行。demo 独自ファイルは `DemoMain/DemoDelegate/DemoLog/DemoSettings/DemoTargets/SelfTest` の 6 本のみに縮小。
+
+### 10-2. 移行で動いた検査 / 新出の陷阱
+
+- 動いた（= components 経由でも壊れずに緑）: `--selftest` 全項目（strcheck・trampoline performSelector 往復・protocol selector 露出・**データソース 5 行 + 空 0 行**）・`--gui-selftest` layout（`formInsideTab=true tabClip=false tab上余白=12px 録音ボタン='⌥⌘U' 表示不変=true`、§9 と同値を再現）
+- 新出陷阱 ①: **ファイル先頭に `@file:OptIn(ExperimentalForeignApi::class)` を忘れたファイルを 1 つ移すと、移した先の行番号で大量 opt-in エラー**になる（demo では効いていた file 単位 opt-in は移譲しない）
+- 新出陷阱 ②: `NSTextField(labelWithString = …)`（コンストラクタ風）は無く **`NSTextField.labelWithString(…)`（パッケージスコープ拡張）** のみ。KDoc の Swift 名を鵜呑みにすると別関数候補に解決されて分かりにくいエラーになる
+- 新出陷阱 ③: `NSEventModifierFlag*` 定数はこの klib で既に **ULong**。demo 時代からの `.toULong()` は冗長警告（今回全除去）
+- 新出陷阱 ④: `NSMenu.forEach` は無く **`item.menu?.itemArray?.forEach`**（Kotlin イテラブル拡張は `NSArray` に直接は効かない）
+
+### 10-3. `shell/uimods`（SettingsModule・新規领域）
+
+- `PreferencesStore.kt`: `PreferencesKeyValueStore`（**suiteName = 本番 bundle ID** → Swift 版 standard UserDefaults と同一 plist。設定引き継ぎが効く）+ `MemoryKeyValueStore`（検証用）。
+  - **陷阱**: `NSNumber.numberWithLongLong/numberWithDouble/numberWithBool` はこの platform klib で**参照解決できない**（klib メタデータに名はあるが compile 不可）。→ **Kotlin 数値/Boolean を `setObject` の `id` 引数に直接渡して自動ブリッジ**（NSNumber/__NSCFBoolean）する方針に変更。読取は `objectForKey as? NSNumber` + `longLongValue()`（こちらは可）
+- `SettingsModule.kt`: `AppSettings` ⇔ `SettingsFormTarget` 結線。件数上限は core の 1..2000 clamp・ショートカットは **NSEvent→Carbon 換算して生値保存**（⌥⌘=0x900・B の `RegisterEventHotKey` が読む形）・ログイン時起動は AppSettings にキーが無いので **意図フラグを `loginLaunchEnabled` でKeyValueStore に保存のみ**（実体=LaunchAgent は B。core 冻结のためキー定数は uimods に集約）
+- `settingsModuleSelfTest()`（facade public・main 未結線）: メモリストアで **11 項目全 PASS(exit 0)** — 件数 123 往復・clamp 0→1/5000→2000・Carbon 0x900・keyCode 9・表示 ⌥⌘V・reset で消滅+既定フォールバック・autostart OFF→ON→OFF 往復
+
+### 10-4. 司会への Main.kt 結線依頼（1 行級）
+
+```kotlin
+// 常駐本体（konpeShell）での生成例 — Preferences は本番 suite に直行
+val prefs = PreferencesKeyValueStore()                       // suiteName=app.konpeto.konpetools
+val module = SettingsModule(AppSettings(prefs), prefs)       // :ui 依存は既に通っている
+val settingsWindow = SettingsFormWindow(target = module, aboutText = <版数・ID>)
+val historyPanel = HistoryPanel(source = <B/A の実データ HistoryRowSource>,
+                                titleSuffix = module.historyTitleSuffix())
+// B 側ホットキー結線: module.settings.shortcutKeyCode/shortcutModifiers（Carbon 生値・null=既定 ⌥⌘V keyCode 9）
+// B 側 LaunchAgent 結線: module.autostartEnabled（true=登録意図。読み取り専用で OK）
+// 検証だけ走らせるなら: println(settingsModuleSelfTest())   // true + "uimods-selftest: PASS"
+```
+
+### 10-5. 検証連鎖とブロッカー
+
+`:ui:build` 緑 → demo `--selftest` PASS(exit 0) → `kn-bundle.sh Debug adhoc` codesign OK →
+`open --args --gui-selftest` 緑（§9 と同値）→ sentinel 終了 OK（pgrep 消滅）。
+
+**:shell は緑確認できていない（司会報告）** — `:core` が他エージェント作業中の
+`core/.../HttpServerEngine.kt`・`PresentationHTTP.kt`（untracked WIP）で赤く、
+`shell:compileKotlinMacosArm64` がタスク依存で実行できない。uimods 単体は
+**既存 core/ui klib に対する隔離コンパイル成功 + 往復自己検証の実行 PASS** で担保済み。
+core が緑になり次第 `:shell:build` の再実行だけ残作業。
