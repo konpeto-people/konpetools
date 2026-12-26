@@ -260,3 +260,124 @@ Swift `WindowTiling` の「タイル後ユーザーがドラッグで動かし�
 - `Kmp/bind/src/.../updatedemo/UpdateDemo.kt`（新規 kexe `bindUpdateDemo`・`bind/build.gradle.kts` に executable 追記）
 - `Kmp/shell/src/.../shell/system/UpdateModule.kt`（新規）
 - `Kmp/bind/scripts/demo-update.sh`（新規・HEADLESS 到達点）
+
+---
+
+# P2-B ラウンド 4（2026-12-26 続・M22・refactor/kotlinMultiPlatform）— タイルのドラッグ復帰（tilingDragRestoreEnabled）
+
+対象: Swift `TilingCenter` dragRestore 系（「即時復帰版」ユーザー要望 2026-12-19）→ `shell/system/TilingModule`。
+**R3 §G の設計メモは推測だった部分があったので正ソースへ再照合して差し替えた**（差分は §A）。
+
+## A. 正の再読で確定した方式（R3 §G メモとの差分・重要）
+
+| 観点 | 正（Sources/TilingCenter.swift） | R3 §G のメモ | 対応 |
+|---|---|---|---|
+| マウス監視 | **全局監視もボタン状態読みも存在しない**。0.1s Timer で焦点窓の **AX frame を毎ティック再取得**し、**静止基準からの実変位**でドラッグ検出（クリック誤発火系譜の結論・kb-window-tiling） | 「ボタン離灯 AND 判定」を提案 | ボタン観測は**作らない**で正へ寄せた（お題の `mouseState` 引数も不要だった=正直報告） |
+| 復帰 | **自動戻しあり**: 確定（変位>24pt）で**サイズだけ浮元へ即 set**（位置はドラッグ側に譲る・無視するアプリに再試行≤3）→ 位置が据わる（4 tick 静止≈ドロップ）で**位置+サイズ一括フル復元**→追跡解除 | 「自動戻しせず追跡解除推奨」 | 正へ差し替え |
+| 判定の基準 | **実着地基準**（目標矩形とは照合しない・12pt ズレ着地が普通）。初回/猶予窓（0.3s・自己 setFrame 収束の誤認防止）で基準受け。未確定中は静止で位置基準・サイズ毎ティック受け直し | — | 同仕様で実装 |
+| 保持情報 | TileRecord(pid, **appElement 保持**, tileRect, prevFrame, appliedTile, appliedScreenIndex) + 監視 8 状態（lastWatchedOrigin/anchorOrigin/landingSize/dragConfirmed/identitySkipLogs=3/dragSettleTicks/liveResizeTries/graceUntil）。**appElement を持ち回らないと焦点窓再取得の CFEqual が安定しない**（実測教訓） | — | `watchedApp: AxAppHandle` として保持 |
+| 手放し | 設定 off→停止（lastTile 保持）/アプリ終了・追跡窓クローズ→forget/浮元サイズ確認→完了/着地サイズから >4pt 乖離（手動リ・ネイティブドラッグタイル）→対象外 | — | 全分岐実装+golden |
+
+閾値は正の実測なき既定値を同値踏承し TilingModule companion の命名定数化（GRACE_NS=0.3s・MOVE_EPS=2pt・CONFIRM_DISPLACEMENT=24pt・SIZE_EPS=4pt・IDENTITY_CONTINUITY=4pt・SETTLE_TICKS=4・LIVE_RESIZE_TRIES=3・IDENTITY_SKIP_LOGS=3・DRAG_WATCH_TICK_SEC=0.1）。
+
+## B. bind facade 追加（`facade/Accessibility.kt`・3 口）
+
+- `AxAppHandle`（`BindAccessibility.appHandle(pid)`）— **appElement 保持**（正 TileRecord.appElement 相当）。`focusedWindowHandle()` は focused→windows 先頭代用（正 `focusedWindow(of:)` 同形）
+- `AxWindowHandle.sameWindowAs(other)` — 同一性ゲート。**K/N 実測: `platform.CoreFoundation.CFEqual` は import 不可**（deprecated: Unable to import this declaration・2.4.21）→ **プロキシのポインタ同一**で代替し、荒く壊れた方向は正と同じ「枠連続 ≤4pt で乗り換え」ゲートが拾う構造（identitySkipLogs の逃げ道と同じ）
+- `BindAccessibility.isApplicationRunning(pid)` — NSRunningApplication + `isTerminated()`（K/N はプロパティでなく関数呼び・実測）。正の終了判定と同意味
+
+K/N 実測（klib strings に無くプローブで確定）: `NSTimer.timerWithTimeInterval(t, repeats=true, block={})` + `NSRunLoop.currentRunLoop.addTimer(timer, NSRunLoopCommonModes)` は**効く**（司会結線が Swift と同型に書ける）。`String.format` 陷阱は R3 と同じなので再現しないよう `${d.toInt()}` で回避。
+
+## C. TilingModule API（Timer 生成は呼び出し側・モジュールは状態機械）
+
+- `TilingModule(dragRestoreEnabled = { settings.tilingDragRestoreEnabled })` — **core AppSettings `KEY_TILING_DRAG_RESTORE`**（default ON=Swift 同値）への結線 lambda。OFF は arm せず・走行中なら次回ティック内で停止（lastTile は保持=次 apply の prevFrame 守り）
+- `applyTile` 末尾で `armDragWatch()` 自動（正 apply 末尾 startDragWatchIfNeeded と同じ・write 失敗時も arm 試行）
+- `isDragWatchArmed()` — 司会 Timer の「回す/止める」ゲート
+- `tickDragWatch(obs, settingsEnabled, targetAlive, nowNanos): DragWatchEvent` — **純粋寄り状態機械**（AX/設定呼びなし）。`DragObservation.{FocusUnavailable, Tracked(frame,handle), DifferentWindow(frame,handle)}` を注入 → 遷移イベント（`StoppedBySetting/TargetReleased/SkippedFocusRead/SkippedIdentity/BaselineSet/Awaiting/LiveSizeSet/RestoreComplete/OutOfScope/FullRestore`）
+- `dragWatchTick(nowNanos)` — 実環境の薄い外側: gate 読み→保持 app で焦点窓再取得→同一性観測→tick→set 系イベントの AX 実行（LiveSizeSet→`setSize` のみ／FullRestore→`setFrame`）。権限なしは `SkippedFocusRead` が続き状態が進まない（正の静かな no-op 同様）
+- `stopDragWatch()/lastTileFrame()`（既存）: 監視だけ止める/記録参照
+
+### 遷移表（golden W1〜W10 と 1:1・偽観測注入で決定的検証済み）
+
+| # | 状態→入力 | イベント | 副作用 |
+|---|---|---|---|
+| W1 | 設定OFF: arm / any tick | `DisabledBySetting` / `StoppedBySetting` | アームしない/監視停止（lastTile 保持） |
+| W2b | アーム直後 0.3s 猶予窓: frame | `BaselineSet(猶予窓)` | 基準受けのみ・**書き込みなし** |
+| W3a/b/c | 焦点窓読めず / 窓明け / 初回 | `SkippedFocusRead` / `Awaiting` / `BaselineSet(初回)` | 初回=実着地を基準化（目標矩形と照合しない） |
+| W4 | クリック揺れ ≤10pt | `Awaiting` ×n | サイズ無触（不発） |
+| W5a | 静止基準から変位 >24pt | `LiveSizeSet(1, justConfirmed)` | **サイズだけ浮元へ即 set**（位置無触） |
+| W5b | 据まったがサイズ未反映 ×2 | `LiveSizeSet(2/3, settle 1/2)` | 再試行（据わりカウント同時進行・正と同順） |
+| W5c | 試行尽きた後 4 tick 静止 | `Awaiting`(3/4)→`FullRestore(現在位置+浮元サイズ)` | 一括フル復元→**追跡解除**（lastTile 消す） |
+| W6 | 次ティック枠サイズ=浮元 ±4pt | `RestoreComplete` | 追跡解除 |
+| W7 | 着地サイズから >4pt 乖離 | `OutOfScope` | 手動リサイズ/ネイティブタイル=対象外・解除 |
+| W8 | 焦点窓が別: 枠連続 ≤4pt / 幽霊枠 | `Awaiting`(乗り換え続行) / `SkippedIdentity(残り3→0)` | 幽霊枠は判定に入れない |
+| W9/W10 | アプリ終了 / 追跡窓読めず | `TargetReleased` | forget（lastTile も消す） |
+
+## D. 検証結果（2026-12-26）
+
+| 検証 | 結果 |
+|---|---|
+| `:bind:build`（facade 3 口追加込み） | **緑** |
+| `:shell:build` | **:shell 直下 Main.kt:41 のみの赤**（Main.kt は working tree 未コミットの他エージェント WIP。`0uL.convert()` に `import kotlinx.cinterop.convert` 不足と見られる 1 行・**B 領域外なので触っていない**）。**system/ 配下（自分の全ファイル）は同一 compile でエラー 0** + standalone kotlinc-native（core+bind klib）で単体緑 |
+| `demo-tile.sh` 1) controller | PERMISSION-PENDING（従来どおり正常） |
+| `demo-tile.sh` 3) TilingModule.selftest | **GREEN**（golden+巡回+リーク+**ドラッグ遷移 W1〜W10 全 OK**・headless 完走） |
+| `demo-tile.sh` 4) drag-live（新規節） | PERMISSION-PENDING（権限なし正常経路・exit 0。applyTile note=取得失败 status=-25211 → NSApp(.accessory)+**NSRunLoopCommonModes Timer 結線**の到達点まで実演） |
+| 回帰: facade / hotkey / ps / http / ax | GREEN / HEADLESS-GREEN / GREEN / GREEN / PERMISSION-PENDING（正常） |
+
+## E. 司会への結線例（ShellApplication・1 行ずつ）
+
+```kotlin
+// 0) applicationDidFinishLaunching（NSApp(.accessory) 起動後）。settings は core AppSettings 実体
+val tiling = TilingModule(dragRestoreEnabled = { settings.tilingDragRestoreEnabled }) // KEY_TILING_DRAG_RESTORE（default ON）
+// 1) ショートカット登録（既存・applyTile 末尾で armDragWatch 自動）
+tiling.registerShortcuts(settingsEnabled = { settings.tilingEnabled })
+
+// 2) Timer は司会所有。記録がある間だけ張る（正「タイル記録が無い間は動かない=常駐コスト 0」と同形）
+private var dragTimer: NSTimer? = null
+private fun syncDragTimer() {
+    if (tiling.isDragWatchArmed() && dragTimer == null) {
+        val t = NSTimer.timerWithTimeInterval(TilingModule.DRAG_WATCH_TICK_SEC, repeats = true, block = {
+            val ev = tiling.dragWatchTick() // 純呼び。set 系イベントは内部で AX 実行済み
+            when (ev) {                     // 終了系イベントで張り直し判定
+                is TilingModule.DragWatchEvent.TargetReleased,
+                is TilingModule.DragWatchEvent.RestoreComplete,
+                is TilingModule.DragWatchEvent.FullRestore,
+                is TilingModule.DragWatchEvent.OutOfScope,
+                is TilingModule.DragWatchEvent.StoppedBySetting -> { syncDragTimer(); Unit }
+                else -> Unit                // Awaiting/BaselineSet 等は毎ティックの正常（ログは遷移系のみ推奨）
+            }
+        })
+        NSRunLoop.currentRunLoop.addTimer(t, NSRunLoopCommonModes) // 正 RunLoop.main.add(.common) と同 mode（K/N 実測効く）
+        dragTimer = t
+    } else if (!tiling.isDragWatchArmed() && dragTimer != null) {
+        dragTimer?.invalidate(); dragTimer = null
+    }
+}
+// 3) ショートカットハンドラ／メニュー項目は applyTile の直後に syncDragTimer() を呼ぶ
+//    （設定 ON→OFF の切替直後は次回ティックで StoppedBySetting → 同じ syncDragTimer で止まる）
+```
+簡略代替: 0.1s の常時 Timer を張り `dragWatchTick()`（未 arm なら即 `NotArmed`）に済ませる手もあるが、
+正の「記録がある間だけ」構造に寄せるなら上の sync 形を推奨。設定 UI（チェックボックス）は C/司会枠。
+
+## F. 実機待ち（R4 追加分）
+
+1. **ドラッグ復帰の実マウス E2E**: `drag-live` は HEADLESS 到達点（PENDING）まで。実測は
+   **KonpeTilingDemo.app と同一 bundle ID のバイナリ**として draglive kexe を差し替えて実行
+   （オーバーライド許可は bundle ID 紐付・R2 教訓）。的窓をドラッグ →
+   「LiveSizeSet（サイズだけ戻る）→ FullRestore」の実体感 + 的ログ MOVED 照合。
+2. 本番 ShellApplication 結線（§E）後の実機確認 — 司会/C 枠。
+3. R2 からの継続: KonpeTilingDemo オーバーライド許可・AX 系ほか（変更なし）。
+
+## G. 司会への障害報告（B 領域外・触っていません）
+
+- `Kmp/shell/.../shell/Main.kt:41` — `0uL.convert()` が `Unresolved reference 'convert'`。**Main.kt は working tree に
+  未コミットの変更あり＝他エージェント/司会の WIP 中**（コミット 47004c3 由来とは限らない）。
+  `import kotlinx.cinterop.convert` 追加か `0L` 化で直る 1 行。**shell 直下は司会結線領域**なので未修正。
+  これにより `:shell:build` は HEAD の時点で赤（自分の領域の赤ではないことは同一 compile のエラー一覧と standalone 緑で切り分け済み）。
+
+## H. 追加/変更ファイル（B 領域）
+
+- `Kmp/bind/src/.../facade/Accessibility.kt` — AxAppHandle/appHandle・sameWindowAs・isApplicationRunning（3 口追加）
+- `Kmp/shell/src/.../shell/system/TilingModule.kt` — dragRestoreEnabled 結線口・ドラッグ監視一式・閾値定数・golden W1〜W10
+- `Kmp/shell/src/.../shell/system/DragLiveMain.kt` — 新規（司会結線実演ホスト・standalone main）
+- `Kmp/bind/scripts/demo-tile.sh` — 4) drag-live 節追加

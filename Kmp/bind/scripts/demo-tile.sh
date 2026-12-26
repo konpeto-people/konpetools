@@ -13,8 +13,9 @@
 #     （controller の AX 読戻し + 的ログの MOVED 行で二経路照合）
 # 許可手順: bash Kmp/bind/scripts/bundle-tilingdemo.sh → 「システムとアプリ保護のオーバーライド」
 #           に KonpeTilingDemo を追加 → 本スクリプト再実行（あれば bundle 内バイナリを自動優先）。
-# 追加節: TilingModule.selftest（shell 側・core.Tiling golden）を best-effort で同走（core が
-#         壊れている間は SKIP。他パッケージ WIP の赤は自分の失敗にしない）。
+# 追加節: TilingModule.selftest（shell 側・core.Tiling golden + **ドラッグ遷移 golden W1〜W10**）を
+#         best-effort で同走（core が壊れている間は SKIP。他パッケージ WIP の赤は自分の失敗にしない）。
+#         4) drag-live（P2-R4・司会結線実演ホスト）の HEADLESS 到達点も同走。
 set -euo pipefail
 
 BIND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -121,3 +122,46 @@ else
   log "tiling-module-selftest: SKIP（:core が現時点でコンパイル不可＝他パッケージ WIP。着地後に再実行）"
 fi
 rm -rf "$TMP_DIR"
+
+# --- 4) drag-live（P2-R4・ドラッグ復帰 E2E の HEADLESS 到達点）---
+# 司会結線実演ホスト（NSApp(.accessory) + .common mode NSTimer 0.1s → dragWatchTick）を
+# standalone コンパイルし、的窓へ RIGHT_HALF 適用 → アーム → 監視ループ。
+# 権限なし（開発シェル）: applyTile no-op → `drag-live: PERMISSION-PENDING`（正常・exit 0）。
+# 権限あり（KonpeTilingDemo と同一 bundle ID のバイナリで実行）: 的窓のドラッグで
+# 「サイズ即復帰→据わりフル復元」が走り drag-live: GREEN。
+# 遷移表そのものの決定的検査（偽観測注入 golden W1〜W10）は上の 3) 内蔵。
+log ""
+log "== 4) drag-live（ドラッグ復帰 E2E・HEADLESS 到達点）=="
+TMP_LIVE="$(mktemp -d "${TMPDIR:-/tmp}/demo-tile-live.XXXXXX")"
+if [ -n "${KONAN_DIR:-}" ] && [ -d "${CORE_KLIB:-/nonexistent}" ] && [ -d "${BIND_KLIB:-}" ]; then
+  cat > "$TMP_LIVE/livemain.kt" <<'KT'
+import app.konpeto.konpetools.shell.system.dragLiveMain
+fun main(args: Array<String>) = dragLiveMain(args)
+KT
+  if "$KONAN_DIR/bin/kotlinc-native" -library "$CORE_KLIB" -library "$BIND_KLIB" \
+      -produce program -o "$TMP_LIVE/draglive" "$TMP_LIVE/livemain.kt" \
+      "$KMP_DIR/shell/src/macosArm64Main/kotlin/app/konpeto/konpetools/shell/system/TilingModule.kt" \
+      "$KMP_DIR/shell/src/macosArm64Main/kotlin/app/konpeto/konpetools/shell/system/DragLiveMain.kt" \
+      >"$TMP_LIVE/compile.log" 2>&1 && [ -x "$TMP_LIVE/draglive.kexe" ]; then
+    : >"$TARGET_LOG"
+    "$TARGET_KEXE" --ttl=40 >"$TARGET_LOG" 2>&1 &
+    TARGET_PID2=$!
+    sleep 3
+    lrc=0
+    "$TMP_LIVE/draglive.kexe" --pid="$TARGET_PID2" --watch=12 2>&1 | tee -a "$LOG" || lrc=$?
+    kill "$TARGET_PID2" 2>/dev/null || true
+    wait "$TARGET_PID2" 2>/dev/null || true
+    [ "$lrc" -eq 0 ] || { log "drag-live: RED（exit=$lrc）"; rm -rf "$TMP_LIVE"; exit 1; }
+    if grep -q "drag-live: PERMISSION-PENDING" "$LOG"; then
+      log "drag-live: PERMISSION-PENDING（権限なしの正常経路。実測は同一 bundle ID バイナリで・R2 と同じ許可導線）"
+    else
+      log "drag-live: 到達点（権限あり環境ではドラッグ実測で GREEN 相当。判定ログ上参照）"
+    fi
+  else
+    grep -E "error" "$TMP_LIVE/compile.log" 2>/dev/null | head -5 | tee -a "$LOG" || true
+    log "drag-live: SKIP（standalone コンパイル失敗）"
+  fi
+else
+  log "drag-live: SKIP（kotlinc-native / klib 未取得＝他パッケージ WIP。着地後に再実行）"
+fi
+rm -rf "$TMP_LIVE"

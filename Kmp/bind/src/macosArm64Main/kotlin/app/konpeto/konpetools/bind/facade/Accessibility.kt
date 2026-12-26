@@ -253,6 +253,25 @@ object BindAccessibility {
         return windowHandles(pid).firstOrNull()
     }
 
+    /**
+     * アプリ AX 要素を**保持**するハンドル（P2-R4・ドラッグ監視用）。
+     * Swift `TileRecord.appElement` の対応物 — 毎ティック `AXUIElementCreateApplication` し直すと
+     * 要素プロキシの同一性（CFEqual）が安定せず追跡窓の照合がこわれる（kb-window-tiling の実測教訓）。
+     * 監視中はこのハンドルを持ち回り、[focusedWindowHandle] で焦点窓だけ再取得し続ける。
+     */
+    fun appHandle(pid: Int): AxAppHandle? =
+        AXUIElementCreateApplication(pid)?.let { AxAppHandle(it) }
+
+    /**
+     * プロセス生存判定（ドラッグ監視の「アプリ終了 → 監視手放し」・Swift の
+     * `NSRunningApplication(processIdentifier:)!.isTerminated` 相当）。
+     * 見つからないか終了済みなら false。
+     */
+    fun isApplicationRunning(pid: Int): Boolean {
+        val app = NSRunningApplication.runningApplicationWithProcessIdentifier(pid) ?: return false
+        return !app.isTerminated()
+    }
+
     /** 直近の AX 読み取り失敗コード（null=失敗なし）。デモ/自己検証の分岐用（P2-R2）。 */
     fun lastReadStatus(): Int? = lastStatus
 
@@ -374,6 +393,17 @@ data class AxFrameApply(
 @OptIn(ExperimentalForeignApi::class)
 class AxWindowHandle internal constructor(private val element: AXUIElementRef) {
 
+    /**
+     * 同一ウィンドウ要素か（ドラッグ監視の同一性ゲート・P2-R4）。
+     * **CFEqual の直輸入は K/N で不可**（`platform.CoreFoundation.CFEqual` が
+     * 「deprecated: Unable to import this declaration」で参照できない・2.4.21 実測）。
+     * 代わりに**プロキシのポインタ同一**で照合する（保持した app 要素からの属性読みは
+     * 通常同一プロキシを返すため同等）。違うと出た窓は本番と同じ「枠連続 ≤4pt で乗り換え」
+     * ゲートが拾うので、判定が荒い方向に壊れても復帰は死なない（Swift の
+     * identitySkipLogs が想定する不安定性と同じ逃げ道）。
+     */
+    fun sameWindowAs(other: AxWindowHandle): Boolean = element == other.element
+
     /** 現在枠（position+size、AX 空間）。どちらか読めなければ null（[BindAccessibility.lastReadStatus] 参照可）。 */
     fun frame(): AxRect? {
         val pos = readAxValuePoint(element, ATTR_POSITION_NAME) ?: return null
@@ -428,6 +458,30 @@ class AxWindowHandle internal constructor(private val element: AXUIElementRef) {
             attempts = attempts,
             landed = landed,
         )
+    }
+}
+
+/// アプリ AX 要素の保持ハンドル（P2-R4・[BindAccessibility.appHandle] で作る）。
+/// 持ち回りで焦点窓だけ再取得する用途用（同一性安定の意図は [BindAccessibility.appHandle] の説明どおり）。
+class AxAppHandle internal constructor(private val app: AXUIElementRef) {
+
+    /** 焦点ウィンドウハンドル（取れなければ windows 先頭代用・Swift focusedWindow(of:) と同形）。 */
+    fun focusedWindowHandle(): AxWindowHandle? {
+        copyAttr(app, platform.ApplicationServices.kAXFocusedWindowAttribute)?.let {
+            @Suppress("UNCHECKED_CAST")
+            val win = it as AXUIElementRef?
+            if (win != null) return AxWindowHandle(win)
+        }
+        val arrayRef = copyAttr(app, platform.ApplicationServices.kAXWindowsAttribute) ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val windowsArray = arrayRef as platform.CoreFoundation.CFArrayRef? ?: return null
+        for (i in 0 until CFArrayGetCount(windowsArray)) {
+            val element = CFArrayGetValueAtIndex(windowsArray, i) ?: continue
+            @Suppress("UNCHECKED_CAST")
+            val win = element as AXUIElementRef? ?: continue
+            return AxWindowHandle(win)
+        }
+        return null
     }
 }
 

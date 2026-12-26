@@ -41,6 +41,8 @@ import platform.AppKit.NSEventModifierFlagShift
 import platform.AppKit.NSPasteboard
 import platform.AppKit.NSStatusItem
 import platform.Foundation.NSNotification
+import platform.Foundation.NSRunLoop
+import platform.Foundation.NSRunLoopCommonModes
 import platform.Foundation.NSTimer
 import platform.darwin.NSObject
 import platform.darwin.dispatch_after
@@ -69,7 +71,7 @@ class ShellApplication(
     // AX タイル（B・shell/system）。既定キー ⌘←→↑・4 隅を BindHotKeys 一元管理に登録する
     // （Swift AppDelegate.TilingShortcuts と同じ既定・同じ「常に登録」）。設定 OFF ゲートは
     // R3（core に tilingEnabled キーが無い — Swift も常時登録なので既定 true で一致）。
-    private val tiling = TilingModule()
+    private val tiling = TilingModule(dragRestoreEnabled = { settings.tilingDragRestoreEnabled })
 
     // 更新チェック（B UpdateModule）。demo/dev 版数は checkOnce の guard で fetch 前に no-op。
     // 本番版数での実行は当面 Swift Updater 続投（K/N 側に本番書き換え経路なし・21ed1fd の設計決定）。
@@ -78,6 +80,9 @@ class ShellApplication(
     private val update = UpdateModule()
     private var updateFirstTimer: NSTimer? = null
     private var updateDailyTimer: NSTimer? = null
+
+    // ドラッグ復帰の監視 Timer（.common mode・armed の間だけ張る。B R4 §E の sync 形）
+    private var dragTimer: NSTimer? = null
 
     // クリップボード記録（P2 移植順の先頭）。既定ディレクトリ = Swift 版と同じ
     // Application Support/KonpeTools で、**history.json を共有する**（移行期間の連続性重視。
@@ -254,7 +259,15 @@ class ShellApplication(
      * 既存のアプリ（Swift KonpeTools や他タイルmanager）とキー衝突しうるので失敗も FAIL 行で可視化。
      */
     private fun registerTilingShortcuts() {
-        val results = tiling.registerShortcuts(settingsEnabled = { true })
+        // 既定キーは TilingModule.defaultShortcuts()（単一データ源）を司会が一周登録する。
+        // applyTile 直後に syncDragTimer() を叩くため、モジュール内登録（registerShortcuts）で
+        // なくここで BindHotKeys に張る（ホットキー起因のタイルでもドラッグ復帰が即監視に入る）。
+        val results = tiling.defaultShortcuts().map { sc ->
+            BindHotKeys.register(sc.id, sc.keyCode, sc.modifiers) {
+                tiling.applyTile(sc.tile)
+                syncDragTimer()
+            }
+        }
         val failed = results.filterIsInstance<HotKeyRegisterResult.Failed>()
         println("$TAG tiling hotkeys registered=${results.size - failed.size}/${results.size}（一元管理 registeredCount=${BindHotKeys.registeredCount}）")
         failed.forEach { println("$TAG FAIL: tiling hotkey 登録失敗 id=${it.id} status=${it.status}（${it.reason}）") }
@@ -263,8 +276,43 @@ class ShellApplication(
     /** メニューからのタイル適用（Swift makeTileItem→applyTile と同じ。「その他…」経由の実行口）。 */
     private fun applyTileFromMenu(tile: Tile) {
         val rep = tiling.applyTile(tile)
+        syncDragTimer() // アームされていればドラッグ復帰 Timer を張る（B §E の sync 形）
         println("$TAG menu tile ${tile} -> target=${rep.target} landed=${rep.landed} write=${rep.write} note=${rep.note}")
         fflush(null)
+    }
+
+    /**
+     * ドラッグ復帰 Timer の張り/剥がし（B R4 報告 §E の sync 形・正 Swift の
+     * 「記録がある間だけ RunLoop .common に 0.1s」構造）。Timer 生成は呼び出し側責務で、
+     * モジュールは [TilingModule.dragWatchTick] の純状態機械のみ。set 系イベント（サイズ即
+     * 復帰/フル復元）は tick 内で AX 実行済み、ここでは終了系のときだけ張り直し判定して
+     * 不要 Timer を常駐させない。
+     */
+    private fun syncDragTimer() {
+        if (tiling.isDragWatchArmed() && dragTimer == null) {
+            val t = NSTimer.timerWithTimeInterval(TilingModule.DRAG_WATCH_TICK_SEC, repeats = true, block = { _ ->
+                val ev = tiling.dragWatchTick()
+                when (ev) { // 終了系イベントで張り直し＝不要なら剥がす（毎ティック正常系はログ無し）
+                    is TilingModule.DragWatchEvent.TargetReleased,
+                    is TilingModule.DragWatchEvent.RestoreComplete,
+                    is TilingModule.DragWatchEvent.FullRestore,
+                    is TilingModule.DragWatchEvent.OutOfScope,
+                    is TilingModule.DragWatchEvent.StoppedBySetting -> {
+                        println("$TAG drag-watch end: $ev")
+                        fflush(null)
+                        syncDragTimer()
+                    }
+                    else -> Unit
+                }
+            })
+            // .common mode = Swift RunLoop.main.add(.common) と同 mode（マウストラッキング中も飛ぶ・
+            // K/N 実測効くことを B がプローブ確認）
+            NSRunLoop.currentRunLoop.addTimer(t, NSRunLoopCommonModes)
+            dragTimer = t
+        } else if (!tiling.isDragWatchArmed() && dragTimer != null) {
+            dragTimer?.invalidate()
+            dragTimer = null
+        }
     }
 
     /**
@@ -361,6 +409,11 @@ class ShellApplication(
         // 内部で画面幾何を使うため、ここでは「モジュール生成済み＋キー全数登録」で担保し、
         // 計算 golden 本体は bind の tiling-module-selftest（HEADLESS 緑）に委ねる）
         check("tilingWired", tiling.id == "window-tiling", tiling.displayName)
+        // ドラッグ復帰: 初期状態は「未アーム＝Timer なし」が正（張るのはタイル適用後だけ）
+        check(
+            "dragWatchIdle", dragTimer == null && !tiling.isDragWatchArmed(),
+            "armed=false timer=null（タイル適用時のみ .common 0.1s を張る sync 形・設定=${settings.tilingDragRestoreEnabled}）",
+        )
         // Updater: 結線のみ（dev 版数で checkOnce は fetch 前に no-op・Timer 手配済み）
         check(
             "updateWired", update.id == "self-update" && updateFirstTimer != null,

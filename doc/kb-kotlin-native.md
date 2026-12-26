@@ -208,3 +208,18 @@ AppKit（メニュー・窓・TableView・target-action）の陷阱は **`doc/kb
     よって **`PATH=""` + `--funnel` は本番 tailscale を実行してしまう**。funnel 検証は常に
     「sandbox ディレクトリ 1 個だけの PATH」で行い、空 PATH・素のログイン PATH では起動しない
   - `funnel --reset`/`serve --reset` は「修復」に見えて破壊操作。壊したら自己修復せず司会へ（基準スナップショット照合）
+
+## 10. stdout と検査台（check-start 向け替え・2026-12-26 実測）
+
+- **pipe のとき C stdio が full buffering** で、プロセス終了まで stdout に 1 バイトも出ない。
+  check-start.ts の banner/token 検査が「stdout 空」で全滅した（Swift の `print` は
+  FileHandle 直書きでこの問題がない）。対策は入口で `setvbuf(stdout, null, _IOLBF, 0)` の
+  行バッファ化（tty は元来行単位で挙動不変・ログ freopen 先も行単位で実用上問題なし）
+- **`Bun.spawn` の `stdout: "pipe"` は POSIX パイプでなく socketpair**。`fstat` の
+  st_mode が `S_IFSOCK`（`S_IFIFO` ではない）。「stdout がパイプなら freopen しない」判定を
+  FIFO だけで見ると、検査台相手でもログへ freopen されcontinue 0 バイト続行となった。
+  判定は `S_IFIFO | S_IFSOCK` の両方（`S_IFMT` マスクで自己実装。`S_ISFIFO`/`S_ISSOCK`
+  マクロは klib に生成されない）
+- 見分け方: 検査台が明示的に stdout を取っている（fifo/socket）= stdout を返す、
+  `open`/launchd 起動（/dev/null = character device）や `> file` = 従来どおりログ freopen。
+  `open --args --gui-selftest` でログに結果が積めることの回帰確認を忘れない
