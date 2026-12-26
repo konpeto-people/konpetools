@@ -114,9 +114,22 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
   bundle ID+署名に紐付く（Terminal.app から実行すること）
 - **bundling されていない kexe からの AX 要求は一覧に出ない**（実機反馈: kexe `--prompt` では
   何も出ず）。TCC は主体を .app（bundle ID+署名）として登録するため、`.app にバンドルして
-  open 起動`して要求を出すこと（`Kmp/bind/scripts/bundle-axdemo.sh`）。`open` 起動は stdout が
+  open 起動`して要求を出すこと（`Kmp/bind/scripts/bundle-axdemo.sh`。※要求の行き先ペインは
+  27.3 では下記の「システムとアプリ保護のオーバーライド」側）。`open` 起動は stdout が
  取れないので**ログは必ずファイルへ**（~/Library/Logs/…）。`platform.posix` に `ACCESS_DEFAULT`
   は無い（mkdir mode は `0x1C0u` 直書き）
+- **macOS 27.3 で AX 許可モデルが分割された（2026-11-16 アナウンス・確定情報）**。
+  「アクセシビリティ」ペインは**スクリーンリーダー等の支援技術専用**になり、ウィンドウマネージャ等の
+  一般 AX アプリは対象外 → **いくら要求を出してもアクセシビリティ一覧には出ない**（KonpeAxDemo が
+  出なかったのはこれ。コードのバグではない）。一般 AX アプリは **「システムとアプリ保護の
+  オーバーライド」（System & App Protection Override）** ペインが許可先で、`Add App` 追加可・
+  ターゲットアプリ単位の scoped 許可（Ask First / At Any Time・初回 24h 一時許可あり）・
+  広域許可は「Bypass System Protections」（パスワード認証）。**既存の許可は失効しない**
+  （bundle ID+署名の grant が保持される → 本番 `app.konpeto.konpetools` の現許可は Upgrade でも生存、
+  ただし**新規インストールや ID/署名変更では scoped フローを新規に通る必要がある** = P3 の重要事項）。
+  `AXIsProcessTrustedWithOptions` に新オプション `kAXTrustedCheckOptionTargetBundleIdentifier`
+  （ターゲット bundle ID 単位の信頼確認）。出典: Apple dev news oqng0zjk / Apple forums 860570 /
+  recall.ai ブログ（2026-12-13）
 - `staticCFunction` はコールバック引数の `const void*` が `CPointer<out CPointed>?`（通常関数の out 側は `CValuesRef<*>?`）。
   シグネチャ 1 個のズレは `C function signature element mismatch` で黙殺される。キャプチャ不可 → 状態は file-scope `AtomicInt`
 - pass-by-value C 構造体は `cValue<T> {}`（`EventHotKeyID` 等）。alloc 実体をそのまま渡せない

@@ -89,12 +89,23 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         val inside = gw > 200.0 && gh > 40.0 &&
             gx >= cx - 1.0 && gy >= cy - 1.0 &&
             gx + gw <= cx + cw + 1.0 && gy + gh <= cy + ch + 1.0
+        // ラウンド 3 検査: tabView がコンテンツ領域（タイトルバー下）に収まるか。
+        // 非 flipped なので上端は maxY。判定 = `frame.maxY ≤ bounds.height` かつ
+        // 上余白（bounds.height - maxY）≥ 8px。タイトルバーへ食い込んだら tabClip=true。
+        val contentH = w.contentView?.bounds?.useContents { size.height } ?: 0.0
+        val tvY = tv.frame.useContents { origin.y }
+        val tvH = tv.frame.useContents { size.height }
+        val tvMaxY = tvY + tvH
+        val tabTopGap = contentH - tvMaxY
+        val tabClip = tvMaxY > contentH + 0.5 || tabTopGap < 8.0 - 0.5
         val title = recButton?.title ?: ""
         val cps = title.map { it.code.toString(16) }.joinToString(" ")
         val unchanged = title == settings.recordedShortcut
         return "form ${gw.toInt()}x${gh.toInt()} at(${gx.toInt()},${gy.toInt()}) " +
             "tabContent ${cw.toInt()}x${ch.toInt()} at(${cx.toInt()},${cy.toInt()}) " +
-            "formInsideTab=$inside 録音ボタン='$title' cps=[$cps] 表示不変=$unchanged"
+            "formInsideTab=$inside tabClip=$tabClip tab上余白=${tabTopGap.toInt()}px " +
+            "tabViewFrame y=${tvY.toInt()} h=${tvH.toInt()} contentH=${contentH.toInt()} " +
+            "録音ボタン='$title' cps=[$cps] 表示不変=$unchanged"
     }
 
     private fun show(w: NSWindow) {
@@ -261,9 +272,7 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         )
 
         // --- NSTabView 本体（2 タブ）---
-        // tabView 自体は窓 contentView に対して Auto Layout で四周一致（frame 一致の自動化）。
-        // 従来は contentView に manual frame だけで載せており、tab 枠とフォーム位置の
-        // ズレの一因になっていた（ラウンド 2）。
+        // 載せ方（frame + springs）の理由は下の contentView 配置コメント参照（ラウンド 3）。
         val tabView = NSTabView()
         val generalItem = NSTabViewItem(identifier = "general")
         generalItem.label = "一般"
@@ -275,16 +284,20 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         tabView.addTabViewItem(aboutItem)
 
         val content = NSView(frame = CGRectMake(0.0, 0.0, 460.0, 300.0))
+        // tabView の載せ方（ラウンド 3 最終形）: **frame + springs & struts**。
+        // 経緯: ラウンド 2 の Auto Layout 四周アンカーは「top 定数 -10 = 10px 上はみ出し」
+        // （符号取り違え）を直し、12/12 にしたが、実測は上 6px/下 2px のまま残った。
+        // 制約ダンプの結論 — 4 本とも active なのに解がズレる。原因は
+        // **NSTabView は isFlipped=true**（content=false）で、非 flipped 親と flip 子の間で
+        // top/bottom 定数の解釈が特殊になるため（自前 constraint は全通、tab 内部の
+        // NSAutoresizingMaskLayoutConstraint（tab strip minY 等）と合成された結果が
+        // 6/2 になる）。手本 Sources/SettingsWindow.swift も tab を flipped の文書ビューへ
+        // 入れており、平坦な NSView + Auto Layout は正攻法ではない。
+        // 窓は non-resizable なので frame 計算で完全決定できる:
+        //   上余白 12 = contentH(300) - origin.y(12) - height(276) — タイトルバー下から確定値。
+        tabView.frame = CGRectMake(10.0, 12.0, 440.0, 276.0)
+        tabView.autoresizingMask = (NSViewWidthSizable.toULong() or NSViewHeightSizable.toULong())
         content.addSubview(tabView)
-        tabView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activateConstraints(
-            listOf(
-                tabView.leadingAnchor.constraintEqualToAnchor(content.leadingAnchor, constant = 10.0),
-                tabView.trailingAnchor.constraintEqualToAnchor(content.trailingAnchor, constant = -10.0),
-                tabView.topAnchor.constraintEqualToAnchor(content.topAnchor, constant = -10.0),
-                tabView.bottomAnchor.constraintEqualToAnchor(content.bottomAnchor, constant = 10.0),
-            ),
-        )
         w.contentView = content
 
         // 初期フォーカス: 既定だと件数フィールドが選択状態で開き、青いフォーカスリングが

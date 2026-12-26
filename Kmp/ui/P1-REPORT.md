@@ -269,3 +269,36 @@ open /Users/konpeto/github/konpetools/Kmp/ui/build/bundle/KonpeUiDemo.app
    録音ボタン → ⌥⌘U を実際に押す → 「⌥⌘U」がそのまま表示されること
 3. 「情報」タブ: 説明文と「デモを終了」ボタンがタブ枠内に収まる → 終了で消滅
    （`pgrep -f MacOS/KonpeUiDemo` が空）
+
+## 9. 実機反馈ラウンド 3（2026-12-26・tab 見出しのタイトルバー切り出し）
+
+**症状**: フォーム・checkbox・初期フォーカスは改善確認済み。tab 見出し（一般/情報）だけ
+タイトルバーに半分切れる（tabView が窓の天辺へはみ出し）。
+
+**原因（1 行）**: ラウンド 2 の tabView 四周アンカーの**符号取り違え**で
+`top = content.top - 10`（= コンテンツ領域**上端より 10px 上**＝タイトルバーへ食い込み）・
+`bottom = content.bottom + 10`（下 10px 下）となり、tabView 高 320 > コンテンツ 300
+（証拠: ラウンド 2 ログの `tabContent … at(13,-7)` の **y=-7** が天辺はみ出しの実数値）。
+分類は「**座標系取り違え**」（frame 式・原点左下の発想で Auto Layout 定数に負の inset を書いた）。
+
+**深层（修正後も上 6px 残った理由・陷阱 21）**: 定数を +12/-12 に直しても実測は上 6px/下 2px。
+制約ダンプで 4 本とも active・break ログ無しで解がズレることを確認 →
+**`NSTabView` は `isFlipped=true`**（content=false。内部は tab strip `minY==-2`・
+item view `minY==27` の flipped 構造）で、非 flipped 親に対する top/bottom 定数が
+内部の NSAutoresizingMaskLayoutConstraint と合成されて意図と違う解になる。
+手本 `Sources/SettingsWindow.swift` が tab を **flipped コンテナ**に入れていた理由もこれ。
+→ **frame + springs & struts に回帰**（窓は non-resizable なので完全決定）:
+`tabView.frame = (10, 12, 440, 276)`、窓 contentRect 300 = 276 + 12 + 12（上 12px 確定値）。
+
+**tabClip 検査**（`selfTestReport()` 追加・判定 = `tabView.frame.maxY ≤ contentView.bounds.height`
+かつ上余白 ≥ 8px）。`--gui-selftest` 実測:
+```
+gui-selftest layout: form 317x108 at(40,131) tabContent 420x230 at(20,25) formInsideTab=true
+  tabClip=false tab上余白=12px tabViewFrame y=12 h=276 contentH=300 録音ボタン='⌥⌘U' cps=[2325 2318 55] 表示不変=true
+```
+検証連鎖: `:ui:build` 緑 → `--selftest` PASS(exit 0) → `kn-bundle.sh Debug adhoc` codesign OK →
+`open --args --gui-selftest` で上記ログ → sentinel 終了 OK。
+（ショートカット表示は strcheck 2325/2318/55 正常確定済みのため今ラウンド未変更）
+
+**ユーザー再確認（1 行）**: `open Kmp/ui/build/bundle/KonpeUiDemo.app` → 設定窓を開いて
+**「タブ見出し（一般/情報）がタイトルバーに切れず完全に visible」**なら OK。
