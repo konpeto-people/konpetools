@@ -5,14 +5,18 @@ package app.konpeto.konpetools.bind.facade
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.pointed
 import kotlinx.cinterop.toKString
 import platform.posix.F_OK
 import platform.posix.access
+import platform.posix.closedir
 import platform.posix.fclose
 import platform.posix.fopen
 import platform.posix.fputs
 import platform.posix.fgets
 import platform.posix.mkdir
+import platform.posix.opendir
+import platform.posix.readdir
 
 /// 自己アップデート実行口（R6 Swift `Updater.swift` の bind 対応物・P2-R3）。
 ///
@@ -291,4 +295,36 @@ object BindUpdate {
         fclose(f)
         return sb.toString()
     }
+
+    // ---- 中断残骸掃引の原語（D-5・正 Updater.swift:194-199 の contentsOfDirectory+removeItem 対応） ----
+
+    /**
+     * ディレクトリ直下の一覧（`.`/`..` 除く・読めなければ空リスト）。`opendir/readdir`（posix）。
+     * 掃引側は [DEBRIS_PREFIX] フィルタと併用すること（接頭辞外を消さない二重防御の片側）。
+     */
+    fun listDirNames(dirPath: String): List<String> {
+        val names = mutableListOf<String>()
+        val dir = opendir(dirPath) ?: return names
+        while (true) {
+            val entry = readdir(dir) ?: break
+            val name = entry.pointed.d_name.toKString()
+            if (name != "." && name != "..") names.add(name)
+        }
+        closedir(dir)
+        return names
+    }
+
+    /**
+     * 更新残骸の再帰削除（`/bin/rm -rf`・runToolImpl の引数クォートでインジェクション安全）。
+     * **三重ガード**: ①絶対パスであること ②最終要素が [DEBRIS_PREFIX] 接頭辞（呼び出し側フィルタの
+     * 再確認・接頭辞外は絶対に消さない）③ルート直下（`/x` 形）拒否。違反は false で何もしない。
+     */
+    fun removeUpdateDebris(path: String): Boolean {
+        if (!path.startsWith("/") || path.count { it == '/' } < 2) return false
+        if (!path.substringAfterLast("/").startsWith(DEBRIS_PREFIX)) return false
+        return runToolImpl("/bin/rm", listOf("-rf", path)).exitCode == 0
+    }
+
+    /** 更新作業 dir の接頭辞（正 Updater と同値。work 生成・掃引・削除ガードの単一データ源）。 */
+    const val DEBRIS_PREFIX: String = ".konpetools-update-"
 }

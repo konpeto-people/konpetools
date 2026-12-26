@@ -13,7 +13,8 @@ package app.konpeto.konpetools.core.api
 // SSE 送信・周期タスクを直列に全部やる。[requestHandler] / [addPeriodic] の task / [broadcast] は
 // 必ずサーバスレッドからだけ呼ばれる（PresentationState の直列所有者要件ここが担保する）。
 // SSE への詰まり書き込みでループが固まらないよう、接続 fd には SO_RCVTIMEO / SO_SNDTIMEO を張る
-// （kb-kotlin-native §7: macOS は切断先 send で SIGPIPE 死 → SO_NOSIGPIPE 必須）。
+// （kb-kotlin-native §7: macOS は切断先 send で SIGPIPE 死 → SO_NOSIGPIPE 必須）。死んだ SSE 接続は
+// poll tick ごとの [sweepDeadSse] で能動除去する（正の stateUpdateHandler 相当・D-25 は §11 参照）。
 
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
@@ -37,7 +38,13 @@ import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.posix.AF_INET
+import platform.posix.EAGAIN
+import platform.posix.ECONNRESET
+import platform.posix.EINTR
+import platform.posix.ENOTCONN
 import platform.posix.INADDR_ANY
+import platform.posix.MSG_DONTWAIT
+import platform.posix.MSG_PEEK
 import platform.posix.POLLIN
 import platform.posix.SO_NOSIGPIPE
 import platform.posix.SO_RCVTIMEO
@@ -256,6 +263,7 @@ class HttpServerEngine(val port: Int) {
                     if (fds[0].revents.toInt() != 0) acceptOne()
                 }
                 runDueTimers()
+                sweepDeadSse()
             }
         }
     }
@@ -359,6 +367,48 @@ class HttpServerEngine(val port: Int) {
             if (now - t.lastRun >= t.periodMs) {
                 t.lastRun = now
                 t.task()
+            }
+        }
+    }
+
+    /**
+     * 死んだ SSE 接続の能動掃引（**D-25**。正は `conn.stateUpdateHandler` で failed/cancelled/
+     * waiting を能動購読解除 — S/PresentationServer.swift:469-475）。K/N の Network klib に状態購読
+     * API 自体は実参照できるが、NWConnection は `nw_connection_create(endpoint,…)` でしか作れず、
+     * **このエンジンが握る raw fd を NWConnection へ attach する公開 API が klib 全体に存在しない**
+     * （nw_socket 系・with_fd・from_fd 家族 0 件・2026-12-27 実測 — kb-kotlin-native §11）。よって正の
+     * 「意図」を BSD socket 形で移植する: poll tick（100ms）ごとに非ブロッキング
+     * `recv(MSG_PEEK|MSG_DONTWAIT)` を当て、
+     * - 0 = 相手の FIN（ブラウザタブを閉じた等）
+     * - ECONNRESET/ENOTCONN = RST（カーネルが接続の死を確定済み）
+     * を**その場で**購読解除する。従来は次の書き込み失敗（heartbeat ≤20s±）まで死んだ購読者が
+     * 残り続けた。SSE は購読後にクライアントデータが来ない前提なので PEEK が見るのは EOF/
+     * リセットのみ（万一 data が見えても消費せず保持 = 従来動作のまま）。FIN も RST も来ない
+     * サイレント切断は PEEK でも不可だが、heartbeat 書き込みが SO_SNDTIMEO で有界に失敗して
+     * 従来経路から除去される。
+     */
+    private fun sweepDeadSse() {
+        if (clients.isEmpty()) return
+        val probe = ByteArray(1)
+        var i = 0
+        while (i < clients.size) {
+            val rc = probe.usePinned {
+                recv(clients[i].fd, it.addressOf(0), 1.convert(), MSG_PEEK or MSG_DONTWAIT)
+            }.convert<Long>()
+            val dead = when {
+                rc == 0L -> true // 相手 FIN
+                rc < 0L -> when (lastErrno()) {
+                    EAGAIN, EINTR -> false // EWOULDBLOCK と EAGAIN は同値 (35)。生存（データ無し）/シグナル割り込み
+                    else -> true // ECONNRESET(54)/ENOTCONN(57) 等 — 死の確定した接続
+                }
+                else -> false // 余計な byte を送ってきた客。消費せず保持（従来動作）
+            }
+            if (dead) {
+                closeQuietly(clients[i].fd)
+                clients.removeAt(i)
+                sseClientCountFlag = clients.size
+            } else {
+                i++
             }
         }
     }

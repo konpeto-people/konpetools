@@ -153,7 +153,100 @@ internal fun runSelfTest(): Boolean {
     val menuVOk = checkMenuV(delegate)
     ok = ok && menuVOk
 
+    // 9) R3 差分表是正検査（D-3 退避の対 / D-11 空白不採 / D-12 ⌦・␣）
+    val r3Ok = checkR3Recording()
+    ok = ok && r3Ok
+
     DemoLog.line("selftest: ${if (ok) "PASS" else "FAIL"}")
+    return ok
+}
+
+/// R3 差分表是正の構造検査（headless・`--selftest`）。3 部:
+///
+/// **D-3（録音中のホットキー退避）**: 偽 [app.konpeto.konpetools.ui.components.HotKeyBackoff]
+/// を注入し、`start()/stop()` の各経路で suspendAll/resumeAll が**必ず対**で走ることを
+/// 呼び出し列そのもので示す。覆盖経路: ①通常開始/確定中止 ②二重 start 冪等
+/// ③差し替え（旧録音が stop→resume、新録音が suspend）④二重 stop で resume 二重走査なし
+/// ⑤`cancelActiveRecording()`（窓 closure と同じ経路）⑥Esc（processKey）—
+/// exception 経路は「stop が onChange/onCancel より前」の構造で保証（正と同順・コメント参照）。
+/// **D-11**: 空白系（Tab/改行/スペース）は修飾キーがあっても不採・かつ確定で recording が
+/// 終わらない（正 guard → return nil 1:1）。**D-12**: keySymbol の ⌦(U+2326)/␣(U+2423)。
+private fun checkR3Recording(): Boolean {
+    var ok = true
+    val calls = mutableListOf<String>()
+    val backoff = object : app.konpeto.konpetools.ui.components.HotKeyBackoff {
+        override fun suspendAll() { calls += "S" }
+        override fun resumeAll() { calls += "R" }
+    }
+    val saved = KeyRecorder.backoff
+    KeyRecorder.backoff = backoff
+    try {
+        val mk: () -> KeyRecorder = {
+            KeyRecorder(NSButton(), onChange = { _, _, _ -> }, onCancel = {})
+        }
+        // ① 通常対 + ② 二重 start 冪等
+        val r1 = mk()
+        r1.start()
+        r1.start() // 冪等（二重 suspend しない）
+        val a1 = calls.size == 1 && r1.isRecording
+        r1.stop()
+        val a2 = calls == listOf("S", "R") && !r1.isRecording
+        // ④ 二重 stop（resume 二重走査なし）
+        r1.stop()
+        val a3 = calls == listOf("S", "R")
+        // ③ 差し替え: r2.start が r1 を stop（R）→ suspend（S）
+        r1.start() // S R S
+        val r2 = mk()
+        r2.start() // r1 stop→R、r2 suspend→S
+        val a4 = calls == listOf("S", "R", "S", "R", "S") && r2.isRecording && !r1.isRecording
+        // ⑤ 窓 closure 相当（cancelActiveRecording）+ 空スロットで無音
+        KeyRecorder.cancelActiveRecording() // R
+        KeyRecorder.cancelActiveRecording() // 対なし（active なし）
+        val a5 = calls == listOf("S", "R", "S", "R", "S", "R")
+        // ⑥ Esc 経路（processKey 直叩き・onCancel は発火するが recording は終わる）
+        var cancels = 0
+        val r3 = KeyRecorder(NSButton(), onChange = { _, _, _ -> }, onCancel = { cancels++ })
+        r3.start()
+        r3.processKey(53L, 0uL, null) // Esc
+        val a6 = cancels == 1 && !r3.isRecording &&
+            calls.count { it == "S" } == calls.count { it == "R" }
+
+        // D-11: 空白系は不採（確定しない・録音は継続）+ 修飾なし単発も不採。
+        var changes = 0
+        val r4 = KeyRecorder(NSButton(), onChange = { _, _, _ -> changes++ }, onCancel = {})
+        val cmd = platform.AppKit.NSEventModifierFlagCommand
+        r4.start()
+        val wTab = r4.processKey(48L, cmd, "\u0009") && r4.isRecording // Tab 消費・不採
+        val wCR = r4.processKey(36L, cmd, "\u000D") && r4.isRecording // Return 消費・不採
+        val wSP = r4.processKey(49L, cmd, "\u0020") && r4.isRecording // Space 消費・不採
+        val wNoMod = r4.processKey(20L, 0uL, "u") && r4.isRecording // 修飾なし消費・不採
+        val wAccept = r4.processKey(34L, cmd, "u") && !r4.isRecording // ⌘U 採る・録音終了
+        val a7 = wTab && wCR && wSP && wNoMod && wAccept && changes == 1
+
+        // D-12: ⌦/␣ 追加（正 ShortcutRecorder.keySymbol と一字一致・\u エスケープ往復）
+        val d12 = KeySymbols.keySymbol('\uF728') == "\u2326" && // ⌦
+            KeySymbols.keySymbol(' ') == "\u2423" && // ␣
+            (KeySymbols.displayString(cmd, '\uF728') as Any as platform.Foundation.NSString)
+                .length.toLong() == 2L // ⌘⌦ が NSString 往復で 2 unit（mojibake でない）
+        val d12Utf8 = ("\u2326\u2423").encodeToByteArray()
+            .joinToString(" ") { (it.toInt() and 0xff).toString(16) }
+
+        ok = a1 && a2 && a3 && a4 && a5 && a6 && a7 && d12
+        DemoLog.line(
+            "r3 d3 退避の対 通常対=$a2 二重start冪等=$a1 二重stop無走査=$a3 " +
+                "差し替え対=$a4 closure対=$a5 Esc対=$a6 calls=$calls = ${a1 && a2 && a3 && a4 && a5 && a6}",
+        )
+        DemoLog.line(
+            "r3 d11 空白不採 Tab=$wTab CR=$wCR SP=$wSP 修飾なし=$wNoMod 採る=$wAccept " +
+                "onChange=${changes}(期待1) = $a7",
+        )
+        DemoLog.line(
+            "r3 d12 keySymbol ⌦=${codePoints(KeySymbols.keySymbol('\uF728'))} " +
+                "␣=${codePoints(KeySymbols.keySymbol(' '))} utf8=[$d12Utf8](期待 e2 8c a6 e2 90 a3) = $d12",
+        )
+    } finally {
+        KeyRecorder.backoff = saved // 検査の注入を残さない（製品結線は SettingsModule が登録）
+    }
     return ok
 }
 

@@ -223,3 +223,45 @@ AppKit（メニュー・窓・TableView・target-action）の陷阱は **`doc/kb
 - 見分け方: 検査台が明示的に stdout を取っている（fifo/socket）= stdout を返す、
   `open`/launchd 起動（/dev/null = character device）や `> file` = 従来どおりログ freopen。
   `open --args --gui-selftest` でログに結果が積めることの回帰確認を忘れない
+
+## 11. 自前実装の基盤強制裁定と SSE 能動検知（R3-A・2026-12-27 実測）
+
+D-25/D-26/D-27 の裁定根拠（差分表 `kb-swift-kotlin-divergence.md` G-4/G-15/G-16 の * 外し）。
+
+### commonMain に Foundation は無い（D-26 percent デコード・D-27 暦計算の自前化の真相）
+
+- `PresentationHTTP.kt`（percent デコード）と `PresentationAPI.kt`（exportStamp の civil_from_days）は
+  **commonMain** に居る。Foundation klib（`NSString.stringByRemovingPercentEncoding`、
+  DateFormatter/NSTimeZone）は **macosArm64Main source set からしか見えない**（ビルド構成の実測）。
+  Kotlin stdlib に percent デコードも暦算も無く、kotlinx-datetime 等は外部依存禁止（D-1）で入れない。
+- よって「自前実装」は**移植時の寄せ不足ではなく基盤強制**。macosArm64Main へ移して Foundation を
+  使えば消えるが、commonTest の byte 契約検証が死んで G-11 の 3 層分離（純ロジック/OS 穴/結線）が
+  崩れる。**commonMain 据え置き**が正解（コード側コメント: PresentationHTTP.kt / PresentationAPI.kt）。
+- 等価実装の注意: NSString の removingPercentEncoding は不正 % 列で nil を返す癖がある。自前版は
+  同じく null を返し呼び出し側が生パスへフォールバック（正 `removingPercentEncoding ?? path` と一致）。
+  暦計算は正が UTC 形式スタンプのおかげで TZ 依存が消え pure 整数演算で閉じる。
+
+### NWConnection 状態購読は移植不能 — BSD 形能動検知で意図を移植（D-25）
+
+- 正 S/PresentationServer.swift:469-475 は `nw_connection_set_state_changed_handler` で
+  failed/cancelled/waiting を能動購読解除している。K/N 2.4.21 の `platform.Network` klib では
+  この API と状態 enum（failed=4/cancelled=5/waiting=1）は **import を付ければ実参照できる**
+  （無 import だと一律 unresolved・IOPM の `beginActivityWithOptions` と同じ見落としパターン）。
+- **しかし本エンジンに届かない**: NWConnection は `nw_connection_create(endpoint, parameters)` でしか
+  作れず、**既存 BSD fd を NWConnection へ attach する公開 API が klib 全体に 0 件**
+  （nw_socket 系・with_fd/from_fd 系を linkdata 実査）。raw fd を握るエンジン（G-1 の BSD 設計）では
+  正の 1:1 移植は NWListener/NWConnection 全面書き換えを意味し、G-1/G-2/G-8 の済裁定と衝突する。
+- 意図移植の実装: `HttpServerEngine.sweepDeadSse()` — poll tick（100ms）ごとに非ブロッキング
+  `recv(MSG_PEEK|MSG_DONTWAIT)` を全 SSE fd へ当て、0（FIN）/ECONNRESET/ENOTCONN を即除去。
+  従来は次の書き込み失敗（heartbeat ≤20s±）まで死んだ購読者があった。決定的検査は
+  `HttpServerEngineSocketTests`（FIN除去・RST除去・生接続不被弾の 3 本。SO_LINGER(on,0)+close が RST 発生装置）。
+- 定数実測（macOS）: **MSG_PEEK=2・MSG_DONTWAIT=128（Linux の 64 を持ち込まない）**・
+  EAGAIN=EWOULDBLOCK=35・ECONNRESET=54・ENOTCONN=57・EINTR=4。SO_LINGER/linger 構造体は klib 有。
+
+### GCD 直列キュー新設の摩擦（D-28 の是正見積の前提実測）
+
+- `dispatch_queue_create(label, attr)` は klib で `attr: NSObject?` 署名。serial の
+  `DISPATCH_QUEUE_SERIAL` は CPointer なので `as? NSObject` の**「cast can never succeed」警告つき
+  cast が必要**（実行時は `<OS_dispatch_queue_serial: …>` が返り動作する実測済み）。キューは
+  NSObject として返るため寿命は K/N GC が管理して安全。警告ゼロ方針のプロジェクトでは
+  採用時にこの 1 行の扱いを明示すること。

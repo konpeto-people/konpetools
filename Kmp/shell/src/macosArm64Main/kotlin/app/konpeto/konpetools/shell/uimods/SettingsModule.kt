@@ -2,10 +2,13 @@
 
 package app.konpeto.konpetools.shell.uimods
 
+import app.konpeto.konpetools.bind.facade.BindHotKeys
 import app.konpeto.konpetools.core.api.AppSettings
 import app.konpeto.konpetools.core.api.KeyValueStore
 import app.konpeto.konpetools.core.api.PresentationDefaults
 import app.konpeto.konpetools.core.api.Tile
+import app.konpeto.konpetools.ui.components.HotKeyBackoff
+import app.konpeto.konpetools.ui.components.KeyRecorder
 import app.konpeto.konpetools.ui.components.KeySymbols
 import app.konpeto.konpetools.ui.components.SettingsFormTarget
 import app.konpeto.konpetools.ui.components.SettingsTilingRow
@@ -41,7 +44,31 @@ class SettingsModule(
     val settings: AppSettings,
     private val store: KeyValueStore,
     private val tilingRowsOverride: List<SettingsTilingRow>? = null,
-) : SettingsFormTarget {
+) : SettingsFormTarget, HotKeyBackoff {
+
+    init {
+        // D-3 結線: 録音部品の「録音中はグローバルホットキーを退避」を bind facade へ接続する。
+        // 正 ShortcutRecorder は startRecording/stopRecording の中で
+        // HotKeyCenter.shared.suspendAll()/resumeAll() を呼んでおり、退避の**対の保証は
+        // KeyRecorder 側のスロット機構**にある（こことは役割分担）。ui は bind を
+        // import しない（D-7 境界）ため、実装本体である本モジュールが [KeyRecorder.backoff]
+        // へ自分自身を登録する — **構築 side effect**（ShellApplication 無修正で結線が効く）。
+        // 複数インスタンス（uimods selftest の検証用含む）は互いを上書きするが、実体は
+        // 同じ BindHotKeys 単一 object なので挙動は同一・無害。
+        KeyRecorder.backoff = this
+    }
+
+    // MARK: - HotKeyBackoff（D-3・正 startRecording/stopRecording の退避/復帰の受け皿）
+
+    /// 録音開始時の全ホットキー退避（Carbon の登録解除・facade へ直行）。
+    override fun suspendAll() = BindHotKeys.suspendAll()
+
+    /// 退避からの復帰。facade は再登録に失敗した id（他所に取られた分）を返すが、
+    /// **正も stopRecording 側で戻り値を使わない**ため同様に捨てる（録音 UX を複雑に
+    /// しない）。他機衝突の可視化はホットキー再登録結線（D-13・R4 候補）の領分。
+    override fun resumeAll() {
+        BindHotKeys.resumeAll()
+    }
 
     /// 件数上限（core の clamp に委ね、UI には Long で受け渡し）。
     override var maxHistoryCount: Long
@@ -83,8 +110,13 @@ class SettingsModule(
         settings.clearShortcut()
     }
 
-    /// 履歴窓タイトルに添える注記（例 `（上限 200）`）。窓側は文字列を渡されるだけ。
-    fun historyTitleSuffix(): String = "（上限 ${settings.maxHistoryCount}）"
+    /// 履歴窓タイトルに添える注記。**D-14 で廃止（正 HistoryPanel はヘッダ「履歴」のみで
+    /// 件数注記なし）**。旧「（上限 N）」は §11 の「Swift 構成から移植」という根拠が
+    /// 正と矛盾していた（F4 差分表 H-6 で意図的改善から格上げ）。ShellApplication が
+    /// 窓に渡す口は残す（空を渡すと窓は windowTitle のみを出す＝正と一字一致になる）。
+    /// ※ windowTitle 側の「貼付履歴」→「履歴」変換は司会結線（ShellApplication 所有外）なので
+    ///   報告の結線例で示す。
+    fun historyTitleSuffix(): String = ""
 
     // MARK: - タブ「タイルショートカット」（P2-V）
 

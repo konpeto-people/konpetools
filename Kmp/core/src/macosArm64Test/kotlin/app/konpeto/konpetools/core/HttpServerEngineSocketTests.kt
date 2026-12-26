@@ -20,9 +20,11 @@ import kotlinx.cinterop.usePinned
 import platform.posix.AF_INET
 import platform.posix.SOCK_STREAM
 import platform.posix.SOL_SOCKET
+import platform.posix.SO_LINGER
 import platform.posix.SO_RCVTIMEO
 import platform.posix.close
 import platform.posix.connect
+import platform.posix.linger
 import platform.posix.recv
 import platform.posix.send
 import platform.posix.setsockopt
@@ -200,9 +202,83 @@ class HttpServerEngineSocketTests {
         }
     }
 
+    // --- 死んだ SSE 接続の能動除去（D-25/G-4: 正 stateUpdateHandler の意図の移植） ----------------
+    // wiredEngine には heartbeat / broadcast を張っていないので、ここでの除去経路は sweep のみ。
+    // 「書き込み失敗を待たずに除去できた」が決定的に検証できる（Swift 正の active removal と同じ意図）。
+
+    /** SSE 購読を開いて初期フレーム受信まで待つ（この時点で購読登録済み = sseClientCount 1）。 */
+    private fun openSse(engine: HttpServerEngine): Int {
+        val fd = connectLocal(engine.boundPort)
+        sendAllLocal(fd, "GET /api/d/events?t=${LtGoldenTokens.D} HTTP/1.1\r\nhost: x\r\n\r\n")
+        val expected = (PresentationLTGoldens.SSE_HEAD + PresentationLTGoldens.SSE_SNAPSHOT_DISPLAY_FRAME).encodeToByteArray()
+        val got = recvUpTo(fd, expected.size)
+        assertTrue(got.size >= expected.size, "初期フレームが届かない: ${got.size}/${expected.size} byte")
+        assertEquals(1, engine.sseClientCount, "購読登録されていなければいけない")
+        return fd
+    }
+
+    /** sseClientCount が [expected] になるまで polling（sweep は 100ms tick。余裕を持った上限で打ち切り）。 */
+    private fun awaitSseCount(engine: HttpServerEngine, expected: Int, timeoutMs: Int): Boolean {
+        var waited = 0
+        while (engine.sseClientCount != expected && waited < timeoutMs) {
+            usleep(50_000u)
+            waited += 50
+        }
+        return engine.sseClientCount == expected
+    }
+
     @Test
-    fun garbageRequestGetsReject400() {
+    fun deadSseFinIsRemovedActively() {
+        // ブラウザタブを閉じる = 相手 FIN（recv PEEK が 0 を返す）。正は stateUpdateHandler で
+        // 即除去する同类事象を、K/N は sweep が「次の書き込み失敗を待たず」除去することを見る
         val (engine, _) = wiredEngine()
+        engine.start()
+        try {
+            val fd = openSse(engine)
+            close(fd)
+            assertTrue(awaitSseCount(engine, 0, 3_000), "FIN 到着後 3 秒以内に除去されない（sweep 動作不能?）")
+        } finally {
+            engine.stop()
+        }
+    }
+
+    @Test
+    fun deadSseRstIsRemovedActively() {
+        // SO_LINGER(on, 0)+close で RST を送出。ECONNRESET 経路も sweep で即除去されること
+        val (engine, _) = wiredEngine()
+        engine.start()
+        try {
+            val fd = openSse(engine)
+            memScoped {
+                val l = alloc<linger>()
+                l.l_onoff = 1.convert()
+                l.l_linger = 0.convert()
+                setsockopt(fd, SOL_SOCKET, SO_LINGER, l.ptr, sizeOf<linger>().convert())
+            }
+            close(fd)
+            assertTrue(awaitSseCount(engine, 0, 3_000), "RST 到着後 3 秒以内に除去されない（ECONNRESET 経路?）")
+        } finally {
+            engine.stop()
+        }
+    }
+
+    @Test
+    fun liveSseSurvivesSweep() {
+        // 生存接続（PEEK が EAGAIN を返すだけ）を sweep が誤って落とさないこと。100ms tick の 7 周分待つ
+        val (engine, _) = wiredEngine()
+        engine.start()
+        try {
+            val fd = openSse(engine)
+            usleep(700_000u)
+            assertEquals(1, engine.sseClientCount, "生存中の SSE 接続が sweep に誤除去された")
+            close(fd)
+        } finally {
+            engine.stop()
+        }
+    }
+
+    @Test
+    fun garbageRequestGetsReject400() {        val (engine, _) = wiredEngine()
         engine.start()
         try {
             val fd = connectLocal(engine.boundPort)

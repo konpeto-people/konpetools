@@ -157,7 +157,7 @@ class ShellApplication(
 
     private val historyPanel = HistoryPanel(
         source = clipboard.rowSource, // 実データ供給（0 件なら部品側の空状態表示）
-        windowTitle = "貼付履歴",
+        windowTitle = "履歴", // D-14（R3・C）: 正 HistoryPanel.swift:144 のヘッダ「履歴」一字一致（件数注記なし）
         titleSuffix = settingsModule.historyTitleSuffix(),
     )
     private val settingsWindow = SettingsFormWindow(
@@ -238,11 +238,15 @@ class ShellApplication(
             menu = infoMenu,
         )
         refreshBatteryStatus()
-        // 正の通知駆動（K/N でも同型が効く実測・B）+ 5s フォールバック（B 報告 §P2-V の推奨）
+        // 正の通知駆動（K/N でも同型が効く実測・B）+ フォールバックポーリング。
+        // D-6（R3）: 間隔は散在リテラルではなく core 既定値（正 AppSettings の 1s と同値）。
+        // ※ 正のフォールバックは 1s（B の「5s 推奨」は実測根拠なしの誤記と訂正済・E-3）
         val notified = battery.startPowerNotifications { refreshBatteryStatus() }
         val sel = installTargetAction(this, "konpeBatteryFallback:") { refreshBatteryStatus() }
-        batteryFallbackTimer = NSTimer.scheduledTimerWithTimeInterval(5.0, this, sel, null, true)
-        println("$TAG battery status item installed・notify=${if (notified) "IOPS" else "poll-only"} fallback=5s")
+        batteryFallbackTimer = NSTimer.scheduledTimerWithTimeInterval(
+            AppSettings.DEFAULT_BATTERY_POLL_INTERVAL, this, sel, null, true,
+        )
+        println("$TAG battery status item installed・notify=${if (notified) "IOPS" else "poll-only"} fallback=${AppSettings.DEFAULT_BATTERY_POLL_INTERVAL}s")
     }
 
     /** バッテリー表示の再評価（正 refresh の対応口・changeKey で無変化時なにもしない）。 */
@@ -319,9 +323,11 @@ class ShellApplication(
                 MenuEntry("履歴を表示…", "history", { historyPanel.toggle() },
                     keyEquivalent = "v", keyEquivalentModifierMask = optCmd),
             )
-            // 正は ⚙ が OS 自動注入。K/N では SF gearshape を明示（表示は C の KVC visible 待ち）
+            // 正は ⚙ が OS 自動注入。K/N では SF gearshape を明示（表示は C の KVC visible 待ち）。
+            // D-9（R3・C）: 正 SettingsWindow は show() のみ（開き済みは前面化するだけで閉じない）。
+            // メニューは show()、グローバル開閉ホットキー（:639 付近）は toggle のまま
             add(
-                MenuEntry("設定…", "settings", { settingsWindow.toggle() },
+                MenuEntry("設定…", "settings", { settingsWindow.show() },
                     keyEquivalent = ",", symbolName = "gearshape"),
             )
             // 貼付権限の状態行（正 pastePermissionItem・menuNeedsUpdate で毎回更新=MenuLiveEntry）。
@@ -398,29 +404,36 @@ class ShellApplication(
      * demo では適用スクリプトの計画表示にとどまる。appName は demo 名（本番装い回避・報告正直）。
      */
     private fun runManualUpdateCheck() {
-        when (val r = update.manualCheck(appName = "KonpeShell")) {
-            is UpdateModule.ManualCheckResult.Busy -> Unit // 正 guard !isBusy: 何も出さない
-            is UpdateModule.ManualCheckResult.Notice -> showNoticeAlert(r.messageText)
-            is UpdateModule.ManualCheckResult.ConfirmUpdate -> {
-                val alert = NSAlert()
-                alert.messageText = r.messageText
-                alert.informativeText = r.informativeText
-                alert.addButtonWithTitle(AlertCopy.BUTTON_UPDATE_NOW)
-                alert.addButtonWithTitle(AlertCopy.BUTTON_LATER)
-                if (alert.runModal() == NSAlertFirstButtonReturn) {
-                    // demo: 自 bundle への dryRun（本番名は BindUpdate が常時拒否）。適用結果は
-                    // 正と同じ分岐で Failed/Rejected は「アップデートに失敗…」文面
-                    val selfPath = NSBundle.mainBundle.bundlePath ?: ""
-                    when (val a = update.applyUpdate(r.target, selfPath)) {
-                        is UpdateModule.ApplyResult.Failed ->
-                            showNoticeAlert(AlertCopy.applyFailed(a.reason))
-                        is UpdateModule.ApplyResult.Rejected ->
-                            showNoticeAlert(AlertCopy.applyFailed(a.reasons.joinToString("\n")))
-                        else -> println("$TAG update apply(dryRun): $a")
+        // D-4（R3・B）: 同期 manualCheck は診断/selftest 専用へ。メニュー経路は
+        // **バックグラウンド fetch → メイン復帰 callback**（funnel と同一の GCD 型）。
+        // onResult はメインで届くので NSAlert はそのまま出せる。実行中の再トリガーは
+        // 正 `guard !isBusy` と同一の「無視」（callback なし・二重ダイアログなし）
+        update.manualCheckAsync(appName = "KonpeShell") { r ->
+            when (r) {
+                is UpdateModule.ManualCheckResult.Busy -> Unit // 正 guard !isBusy: 何も出さない
+                is UpdateModule.ManualCheckResult.Notice -> showNoticeAlert(r.messageText)
+                is UpdateModule.ManualCheckResult.ConfirmUpdate -> {
+                    val alert = NSAlert()
+                    alert.messageText = r.messageText
+                    alert.informativeText = r.informativeText
+                    alert.addButtonWithTitle(AlertCopy.BUTTON_UPDATE_NOW)
+                    alert.addButtonWithTitle(AlertCopy.BUTTON_LATER)
+                    if (alert.runModal() == NSAlertFirstButtonReturn) {
+                        // demo: 自 bundle への dryRun（本番名は BindUpdate が常時拒否）。適用結果は
+                        // 正と同じ分岐で Failed/Rejected は「アップデートに失敗…」文面。
+                        // busy は callback 開期中マーク→applyUpdate の handoff gate で握り継ぎ（正 U-2 と同区間）
+                        val selfPath = NSBundle.mainBundle.bundlePath ?: ""
+                        when (val a = update.applyUpdate(r.target, selfPath)) {
+                            is UpdateModule.ApplyResult.Failed ->
+                                showNoticeAlert(AlertCopy.applyFailed(a.reason))
+                            is UpdateModule.ApplyResult.Rejected ->
+                                showNoticeAlert(AlertCopy.applyFailed(a.reasons.joinToString("\n")))
+                            else -> println("$TAG update apply(dryRun): $a")
+                        }
+                        fflush(null)
+                    } else {
+                        update.markDeclined(r.target.version) // 「あとで」= 同一プロセス中は再通知しない
                     }
-                    fflush(null)
-                } else {
-                    update.markDeclined(r.target.version) // 「あとで」= 同一プロセス中は再通知しない
                 }
             }
         }
@@ -542,11 +555,16 @@ class ShellApplication(
         // （installTargetAction は名前キーのハンドラ表に再登録するだけ・冪等）
         val name = "konpeUpdateCheck:"
         installTargetAction(this, name) { _ ->
-            when (val r = update.checkOnce(auto = true)) {
-                is UpdateModule.CheckResult.Failed -> Unit // dev 版数/通信失敗 — auto は無言
-                else -> println("$TAG update check: $r")
+            // D-4（R3・B）: 同期 checkOnce を呼ばない（curl max-time 30s でメインが固まる
+            // 経路を無くす）。背景 fetch/decide → メイン復帰 callback。auto の失敗は無言は
+            // 正と同じ（同期版 checkOnce は selftest/診断専用として UpdateModule に残置）
+            update.autoCheckAsync { r ->
+                when (r) {
+                    is UpdateModule.CheckResult.Failed -> Unit // dev 版数/通信失敗 — auto は無言
+                    else -> println("$TAG update check: $r")
+                }
+                fflush(null)
             }
-            fflush(null)
             if (updateDailyTimer == null) {
                 updateDailyTimer = NSTimer.scheduledTimerWithTimeInterval(
                     UpdateModule.CHECK_INTERVAL_SEC.toDouble(), this, sel_registerName(name), null, true,

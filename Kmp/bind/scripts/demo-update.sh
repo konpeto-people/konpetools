@@ -128,10 +128,44 @@ elif ( cd "$KMP_DIR" && ./gradlew :core:compileKotlinMacosArm64 :bind:compileKot
     grep -E "error" "$MS_DIR/compile.log" | head -5 | tee -a "$LOG" || true
   fi
   if [ -x "$MS_DIR/upself.kexe" ]; then
+    # D-4 構造検査用 **遅延フェイクサーバー**（1.0s sleep 後に same manifest を返す）。
+    # 「発火直後にメインが戻る（<150ms）」と「callback は delay 経過後（≥900ms）」を両側から締める。
+    PORT2=$((PORT + 1))
+    cat > "$MS_DIR/delay_server.py" <<'PY'
+import http.server, sys, time
+port, path = int(sys.argv[1]), sys.argv[2]
+body = open(path, 'rb').read()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        time.sleep(1.0)  # 通信遅延/hang の再現（curl max-time 30 がメインを固める状況の 1/30 秒版）
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()
+PY
+    python3 "$MS_DIR/delay_server.py" "$PORT2" "$WWW/releases/latest" >/dev/null 2>&1 &
+    DELAY_PID=$!
+    ASYNC_ARG=""
+    # 起動待ち（listen 前に curl すると connection refused で即落ちる実測のため、最大 ~4s リトライ。
+    # 1 回の成功応答自体は delay で ~1s かかる＝そのまま遅延の実証にもなる）。
+    for _try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+      if curl -s --max-time 4 "http://127.0.0.1:$PORT2/releases/latest" >/dev/null; then
+        ASYNC_ARG="--async-base=http://127.0.0.1:$PORT2/releases/latest"
+        log "-- 遅延サーバー: http://127.0.0.1:$PORT2（1.0s sleep・D-4 構造検査用）"
+        break
+      fi
+      sleep 0.2
+    done
+    [ -n "$ASYNC_ARG" ] || log "NOTE 遅延サーバー起動失敗（D-4 構造検査はスキップして継続）"
     mrc=0
     "$MS_DIR/upself.kexe" --fake-base="http://127.0.0.1:$PORT" \
       --fake-target="$DEMO_ROOT/target2/KonpeFake.app" --fake-work="$DEMO_ROOT/modulework" \
-      --fake-staged=KonpeFake.app 2>&1 | tee -a "$LOG" || mrc=$?
+      --fake-staged=KonpeFake.app $ASYNC_ARG 2>&1 | tee -a "$LOG" || mrc=$?
+    kill "$DELAY_PID" 2>/dev/null || true
     [ "$mrc" -eq 0 ] || { log "demo-update: RED（update-module selftest exit=$mrc）"; exit 1; }
     grep -q "update-module: GREEN" "$LOG" || { log "demo-update: RED（update-module GREEN 行なし）"; exit 1; }
     log "update-module-selftest: GREEN"

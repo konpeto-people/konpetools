@@ -61,8 +61,8 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
     )
     private val historyWindow = HistoryPanel(
         source = DummyHistorySource(),
-        windowTitle = "履歴リスト",
-        titleSuffix = "（デモ 5 件）",
+        windowTitle = "履歴", // D-14: 正 HistoryPanel のヘッダは「履歴」のみ（一字一致で実機比較できる形に）
+        titleSuffix = "",
     )
 
     /// アプリ全体に入っている局所キー監視のハンドル（removeMonitor に渡す）。
@@ -224,6 +224,26 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             // **画像の実描画（メニューでの見え）は実機目視**・自己宣言は構造と値の到達まで。
             val menuVOk = checkMenuV(this)
             DemoLog.line("gui-selftest menuV: => ${if (menuVOk) "PASS" else "FAIL"}")
+            // R3 是正検査（D-9 show 意味論 / D-10 件数入力中即時反映）。窓は既に開いている
+            // （このブロック冒頭 toggle）。正 SettingsWindow.show は「開き済みなら前面化のみで
+            // 閉じない」→ show を叩いても isVisible が不変であること、閉じれば show で開くこと
+            // を決定的に確認（toggle との差分の実証）。件数 live は selfTestCountLive 参照。
+            settingsWindow.show()
+            val showKeptOpen = settingsWindow.isVisible() // 開いたまま（閉じない）
+            settingsWindow.show() // 二回 show も冪等（前面化のみ）
+            val showKeptOpen2 = settingsWindow.isVisible()
+            settingsWindow.toggle() // 閉じる（トグル口は健在）
+            val toggledClosed = !settingsWindow.isVisible()
+            settingsWindow.show() // show で再オープン
+            val showReopened = settingsWindow.isVisible()
+            val d9Ok = showKeptOpen && showKeptOpen2 && toggledClosed && showReopened
+            val liveReport = settingsWindow.selfTestCountLive()
+            val d10Ok = liveReport.contains("pass=true")
+            DemoLog.line(
+                "gui-selftest r3: D-9 show前面化不閉窗=$showKeptOpen/$showKeptOpen2 " +
+                    "toggle閉じる=$toggledClosed show再開=$showReopened => ${if (d9Ok) "PASS" else "FAIL"} / " +
+                    "D-10 $liveReport => ${if (d10Ok) "PASS" else "FAIL"}",
+            )
         }
     }
 

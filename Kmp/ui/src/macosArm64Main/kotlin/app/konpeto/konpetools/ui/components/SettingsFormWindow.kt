@@ -8,6 +8,7 @@ import kotlinx.cinterop.useContents
 import platform.AppKit.*
 import platform.CoreGraphics.CGRectMake
 import platform.darwin.NSObject
+import platform.Foundation.NSNotification
 import platform.Foundation.NSRange
 
 /// 設定窓のタイルショートカット行の宣言（1 行 = 間取りミニ図 + ラベル + 録音 + 既定/解除）。
@@ -159,7 +160,7 @@ class SettingsFormWindow(
     private val countRange: LongRange = 1L..100L,
     /// ログイン時起動 checkbox の文言（LaunchAgent 実体は B の領域なので表示と値だけ）。
     private val autostartTitle: String = "ログイン時に起動",
-) : NSObject(), NSWindowDelegateProtocol {
+) : NSObject(), NSWindowDelegateProtocol, NSTextFieldDelegateProtocol {
 
     private var window: NSWindow? = null
 
@@ -195,10 +196,22 @@ class SettingsFormWindow(
     private var tilingScroll: NSScrollView? = null
     private var tilingDocument: NSView? = null
 
-    /// 現在表示中なら閉じる、無ければ開いて前面化（メニュー「設定を開く」共用）。
+    /// 現在表示中なら閉じる、無ければ開いて前面化。
+    /// **D-9 の注記**: 正 SettingsWindow は `show()` のみ（再選択=前面化で閉じない）。
+    /// 本 toggle は「開閉」を期待する結線（デモ・グローバル ⌥⌘S）用の追加口。
+    /// メニュー「設定…」は正 semantics の [show] を使うこと（結線例は R3 報告/uimods 側コメント）。
     fun toggle() {
         val w = window ?: build().also { window = it }
         if (w.isVisible()) w.orderOut(null) else show(w)
+    }
+
+    /// 窓を開く（開き済みなら**閉じずに**前面に出すだけ・正 SettingsWindow.show 1:1・D-9）。
+    /// ステータス行クリア→値再同期→center→activate→前面化。メニュー「設定…」の再選択で
+    /// 窓が閉じる toggle 意味論からの是正。開閉トグルが必要な結線（ホットキー等）は
+    /// [toggle] を使う。
+    fun show() {
+        val w = window ?: build().also { window = it }
+        show(w)
     }
 
     /// キーウィンドウなら閉じる（Esc ハンドラから。他所がキーのときは何もしない）。
@@ -456,6 +469,8 @@ class SettingsFormWindow(
             // 幅制約を明示する（無いと 0 幅〜可変幅になりフォーカスリングが伸びて見えた）。
             translatesAutoresizingMaskIntoConstraints = false
             widthAnchor.constraintEqualToConstant(56.0).active = true
+            // D-10: 件数のみ入力中即時反映（正 controlTextDidChange の guard 対象）。
+            delegate = this@SettingsFormWindow
             target = this@SettingsFormWindow
             action = installTargetAction(this@SettingsFormWindow, "konpeSettingsCountChanged:") {
                 onCountFieldChanged(it)
@@ -914,6 +929,51 @@ class SettingsFormWindow(
     }
 
     // MARK: - アクション（installTargetAction 経由で呼ばれる口・変更即反映）
+
+    /// 件数フィールド**入力中**のリアルタイム反映（正 SettingsWindow.controlTextDidChange 1:1・
+    /// D-10）。件数のみ（プレゼン系は Enter/FO 確定で意味がある。base URL の途中値を毎回
+    /// 当てにいく意味がない・正コメント同様）。`delegate = this` を張るのは件数欄だけだが、
+    /// 正と同じく対象フィールドの同一性で guard する。
+    override fun controlTextDidChange(obj: NSNotification) {
+        // `object` は Kotlin 予約語 → バッククォート（K/N 導出プロパティ名は正 NSNotification.object）
+        applyCountLive(obj.`object` as? NSTextField)
+    }
+
+    /// controlTextDidChange の本体（NSEvent/Notification から切り出した検査可能な核）。
+    /// true = 設定へ反映した。
+    internal fun applyCountLive(src: NSTextField?): Boolean {
+        val field = src ?: return false
+        val count = countField ?: return false
+        if (field !== count) return false // 正 `=== countField` guard 相当（ObjC ポインタ同一）
+        val raw = field.integerValue
+        // 正 1:1: 下限未満は「無視」して現在の設定を保つだけ。ここで **clamp もフィールド
+        // 書き換えもしない**（打鍵中に自分の入力を書き換えるとキャレットが飛ぶため・
+        // 正 controlTextDidChange は settings へ当てるだけで return する）。上限超過値が
+        // 設定へ一瞬乗っても core [AppSettings.maxHistoryCount] の setter が clamp する
+        // （正 AppSettings 側でも clamp と同構成）。確定時の正規化は [onCountFieldChanged]。
+        if (raw < countRange.first) return false
+        target.maxHistoryCount = raw
+        return true
+    }
+
+    /// `--gui-selftest` 検査（D-10）: 件数欄への直接入力で controlTextDidChange 相当の
+    /// 即時反映が効くか + 打鍵中にフィールド本文を書き換えないか + 下限未満が無視されるか。
+    /// 検査後は refreshFromTarget で実設定へ復元する。
+    fun selfTestCountLive(): String {
+        val field = countField ?: return "countLive pass=false（窓未構築）"
+        val before = target.maxHistoryCount
+        field.stringValue = "33"
+        val applied = applyCountLive(field)
+        val mid = target.maxHistoryCount
+        val untouched = field.stringValue == "33" // 打鍵中、本文はそのまま（正 1:1）
+        field.stringValue = "0"
+        val rejectedLow = !applyCountLive(field)
+        val kept = target.maxHistoryCount == mid
+        refreshFromTarget() // UI 書き込みを残さない
+        val pass = applied && mid == 33L && untouched && rejectedLow && kept
+        return "countLive before=$before '33'→applied=$applied after=$mid " +
+            "欄不変=$untouched '0'→無視=$rejectedLow 保持=$kept pass=$pass"
+    }
 
     /// 件数フィールド Enter / フォーカスアウト（clamp 結果をフィールドと stepper へ戻す）。
     private fun onCountFieldChanged(sender: Any?) {

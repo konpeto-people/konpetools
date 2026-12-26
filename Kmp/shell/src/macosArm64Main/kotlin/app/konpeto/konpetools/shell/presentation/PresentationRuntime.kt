@@ -63,6 +63,10 @@ import kotlin.concurrent.Volatile
 //     実害は小。.app バンドル化（P2-P3 司会）時に cinterop で結線すること。
 //  3. stop の保存はサーバ停止**後**（join 済み・単一所有者契約）。Swift は停止前に snapshotSync で
 //     読んだが、同じファイルに同じ 1 個を書く保証は同じ（CLI 終了経路 stop→save と同順）。
+//  4. funnel **連打の意味論が違う**（D-28・詳細は funnelBusy のコメント）— 正の直列 opQueue では
+//     稼働中の 2 打目が**後でキュー実行される**（busy guard がタスク内にあり実質発火しない
+//     実測挙動）。K/N の CAS は稼働中の連打を**捨てる**。正のコメント意図（「操作中は無視」
+//     — S/PresentationRuntime.swift:204）には一致し、正の実挙動とは違う。
 
 /** 終了フックで funnel 閉じを待つ上限（Swift stopForTermination の 5 秒。+grace で有界）。 */
 private const val FUNNEL_TERM_TIMEOUT_MS: Long = 5_000L
@@ -95,7 +99,24 @@ class PresentationRuntime(
         private set
 
     // funnel 状態（URL・試行証跡）は op スレッド（トグル書き）× メイン（メニュー・stop 読み）で
-    // 交差する。Swift の funnelLock と同じ形で守る。funnelBusy だけが op キュー専有。
+    // 交差する。Swift の funnelLock と同じ形で守る。
+    //
+    // **なぜ正の「専有直列 opQueue」でなくグローバルキュー + CAS か（D-28・実理由・後付けなし）**
+    //  1. funnel op で直列化が要る実体は「tailscale 子プロセスの二重走査防止」だけ。状態変更は
+    //     PresentationServer.post 経由（単一所有者原則）で既に直列化済みなので、専有直列キューは
+    //     **2 層目の直列化**になる。CAS 1 個がその不変条件を直接表現する。
+    //  2. 連打防止の正の意図は「操作中は無視」（S/PresentationRuntime.swift:204 コメント）。CAS の
+    //     破棄は意図に一致する。正の実挙動は直列キューのせいで「後でキュー実行」になる
+    //     （guard がタスク内なので発火しない — 正のコメントと実挙動の不一致。上の既知の差 4）。
+    //  3. K/N で GCD 専有キューを新設する摩擦（2026-12-27 実測）: dispatch_queue_create は使えるが
+    //     serial attr の引数が NSObject? 署名で、DISPATCH_QUEUE_SERIAL（CPointer）を
+    //     「cast can never succeed」警告の出る forced cast で渡す必要がある（実行時は
+    //     OS_dispatch_queue_serial が返り動作する）。警告行を常駐コードに入れない方針と衝突するため
+    //     避けた。グローバルキューは既存の dispatch_get_global_queue で警告ゼロ。
+    // **是正見積（正の実挙動=連打キュー実行 に完全一致させるなら）**: ファイルスコープの
+    //   lazy serial queue（上の cast 1 個つき・キューは NSObject として返るため K/N GC が寿命管理）
+    //   + toggleFunnel を無条件 post・busy guard は正と同じタスク内配置で約 10-15 行。意図（無視）と
+    //   実挙動（キュー）のどちらに寄せるかは司会/ユーザー裁定待ちなのでここでは実装しない。
     private val funnelLock = NSLock()
     private var funnelUrlValue: String? = null
     private var funnelTriedValue = false

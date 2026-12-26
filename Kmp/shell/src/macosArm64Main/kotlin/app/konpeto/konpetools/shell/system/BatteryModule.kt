@@ -8,18 +8,21 @@ import app.konpeto.konpetools.core.api.Utility
 import kotlin.system.exitProcess
 
 /// バッテリー稼働時間モジュール（P2-R1・B 領域 `shell/system`）。Swift `BatteryCenter` の
-/// Utility 出稿形状の対応物（メニューバー UI 結線は C の領域と絡むため**まだやらない**・司会待ち）。
+/// Utility 出稿形状の対応物（メニューバー UI 結線は司会が V2 で実施済み — ShellApplication の
+/// 独立 StatusItemHost・正と同型。E-6）。
 ///
 /// 結線の形（D-7 / D-9 の境界維持）:
 /// `bind.BindPowerReader`（実測生値）→ `core.BatteryDisplay`（表示規則の純関数）→
 /// ここで [MenuState]（メニューが出せる文字列・行）に畳む。**NSMenu/NSStatusItem には触らない**
-/// （C のステータスメニュー枠ができた時点で [MenuState] を渡す結線例を司会へ提示済み）。
+/// （司会結線済み: ShellApplication が [MenuState]/changeKey を読んで status item を更新する）。
 ///
 /// 更新の動かし方（UI 結線時・Swift 版 BatteryCenter と同じ運用を予定）:
-/// IOPS 通知 + 60s フォールバックポーリングで [currentMenuState] を再評価し、
+/// IOPS 通知 + フォールバックポーリング（正既定 **1s**・core `AppSettings.DEFAULT_BATTERY_POLL_INTERVAL`。
+/// 5s→0.5s→1s と実機運用で決まった値・AppSettings.swift:233）で [currentMenuState] を再評価し、
 /// 前回 [MenuState] と違えば書き換える（無変化時に再描画しないガードは結線側で）。
-/// `system_profiler` の「最大容量」表示値取得（Apple 内部平滑値・数百 ms かかる）は
-/// P2-R2 で非同期キャッシュとして足す（メインスレッドで叩かないこと・Swift 版と同じ教訓）。
+/// 「最大容量」表示（正の `system_profiler` 非同期取得・Apple 内部平滑値優先）は**未実装**
+/// （差分表 E-2→D-7 として移植送り。間隔定数 core `DEFAULT_BATTERY_HEALTH_REFRESH_INTERVAL`(600s)
+/// は受け皿済み。実装時もメインスレッドで叩かないこと・Swift 版と同じ教訓）。
 class BatteryModule : Utility {
     override val id: String = ID
     override val displayName: String = DISPLAY_NAME
@@ -91,8 +94,10 @@ class BatteryModule : Utility {
      * メイン RunLoop defaultMode・**K/N で実測効き**・P2-V）。プラグ抜差し/充電状態変化で
      * [onChange] が**メインスレッド**に飛ぶ（正の `DispatchQueue.main.async` と同じ位置）。
      * 結線側は onChange で [currentMenuState] を再評価し changeKey ガードで書き換える。
-     * **フォールバックポーリング（正の 5s Timer）の Timer 生成は呼び出し側（司会）** —
-     * 結線例は報告 §P2-V。前提: メインスレッドから呼ぶこと（Runloop 追加先がメインのため）。
+     * **フォールバックポーリング（正既定 1s・core `AppSettings.DEFAULT_BATTERY_POLL_INTERVAL`）の
+     * Timer 生成は呼び出し側（司会）** — 結線は必ず core 定数を使うこと（D-6・散在リテラル禁止。
+     * 結線例: `NSTimer.scheduledTimerWithTimeInterval(AppSettings.DEFAULT_BATTERY_POLL_INTERVAL, …)`）。
+     * 前提: メインスレッドから呼ぶこと（Runloop 追加先がメインのため）。
      */
     fun startPowerNotifications(onChange: () -> Unit): Boolean = BindPowerNotifications.register(onChange)
 

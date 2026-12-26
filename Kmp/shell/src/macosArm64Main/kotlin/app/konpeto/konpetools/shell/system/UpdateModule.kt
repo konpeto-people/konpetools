@@ -1,11 +1,21 @@
+@file:OptIn(ExperimentalForeignApi::class) // GCD/CFRunLoop の cinterop 使用（D-4・R1 陷阱・ファイル先で一括）
+
 package app.konpeto.konpetools.shell.system
 
 import app.konpeto.konpetools.bind.facade.BindUpdate
 import app.konpeto.konpetools.core.api.ReleaseInfo
 import app.konpeto.konpetools.core.api.SelfUpdate
 import app.konpeto.konpetools.core.api.Utility
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlin.concurrent.AtomicInt
 import kotlin.system.exitProcess
+import kotlin.time.TimeSource
+import platform.CoreFoundation.CFRunLoopRunInMode
+import platform.CoreFoundation.kCFRunLoopDefaultMode
+import platform.darwin.DISPATCH_QUEUE_PRIORITY_DEFAULT
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_global_queue
+import platform.darwin.dispatch_get_main_queue
 
 /// 自己アップデートモジュール（P2-R3・B 領域 `shell/system`）。Swift `Updater.swift` の
 /// 確認→判定→適用 の対応物。**UI（NSAlert）と起動 tying は司会/C**、ここは同期の判断・適用口。
@@ -69,11 +79,21 @@ class UpdateModule(
     fun markDeclined(version: String) { declinedVersion = version }
 
     /**
-     * 1 回確認（同期）。現行版数 guard → fetch → core `SelfUpdate.decide`。
+     * 1 回確認（**同期・selftest/診断専用**）。現行版数 guard → fetch → core `SelfUpdate.decide`。
      * 失敗は型で返す（例外なし）。auto 判定（declined スキップ）までここで済ませる。
+     * **本番結線では使わないこと**: fetch は curl `--max-time 30` の同期実行で、通信の遅延/ハングは
+     * そのままメインスレッドを固める（D-4/U-1）。本番は [checkOnceAsync]/[autoCheckAsync]/
+     * [manualCheckAsync]（バックグラウンド化済み・PresentationRuntime と同じ GCD 型）を使う。
      */
     fun checkOnce(auto: Boolean): CheckResult {
         if (busy.value != 0) return CheckResult.Failed("チェック/適用進行中（isBusy）")
+        return checkOnceInternal(auto, declinedVersion)
+    }
+
+    /** checkOnce の本体（busy guard 除く・D-4 で同期/非同期が共有）。
+     *  [declinedSnapshot] は呼び出し時（メインスレッド）の captured 値 — 背景スレッドで
+     *  `declinedVersion`（メモリのみ・正は MainActor 属性）を直接読まない（データ競合を作らない）。 */
+    private fun checkOnceInternal(auto: Boolean, declinedSnapshot: String?): CheckResult {
         val current = currentVersionProvider()
         if (SelfUpdate.parseVersion(current) == null) {
             return CheckResult.Failed("現行版数を特定できません（$current）") // dev 等・更新しない
@@ -90,7 +110,7 @@ class UpdateModule(
                     is SelfUpdate.Decision.UpToDate -> CheckResult.UpToDate(current)
                     is SelfUpdate.Decision.WaitingAsset -> CheckResult.WaitingAsset(decision.version)
                     is SelfUpdate.Decision.Update -> {
-                        if (auto && decision.target.version == declinedVersion) {
+                        if (auto && decision.target.version == declinedSnapshot) {
                             CheckResult.SkippedDeclined(decision.target.version)
                         } else {
                             CheckResult.UpdateAvailable(decision.target, current)
@@ -118,12 +138,35 @@ class UpdateModule(
         relaunch: Boolean = false,
         dryRun: Boolean = true,
     ): ApplyResult {
-        if (busy.getAndSet(1) != 0) return ApplyResult.Rejected(listOf("既に適用/チェック進行中"))
+        // 二重実行ガード（正 isBusy と同趣旨）。**唯一の例外**: manualCheckAsync の確認ダイアログ開期中の
+        // 「今アップデート」からの引き継ぎ（正は confirmUpdate から isBusy を握ったまま downloadAndApply へ
+        // 進む・U-2 の「適用/terminate まで握る」span 対応）。引き継ぎ時だけ busy==1 で入ってくる。
+        val wasBusy = busy.getAndSet(1) != 0
+        if (wasBusy && !checkBusyHeldInCallback) return ApplyResult.Rejected(listOf("既に適用/チェック進行中"))
+        if (wasBusy) checkBusyHeldInCallback = false // 握り引き継ぎ（apply の finally まで途切れさせない）
         try {
             val parent = targetBundlePath.substringBeforeLast("/")
-            val work = workDir ?: "$parent/.konpetools-update-${target.version}"
+            val work = workDir ?: "$parent/${BindUpdate.DEBRIS_PREFIX}${target.version}"
+            // 正 Updater.swift:190-192 のガード移植（popenscape はクォートをエスケープできるが、
+            // swap スクリプト内でもパスを組むため正と同じく拒否で寄せる）。
+            if (targetBundlePath.contains("'") || work.contains("'")) {
+                return ApplyResult.Rejected(listOf("アプリのパスにクォート文字が含まれるため自動更新できません"))
+            }
+            // 過去の中断残骸を掃く（D-5 実装・正 Updater.swift:194-199「対象版数が移ると個別の名前は
+            // 二度と消えない」）。正は bundle 親 dir を掃くが、K/N は **workDir 明示指定時のみ**掃く —
+            // 本番親 dir に触れない運用の継続（U-4 安全装置。本番実運用の掃引は Swift Updater 続投の正が
+            // 担うので系としての正味効果は同等・差分表 U-10 に正直追記）。
+            if (workDir != null) {
+                val sweepParent = work.substringBeforeLast("/")
+                if (sweepParent.isNotEmpty() && sweepParent != "/") {
+                    for (name in BindUpdate.listDirNames(sweepParent)) {
+                        if (name.startsWith(BindUpdate.DEBRIS_PREFIX)) {
+                            BindUpdate.removeUpdateDebris("$sweepParent/$name") // ガードは facade 側二重
+                        }
+                    }
+                }
+            }
             BindUpdate.ensureDir(work)
-            // 過去の中断残骸を掃く（Swift と同じ・ただし本番親 dir には触れないよう workDir 指定運用可）
             val zipPath = "$work/update.zip"
             val url = downloadUrlOverride ?: target.downloadUrl
             val dl = BindUpdate.downloadTo(url, zipPath)
@@ -184,25 +227,85 @@ class UpdateModule(
      * - `ConfirmUpdate` → 「今アップデート」→ `applyUpdate(target, …)`（**dryRun 既定・本番名常時拒否の
      *   安全装置不変**。当面の本番適用は Swift Updater 続投・R3 方針）／「あとで」→ `markDeclined(target.version)`
      * - `Busy` → 何も出さない
-     * 正との差分（正直）: 正はダイアログ表示中も isBusy を握るが、K/N は同期 return のため
-     * **ダイアログ開期中の busy は握らない**（applyUpdate 側に個別 busy gate あり）。
+     * 正との差分（正直）: **同期版** manualCheck は同期 return のためダイアログ開期中の busy を
+     * 握らない（applyUpdate 側に個別 busy gate あり・selftest/診断用なので許容）。**本番用の
+     * [manualCheckAsync] は正 U-2 と同じ span**（確認〜ダイアログ開期中〜適用/terminate まで握る・
+     * D-4 で是正）。
      */
     fun manualCheck(appName: String = AlertCopy.DEFAULT_APP_NAME): ManualCheckResult {
         if (busy.value != 0) return ManualCheckResult.Busy
-        return when (val r = checkOnce(auto = false)) {
-            is CheckResult.UpToDate -> ManualCheckResult.Notice(AlertCopy.upToDate(appName, r.current))
-            is CheckResult.WaitingAsset -> ManualCheckResult.Notice(AlertCopy.waitingAsset(r.version))
-            is CheckResult.UpdateAvailable -> ManualCheckResult.ConfirmUpdate(
-                messageText = AlertCopy.updateAvailableMessage(r.target.version),
-                informativeText = AlertCopy.updateAvailableInformative(r.current),
-                current = r.current,
-                target = r.target,
-            )
-            is CheckResult.Failed -> ManualCheckResult.Notice(AlertCopy.failed(r.reason))
-            is CheckResult.SkippedDeclined ->
-                // 到達不能（declined スキップは auto=true のみ・compile 網羅用の正直な番地）
-                ManualCheckResult.Notice(AlertCopy.failed("internal: manual で declined スキップは来ない"))
+        return toManualResult(checkOnceInternal(auto = false, declinedVersion), appName)
+    }
+
+    /** 確認結果 → NSAlert 対応構造化（正 handle/confirmUpdate の分岐表・同期/非同期共有・文案は [AlertCopy]）。 */
+    private fun toManualResult(r: CheckResult, appName: String): ManualCheckResult = when (r) {
+        is CheckResult.UpToDate -> ManualCheckResult.Notice(AlertCopy.upToDate(appName, r.current))
+        is CheckResult.WaitingAsset -> ManualCheckResult.Notice(AlertCopy.waitingAsset(r.version))
+        is CheckResult.UpdateAvailable -> ManualCheckResult.ConfirmUpdate(
+            messageText = AlertCopy.updateAvailableMessage(r.target.version),
+            informativeText = AlertCopy.updateAvailableInformative(r.current),
+            current = r.current,
+            target = r.target,
+        )
+        is CheckResult.Failed -> ManualCheckResult.Notice(AlertCopy.failed(r.reason))
+        is CheckResult.SkippedDeclined ->
+            // 到達不能（declined スキップは auto=true のみ・compile 網羅用の正直な番地）
+            ManualCheckResult.Notice(AlertCopy.failed("internal: manual で declined スキップは来ない"))
+    }
+
+    // ==== D-4 バックグラウンド化（メインスレッドで curl を待たない）====
+    //
+    // 方式は実績どうり: プレゼンの funnel 待ちと同じ **GCD グローバルキュー → メインキューへ戻す**
+    // （PresentationRuntime.kt:389-397 実測済み・`dispatch_async` + lambda は bind デモで実証済）。
+    // 正の「Task.detached で背景 → 結果だけ MainActor へ戻す」（Updater.swift:13,61）と同型。
+    //
+    // busy の握り span（正 U-2 に寄せた・同期版の「ダイアログ開期中は握らない」差分を解消）:
+    // 開始（guard）→ 背景 fetch/decide → メイン復帰 → **握ったまま** onResult（司会の runModal は
+    // メイン同期なので開期中そのまま握られる）→ callback から戻って「今アップデート」へ
+    // handoff 済みでなければ解く。handoff した場合は applyUpdate が握り続け finally で解く
+    // （正の「適用失敗か terminate まで true」区間対応）。
+    // **再トリガーの扱い=無視（正 `check`/`checkFromMenu` の `guard !isBusy` と同一）**: 実行中の
+    // 再要求は callback を呼ばずに silent return（正も何も出さない＝ユーザー可視挙動一致）。
+    // 排队/置換は作らない（正にない挙動を作らない方針）。
+
+    /** manualCheckAsync の callback 開期中マーク（メインスレッドのみで触る・applyUpdate への handoff 合図）。 */
+    private var checkBusyHeldInCallback = false
+
+    /**
+     * 非同期 1 回確認（本番結線はこちらへ・D-4）。**メインスレッドから呼ぶ**。
+     * 実行中に再要求されたら silent return（正 check の guard と同一・callback は呼ばれない）。
+     * [onResult] は**メインスレッド**で届く（司会は NSAlert をそのまま出せる）。
+     */
+    fun checkOnceAsync(auto: Boolean, onResult: (CheckResult) -> Unit) {
+        if (busy.getAndSet(1) != 0) return // 正 guard !isBusy return と同一（無視・無音）
+        val declinedSnapshot = declinedVersion // 背景でメモリのみ field を読まない（データ競合を作らない）
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT.toLong(), 0uL)) {
+            val r = checkOnceInternal(auto, declinedSnapshot)
+            dispatch_async(dispatch_get_main_queue()) {
+                checkBusyHeldInCallback = true
+                try {
+                    onResult(r)
+                } finally {
+                    if (checkBusyHeldInCallback) busy.value = 0 // applyUpdate へ handoff されていれば 1 のまま
+                    checkBusyHeldInCallback = false
+                }
+            }
         }
+    }
+
+    /** 自動確認（`startUpdateChecks` の日次タイマー結線用・正 check(auto:true) の対応）。無音運用可。 */
+    fun autoCheckAsync(onResult: (CheckResult) -> Unit = {}) {
+        checkOnceAsync(auto = true, onResult = onResult)
+    }
+
+    /**
+     * 手動確認の非同期版（メニュー「アップデートを確認…」結線用・正 checkFromMenu の対応）。
+     * **メインスレッドから呼ぶ**。実行中の再要求は callback を呼ばない（正 guard と同一・
+     * 同期版の `ManualCheckResult.Busy` 相当は「無表示」なので可視挙動は同じ）。
+     * [onResult] はメインスレッドで届く。文案→ボタン対応は同期版 [manualCheck] と同一表。
+     */
+    fun manualCheckAsync(appName: String = AlertCopy.DEFAULT_APP_NAME, onResult: (ManualCheckResult) -> Unit) {
+        checkOnceAsync(auto = false) { r -> onResult(toManualResult(r, appName)) }
     }
 
     companion object {
@@ -243,6 +346,7 @@ class UpdateModule(
             fakeBase: String? = null,
             fakeTarget: String? = null,
             fakeWork: String? = null,
+            asyncBase: String? = null,
             fakeAssetName: String = "KonpeTools-0.9.1-Release.zip",
             fakeStagedName: String = "KonpeFake.app",
             fakeExpectVersion: String = "0.9.1",
@@ -335,18 +439,81 @@ class UpdateModule(
                         mcNozip.messageText == AlertCopy.waitingAsset("0.9.5"), "$mcNozip")
 
                 if (target != null) {
+                    // D-5 掃引 golden: 前に「古い中断残骸」dir と接頭辞外の keeper を仕込んで、
+                    // dry apply（workDir 明示＝掃引有効の運用）で残骸だけ消えることを確認する。
+                    BindUpdate.ensureDir("$fakeWork/.konpetools-update-0.8.0-junk")
+                    BindUpdate.writeText("$fakeWork/keep-me.txt", "keeper")
                     val dry = fake.applyUpdate(target, fakeTarget, workDir = "$fakeWork/dry", downloadUrlOverride = "$fakeBase/files/$fakeAssetName", dryRun = true)
                     check("applyUpdate dry→Planned・apply.sh 未生成",
                         dry is UpdateModule.ApplyResult.Planned && !BindUpdate.fileExists("$fakeWork/dry/apply.sh"), "$dry")
+                    check("D-5 掃引: 古い残骸 dir を消す（正 Updater.swift:194-199 対応）",
+                        !BindUpdate.fileExists("$fakeWork/.konpetools-update-0.8.0-junk"))
+                    check("D-5 掃引: 接頭辞外（keeper）は不触",
+                        BindUpdate.fileExists("$fakeWork/keep-me.txt"))
+                    check("D-5 ガード: 接頭辞外は removeUpdateDebris 自体が拒否（二重防御）",
+                        !BindUpdate.removeUpdateDebris("$fakeWork/keep-me.txt") && BindUpdate.fileExists("$fakeWork/keep-me.txt"))
                     val applied = fake.applyUpdate(target, fakeTarget, workDir = "$fakeWork/live", downloadUrlOverride = "$fakeBase/files/$fakeAssetName", waitPid = 0, relaunch = false, dryRun = false)
                     val after = BindUpdate.bundleVersion(fakeTarget)
                     val log = BindUpdate.readText(fakeTarget.substringBeforeLast("/") + "/.konpetools-update.log") ?: ""
                     check("applyUpdate 実適用→版数差し替わり+swap ok",
                         applied is UpdateModule.ApplyResult.Applied && applied.exitCode == 0 && after == fakeExpectVersion && log.contains("swap ok"),
                         "after=$after log=${log.replace("\n", " | ").take(140)}")
+                    check("D-5 掃引: keeper は live apply 後も不触",
+                        BindUpdate.fileExists("$fakeWork/keep-me.txt"))
                 }
             } else {
                 println("shell-system-update: NOTE フェイク未指定（pure golden のみ）・実機構成は demo-update.sh 経由")
+            }
+
+            // ---- D-4 構造検査: メインスレッドで curl を待たない（**遅延サーバー**が要る・demo-update.sh が
+            //      1.0s delay のフェイクサーバーを --async-base で差し出す）。決定的: delay≥900ms を
+            //      「発火直後の main 復帰 <150ms」「callback は delay 経過後」と両側から締める。----
+            if (asyncBase != null) {
+                val aMod = UpdateModule(
+                    apiBase = asyncBase,
+                    currentVersionProvider = { "0.9.0" },
+                    verifyTeamId = null,
+                    stagedBundleName = fakeStagedName,
+                )
+                var cbResult: UpdateModule.CheckResult? = null
+                var cbCount = 0
+                val fireMark = TimeSource.Monotonic.markNow()
+                aMod.checkOnceAsync(auto = false) { r -> cbResult = r; cbCount += 1 }
+                val fireMs = fireMark.elapsedNow().inWholeMilliseconds
+                check("D-4 構造: 発火直後にメインが戻る（遅延 1s の fetch を待たない・<150ms）",
+                    fireMs < 150, "fire=${fireMs}ms")
+                // 二重実行ガード: 実行中の再要求は正 `guard !isBusy` と同一に**無視**（callback を呼ばない）
+                aMod.checkOnceAsync(auto = false) { cbCount += 100 }
+                aMod.autoCheckAsync { cbCount += 100 }
+                check("D-4 ガード golden: 実行中の再要求で callback は呼ばれない（無視・排队/置換なし）",
+                    cbCount == 0, "count=$cbCount")
+                // ヘッドレス CLI で main queue を回す（CFRunLoop が main queue を drain・gcd-probe 実測済み）
+                while (cbResult == null && fireMark.elapsedNow().inWholeMilliseconds < 5000) {
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true)
+                }
+                val doneMs = fireMark.elapsedNow().inWholeMilliseconds
+                check("D-4 構造: callback は delay 経過後にメインで届く（背景→main 復帰・≥900ms）",
+                    cbCount == 1 && cbResult != null && doneMs >= 900, "count=$cbCount elapsed=${doneMs}ms")
+                check("D-4 構造: 再要求 포함 総 callback 回数は 1（二重 fetch/二重表示なし）",
+                    cbCount == 1, "count=$cbCount")
+                check("D-4 構造: 結果は同期版と同等（fake manifest→UpdateAvailable）",
+                    cbResult is UpdateModule.CheckResult.UpdateAvailable, "$cbResult")
+                check("D-4 構造: callback 復帰後 busy 解放（handoff なし区間）", !aMod.isBusySnapshot())
+                // manualCheckAsync も同じ経路（文案は同期版と同一・遅延サーバーでもう 1 往復）
+                var mcResult: UpdateModule.ManualCheckResult? = null
+                val mMark = TimeSource.Monotonic.markNow()
+                aMod.manualCheckAsync { r -> mcResult = r }
+                check("D-4 構造: manualCheckAsync も発火直後にメインが戻る",
+                    mMark.elapsedNow().inWholeMilliseconds < 150)
+                while (mcResult == null && mMark.elapsedNow().inWholeMilliseconds < 5000) {
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, true)
+                }
+                val mc = mcResult
+                check("D-4 構造: manualCheckAsync→ConfirmUpdate（正文案・メイン復帰後）",
+                    mc is UpdateModule.ManualCheckResult.ConfirmUpdate &&
+                        mc.messageText == "新しいバージョン v$fakeExpectVersion があります", "$mc")
+            } else {
+                println("shell-system-update: NOTE --async-base 未指定（D-4 構造検査は demo-update.sh の遅延サーバー経由）")
             }
 
             val ok = fail == 0
@@ -360,6 +527,7 @@ class UpdateModule(
                 fakeBase = args.firstOrNull { it.startsWith("--fake-base=") }?.substringAfter("="),
                 fakeTarget = args.firstOrNull { it.startsWith("--fake-target=") }?.substringAfter("="),
                 fakeWork = args.firstOrNull { it.startsWith("--fake-work=") }?.substringAfter("="),
+                asyncBase = args.firstOrNull { it.startsWith("--async-base=") }?.substringAfter("="),
                 fakeStagedName = args.firstOrNull { it.startsWith("--fake-staged=") }?.substringAfter("=") ?: "KonpeFake.app",
             ),
         )

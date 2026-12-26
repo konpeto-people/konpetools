@@ -46,14 +46,19 @@ object KeySymbols {
     /// 矢印キー等の charactersIgnoringModifiers は私的領域コード（0xF7xx）。
     /// そのまま表示するとグリフ無く「?」になる（kb-hotkey-recorder 実測）→ 記号マップ。
     /// 記号は `\u` エスケープ（ソース符号化に依存しない）。
+    /// エントリは正 ShortcutRecorder.keySymbol と 1:1（D-12 で ⌦/␣ を追加:
+    /// 0xF728→⌦(U+2326)・0x20→␣(U+2423)。␣ は録音経路では D-11 の空白不採で
+    /// 通常たどり着かないが、正の表が持つ以上ミラーする（解析・他経路用））。
     fun keySymbol(key: Char): String = when (key.code) {
         0xF700 -> "\u2191" // ↑
         0xF701 -> "\u2193" // ↓
         0xF702 -> "\u2190" // ←
         0xF703 -> "\u2192" // →
+        0xF728 -> "\u2326" // ⌦（前方削除・D-12）
         0x7F -> "\u232B" // ⌫
         0x0D, 0x03 -> "\u21A9" // ↩
         0x09 -> "\u21E5" // ⇥
+        0x20 -> "\u2423" // ␣（Space・D-12）
         else -> key.uppercase()
     }
 }

@@ -562,3 +562,99 @@ shell-tile-timing op=GC.collect ms=0.0              # GC 仮説は否定（明�
 - `Kmp/shell/src/.../shell/system/TilingModule.kt` — gen ゲート・検証連鎖（frameVerifyDecision 純関数+NSTimer 実行側）・applyTile/FullRestore を非阻塞化・実行ログ追加・golden C1〜C6
 - `Kmp/shell/src/.../shell/system/TileTimingMain.kt` — 新規（時間分解計測ホスト・standalone main）
 - `Kmp/bind/scripts/demo-tile.sh` — 5) tile-timing 節追加
+
+---
+
+# P2-V R3（2026-12-27・差分表是正ラウンド・B タスク）— D-4 / D-5 / D-6
+
+基点 6a1e81e（司会の D-1/D-2 是正済み）。対象行: U-1/U-2（D-4）、U-3（D-5）、E-3（D-6）。
+**司会領（ShellApplication/ui/presentation）は未接触**。まとめ表③は司会。
+
+## 1. D-4（高）更新チェックのメイン同期 → バックグラウンド化:**是正（司会結線移乗待ち）**
+
+### 方式（実績寄せ）
+funnel 待ちと同じ **GCD グローバルキュー → メインキューへ戻す**（PresentationRuntime.kt:389-397 実測済み型。`dispatch_async`+lambda は bind デモで実証済）。正の「Task.detached 背景→結果だけ MainActor」（Updater.swift:13,61）と同型。新規 API（`UpdateModule`・**メインスレッドから呼ぶ**）:
+
+- `checkOnceAsync(auto, onResult)` — 汎用。**実行中の再要求は callback を呼ばず silent return**（正 `check`/`checkFromMenu` の `guard !isBusy return` と**同一**。「排队/置換」は正にない挙動なので作らない→**挙動差なし=差分表 U 節の新規行不要**と判断）
+- `autoCheckAsync(onResult={})` — 日次自動（startUpdateChecks 結線用）
+- `manualCheckAsync(appName, onResult)` — メニュー手動確認。結果→ボタン対応は同期版と同一表
+- 同期 `checkOnce/manualCheck` は**残す**（selftest/デモ/診断用。KDoc に「本番結線では使うな・curl max-time 30 がメインを固める」と明記=呼び出し契約不変）
+
+### busy span（正 U-2 へ寄せた）
+握り区間=**開始 guard → 背景 fetch/decide → メイン復帰 → callback（司会 runModal はメイン同期＝開期中そのまま握られる）→ handoff がなければ解放**。「今アップデート」は `applyUpdate` の handoff gate（`checkBusyHeldInCallback` マーク）で**握り継ぎ**（正の「適用失敗か terminate まで true」区間対応）。`declinedVersion`（メモリのみ・正は MainActor 属性）は背景で読まず**発火時に snapshot captured**（データ競合を作らない）。
+
+### 構造検査（決定的・demo-update.sh 組み込み）
+python3 **遅延サーバー**（1.0s sleep 後に same manifest）を新設し、`--async-base` で selftest が検査:
+```
+PASS D-4 構造: 発火直後にメインが戻る（遅延 1s の fetch を待たない・<150ms）（fire=0ms）
+PASS D-4 ガード golden: 実行中の再要求で callback は呼ばれない（無視・排队/置換なし）（count=0）
+PASS D-4 構造: callback は delay 経過後にメインで届く（背景→main 復帰・≥900ms）（count=1 elapsed=1200ms）
+PASS D-4 構造: 再要求 포함 総 callback 回数は 1（二重 fetch/二重表示なし）（count=1）
+PASS D-4 構造: 結果は同期版と同等（fake manifest→UpdateAvailable）
+PASS D-4 構造: callback 復帰後 busy 解放（handoff なし区間）
+PASS D-4 構造: manualCheckAsync も発火直後にメインが戻る / →ConfirmUpdate（正文案・メイン復帰後）
+```
+（ヘッドレス CLI で main queue を受け取る `CFRunLoopRunInMode` pump も gcd-probe で実測済み・selftest が同じ口を使用）
+
+### 司会結線例（呼び出し契約は「同期戻り値→callback」へ移乗する 3 箇所・ShellApplication は触っていません）
+```kotlin
+// 1) startUpdateChecks のタイマー/初回ハンドラ（現 update.checkOnce(auto=true) を差し替え）
+update.autoCheckAsync { r ->
+    if (r is UpdateModule.CheckResult.Failed) println("$TAG update auto failed: ${r.reason}") // 正同様ほぼ無音
+}
+// 2) runManualUpdateCheck — 既存の when(r) 表をそのまま callback へ移すだけ
+update.manualCheckAsync(appName = "KonpeShell") { r ->
+    when (r) {
+        is UpdateModule.ManualCheckResult.Notice -> { /* OK 表示→閉じる */ }
+        is UpdateModule.ManualCheckResult.ConfirmUpdate ->
+            if (confirm(r.messageText, r.informativeText)) { /* applyUpdate(r.target, …)・busy は握り継がれる */ }
+            else update.markDeclined(r.target.version)
+        UpdateModule.ManualCheckResult.Busy -> Unit // async では届かない（正 guard と同じ「無表示」）。branch 残留は无害
+    }
+}
+// 3) ShellApplication.kt:86-88 の「dev で no-op なので同期で当面可」コメントは R3 で不要化（async 化で消す）
+```
+
+## 2. D-5（中）「コメントあり・実装なし」残骸掃引:**是正**（実地裁定）
+
+| 残骸 | 裁定 | 内容 |
+|---|---|---|
+| U-3「過去の中断残骸を掃く（Swift と同じ…）」の直後に掃引コード無し | **実装**（コメント嘘のまま放置より正相当を実装） | `applyUpdate` に正 Updater.swift:194-199 の掃引（親 dir の `.konpetools-update-*` 削除）+ 正 190-192 の**クォート拒否ガード**を移植。facade 原語 `listDirNames`（opendir/readdir）+ `removeUpdateDebris`（接頭辞/絶対パス/ルート直下 の三重ガード）。接頭辞を `BindUpdate.DEBRIS_PREFIX` に集約（散在リテラル解消） |
+| BatteryModule「IOPS 通知 + **60s** フォールバック」 | **コメント実態化** | 正は 1s（core 既定・実機運用由来）。D-6 と同時に実値へ修正 |
+| BatteryModule「P2-R2 で非同期キャッシュとして**足す**」 | **コメント実態化** | P2-R2 は経過・未実装のまま→「**未実装**・差分表 E-2→**D-7** 移植送り（間隔定数受け皿済み）」と正直に |
+| BatteryModule ヘッダ「メニューバー UI 結線は**まだやらない**・司会待ち」 | **コメント実態化** | 司会が V2 で StatusItemHost 結線済み（E-6）→実態反映 |
+
+**A-5 型の自己申告乖離**: U-3 がまさにそれ（コメントが正相当の実装を主張）。実装側で解消。それ以外の system/ 内 grep 該当は実態と一致しているコメントのみ（追加の乖離なし）。
+掃引範囲の正との差（**本番親 dir を掃かない**）は差分表 **U-10 に正直追記**（意図的改善=U-4 安全装置継続・系として正味効果同等）。
+
+## 3. D-6（中）バッテリーフォールバック 5s 直書き → core 既定:**是正（B 側）・司会結線 1 行待ち**
+
+- **core は触っていない**（`DEFAULT_BATTERY_POLL_INTERVAL = 1.0`（AppSettings.kt:206）が既に受け皿・正 `defaultBatteryPollInterval=1`（AppSettings.swift:233・5s→0.5s→1s の実機運用史）と同値）→ `:core:macosArm64Test` 240 は対象外（不変。現 core working tree は A の WIP で本タスクと無関係）
+- **訂正（正直・自己申告）**: P2-V §P2-V-B で「正の 5s Timer」と書いたのは**誤り**（正=1s。5s は実測根拠のない当方推奨で、司会結線 ShellApplication.kt:241 の `5.0` 直書きに伝播した）。B 領域のコメントは実値へ修正済み
+- 司会結線例（ShellApplication.kt:241 の差し替え 1 行）:
+```kotlin
+batteryFallbackTimer = NSTimer.scheduledTimerWithTimeInterval(
+    app.konpeto.konpetools.core.api.AppSettings.DEFAULT_BATTERY_POLL_INTERVAL, // 1.0s（正既定・D-6 集約）
+    this, sel, null, true)
+```
+
+## 4. 検証（2026-12-27）
+
+| 検証 | 結果 |
+|---|---|
+| `:bind:build` / `:shell:build` | 緑 / 緑 |
+| demo-update（**遅延サーバー新設**＋ module selftest pass=34: D-4 構造 8 + D-5 掃引/guard 4 新規、回帰 21+既存） | **GREEN** |
+| demo-facade / BatteryModule selftest（standalone） | GREEN / GREEN |
+| `:core` | 変更なし（D-6 は既存定数で足りた）→ 240 は司会合体で維持確認 |
+
+## 5. 差分表の更新（自分の担当セルのみ）
+
+U-1 → 是正済（司会結線移乗つき）/ U-2 → 是正済（非同期経路の span 寄せ）/ U-3 → 是正済（実装側）/ **U-10 新規**（掃引範囲差・意図的改善）/ E-3 → 是正済（B 側・司会 1 行待ち）。まとめ表③と D-n 表の状态は司会。
+
+## 6. 変更一覧（B 領域）
+
+- `Kmp/bind/src/.../facade/Update.kt` — listDirNames / removeUpdateDebris / DEBRIS_PREFIX（掃引原語・ガード）
+- `Kmp/shell/src/.../shell/system/UpdateModule.kt` — async 3 口 + busy handoff + 掃引/クォートガード実装 + checkOnceInternal 分離 + selftest（D-4 構造 8 / D-5 4）
+- `Kmp/shell/src/.../shell/system/BatteryModule.kt` — 実態と違うコメント 4 箇所を是正（60s/5s/まだやらない/足す）
+- `Kmp/bind/scripts/demo-update.sh` — 遅延フェイクサーバー（D-4 構造検査）追加
+- `doc/kb-swift-kotlin-divergence.md` — U-1/U-2/U-3/E-3 状态 + U-10 追記

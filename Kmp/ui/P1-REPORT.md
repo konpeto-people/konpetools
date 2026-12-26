@@ -1045,3 +1045,116 @@ gui-selftest fit: tab右=546 収まり=true t0=341≤546:true t1=529≤529:true 
 **実機目視待ち**: ①プレゼンタブの base 欄・注記が枠に収まり注記末尾が「…」で切れるか
 ②ポート表示が素値（例 `8765`）③履歴 tab の余白印象が直ったか（statusLabel 540 化）。
 構造検査は額縁計算までで、実ピクセルの宣言はしない（§17 と同じ作法）。
+
+---
+
+## 19. R3 差分表是正ラウンド C タスク（2026-12-27・D-3/D-9/D-10/D-11/D-12/D-14）
+
+差分表 `doc/kb-swift-kotlin-divergence.md` の「理由なし」UI 領 6 項目（D-3 高・D-14 中格上げ、
+残 4 は中・余力制）。**すべて是正**（送りなし）。MenuKit の menuNeedsUpdate/onMenuNeedsUpdate
+（司会 F5 領）は未 touch。正の実測を各項目の先頭に置く。
+
+### 19-1. D-3（高）録音中のホットキー退避結線 — facade 実在を確認し結線のみ実施
+
+正 ShortcutRecorder の実測（B-4 行の根拠どおり）: `startRecording()` で
+`Self.recording?.stopRecording()` → `Self.recording=self` → **`HotKeyCenter.shared.suspendAll()`**、
+`stopRecording()` で **`Self.recording === self` のときだけ** `resumeAll()`。窓は
+`windowShouldClose` で `ShortcutRecorder.cancelActiveRecording()`（退避取り残し防止）。
+bind facade `BindHotKeys.suspendAll()/resumeAll()`（HotKeys.kt:172-195）は**実在**を確認
+（旧 §17-5「B に facade が無い」は失効 → 本ラウンドで結線）。
+
+- **依存方向**: ui は bind を import しない（D-7 境界）。ui 側に `interface HotKeyBackoff`
+  （suspendAll/resumeAll）を置き、**KeyRecorder が正同様 start/stop の中で backoff を呼ぶ**。
+  実装本体（BindHotKeys 直）は **SettingsModule（uimods・C 領）**が `HotKeyBackoff` を実装し、
+  init で `KeyRecorder.backoff = this` に登録（構築 side effect・ShellApplication 無修正）。
+  resumeAll の失敗 id は正 stopRecording も使わないので同様に捨てる（コメント化）
+- **退避の対（決定論）**: `KeyRecorder` に正 `Self.isRecording` 相当の独立フラグ +
+  companion の単一スロット（正 `Self.recording`）を導入。`start()`=旧保有者 stop→引き受け→
+  suspend、`stop()`=**スロット実保有者のときだけ** resume。確定/Esc/差し替え/二重 stop/
+  窓 closure（`cancelActiveRecording`）**どの経路も必ず stop を通り、対が崩れない**。
+  確定/Esc は「stop（=resume 済み）→ onChange/onCancel」順で、コールバック内 exception でも
+  resume 済み（正と同順）。selftest `r3 d3` が呼び出し列で実証:
+  `calls=[S,R,S,R,S,R,S,R,S,R]`（通常対・二重 start 冪等・二重 stop 無走査・差し替え対・
+  closure 対・Esc 対、suspend 数=resume 数）= true
+
+### 19-2. D-11（中）録音採否の isWhitespace — 正と同条件
+
+正 `guard let key = charsIgnoringModifiers?.first, !key.isWhitespace`。K/N は `' '` のみ除外で
+Tab/改行等を採っていた → `keyChar.isWhitespace()`（Kotlin stdlib）へ。採らないが**イベントは
+消費**（正 guard → `return nil` と同じ）。selftest `r3 d11`: Tab/CR/SP/修飾なし=不採（録音継続）・
+⌘U=採る・onChange 呼出 1 回 = true。
+
+### 19-3. D-12（中）KeySymbols に ⌦・␣ 追加（正一字一致・\u 作法）
+
+正 ShortcutRecorder.keySymbol の 0xF728→**⌦(U+2326)**・0x20→**␣(U+2423)**（hexdump 実測で
+コードポイント確認済み）を `\u2326`/`\u2423` エスケープで追加（ソース符号化非依存の作法遵守）。
+selftest `r3 d12`: keySymbol 往復 codepoint + `⌘⌦` の NSString 2unit + Kotlin UTF-8
+`e2 8c a6 e2 90 a3` = 期待一致。␣ は録音経路では D-11 の空白不採で通常到達しないが、
+正の表が持つ以上ミラーする（解析・他経路用・コメント明記）。
+
+### 19-4. D-9（中）設定窓 toggle→show 意味論
+
+正 SettingsWindow は `show()` のみ（開き済みなら前面化のみ・**閉じない**）。K/N はメニュー結線が
+`toggle()` で再選択で閉じていた。→ `SettingsFormWindow.show()` を正 1:1 で追加（開き済みは
+center+前面化のみ）。**開閉トグルを期待する既存結線（グローバル ⌥⌘S・デモ）は toggle のまま**。
+**司会結線例**（ShellApplication「設定…」メニュー・C 領外なので報告）:
+```kotlin
+// ShellApplication.kt「設定…」MenuEntry の onClick を toggle → show に
+MenuEntry("設定…", "settings", { settingsWindow.show() }, keyEquivalent = ",", symbolName = "gearshape")
+// ※ グローバル ⌥⌘S のような「開閉」ホットキーは toggle 維持（正に開閉口はないが既存 UX 維持）
+```
+gui-selftest `r3 D-9`: 開窓時に show×2 で isVisible 不変（閉じない）→ toggle で閉じる → show で
+再オープン = PASS（show≠toggle の差分を決定的に実証）。
+
+### 19-5. D-10（中）件数入力中の即時反映
+
+正 SettingsWindow `controlTextDidChange`（**件数のみ**・下限未満は無視・**欄を書き換えない**・
+settings へ当てるだけ。確定時の正規化は `countFieldChanged`）。K/N は delegate 未設定で
+Enter/FO のみ。→ 件数欄に `delegate = this`、`controlTextDidChange` 実装（正 1:1）。
+上限超過値が一瞬 settings に乗っても core `AppSettings.maxHistoryCount` setter が clamp する
+（正 AppSettings も clamp・同構成）。検査 `selfTestCountLive()` は `internal applyCountLive` を
+直接叩き「33→反映・欄本文 33 のまま・0→無視・保持」を確認。gui-selftest `r3 D-10`:
+`before=50 '33'→applied=true after=33 欄不変=true '0'→無視=true 保持=true pass=true` = PASS。
+※ `controlTextDidChange(obj)` は**非 Optional**、`obj.object` は Kotlin 予約語→`` obj.`object` ``。
+
+### 19-6. D-14（中格上げ）履歴窓ヘッダ「貼付履歴（上限 200）」→ 正「履歴」
+
+正 HistoryPanel.swift:144 は **`NSTextField(labelWithString: "履歴")`**（件数注記なし）。
+K/N は `windowTitle + titleSuffix` 連結で「貼付履歴」「（上限 200）」。
+- **C 領で是正済**: `SettingsModule.historyTitleSuffix()` を **`""`**（件数注記を廃止。§11 の
+  「件数注記付きは Swift 移植」根拠が正と矛盾していた＝H-6 の格上げ理由）。デモ窓は
+  `windowTitle="履歴"`, suffix="" で**正と一字一致**（gui-selftest で描画確認）
+- **司会結線例**（ShellApplication の HistoryPanel 構築・C 領外）:
+```kotlin
+// ShellApplication.kt:158-162 の HistoryPanel(windowTitle=...) を「貼付履歴」→「履歴」に
+historyWindow = HistoryPanel(source, windowTitle = "履歴", ...)   // suffix は ""（historyTitleSuffix()）
+```
+（suffix は "" を返すので windowTitle のみ表示＝正と一字一致になる）
+
+### 19-7. 差分表の更新範囲
+
+本文表（②）の担当行 **B-4 / H-1 / H-2 / H-3 / H-4 / H-6** の末尾セルにのみ
+「是正済 2026-12-27・C」を追記。**まとめ表③（D-3/9/10/11/12/14 の推奨列）は司会領**なので
+未変更（各 6 件「次回寄せる」のまま＝司会が「是正済」へ更新）。
+
+### 19-8. 検証連鎖（本ラウンド実測）
+
+`:ui:build` 緑 → headless `--selftest` PASS（新規 `r3 d3/d11/d12` 全 true + 既存 menuV/fit 維持）
+→ bundle → `--gui-selftest` 全行 PASS（新規 `r3 D-9/D-10` PASS・FAIL 0・既存 overlay/choose/
+search/cellEmphasis/resignKey/menuR7/menuV/fit 維持）→ `:shell:build` 緑。
+
+```
+r3 d3 退避の対 通常対=true 二重start冪等=true 二重stop無走査=true 差し替え対=true closure対=true
+  Esc対=true calls=[S, R, S, R, S, R, S, R, S, R] = true
+r3 d11 空白不採 Tab=true CR=true SP=true 修飾なし=true 採る=true onChange=1(期待1) = true
+r3 d12 keySymbol ⌦=2326 ␣=2423 utf8=[e2 8c a6 e2 90 a3](期待 e2 8c a6 e2 90 a3) = true
+gui-selftest r3: D-9 show前面化不閉窗=true/true toggle閉じる=true show再開=true => PASS /
+  D-10 countLive before=50 '33'→applied=true after=33 欄不変=true '0'→無視=true 保持=true pass=true => PASS
+```
+
+**注記（正直）**: 検証中、`:shell:build` が一時的に B 領域 `UpdateModule.kt`（D-4 バックグラウンド
+化 WIP・smart-cast エラー）で赤かった。C 領域外なので触らず、B の修正後に再走して緑を確認した。
+
+**実機目視待ち**: ①録音中に ⌘← 等を押してもホットキーが発火せず録音できる（D-3 退避）
+②履歴窓ヘッダが司会結線後に「履歴」へ（D-14）③メニュー「設定…」再選択で窓が閉じず前面化（
+D-9・司会結線後）④件数入力中の即时反映の体感（D-10）⑤⌦/␣ の実グリフ描画（D-12）。

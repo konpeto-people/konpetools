@@ -60,6 +60,15 @@ class PresentationApi(
     /**
      * リクエストをルーティングする（入口）。[PresentationHTTP.responseBytes] / [PresentationHTTP.sseHeadBytes]
      * が応答を byte 列化する。HEAD は「ヘッダだけ」同じルートを打つ（Swift と同じ）。
+     *
+     * 分岐が正の `switch seg { case [……] where …… }` でなく条件チェーンなのは**言語事実**（D-29）:
+     * Kotlin の subject 付き `when(seg)` は完全一致の等値しか書けず、正の配列 pattern
+     * （`case ["h","topics",_]` のようなワイルドカード束縛）や branch 毎の method 条件（`where`）を
+     * 1 つの subject に載せられない。よって「seg パターン × method」の複合 guard は条件チェーンに
+     * なる。subject 無し `when{}` は if-else-if と意味もコンパイルも等値なので、`if`（hostAPI 等）と
+     * `when{}`（[pageOrAsset]）の混在は書き方の違いだけで挙動差は無い。なお正自身もこの toolchain
+     * （Swift 6.4.4）で配列リテラル pattern の `_` 束縛が構文エラーになり、可変セグメントは
+     * 先行 `if` guard で解決している（S/PresentationAPI.swift:115-118・doc/kb-swift64.md）。
      */
     fun route(req: PresentationHTTPRequest): PresentationHTTPReply {
         val method = if (req.method == "HEAD") "GET" else req.method
@@ -630,6 +639,12 @@ class PresentationApi(
 /**
  * export ファイル名のスタンプ（ISO 日付の `:` を抜きミリ秒を落したもの・UTC。
  * Swift DateFormatter `yyyy-MM-dd'T'HH-mm-ss'Z'` / TS と同じ形）。内部テストから検証する。
+ *
+ * **自前暦計算は基盤強制**（D-27・kb-kotlin-native §11）: 本ファイルは commonMain に居て
+ * Foundation（DateFormatter/NSTimeZone）は macosArm64 source set 専用、kotlinx-datetime は
+ * 外部依存禁止（D-1）で入れない。正が **UTC 形式でスタンプする**おかげでタイムゾーン依存が
+ * 消え、pure 整数演算（Hinnant の civil_from_days）で byte 契約が閉じる — commonTest で
+ * 決定的に検証できるこの形を据え置く。
  */
 internal fun exportStamp(epochMillis: Long): String {
     val secs = floorDiv(epochMillis, 1000L)

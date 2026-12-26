@@ -300,7 +300,16 @@ object PresentationHTTP {
         return null
     }
 
-    /** Swift `removingPercentEncoding` 相当。不正な % 列・不正 UTF-8 は null（呼び出し側が生パスへフォールバック）。 */
+    /**
+     * Swift `removingPercentEncoding` 相当。不正な % 列・不正 UTF-8 は null（呼び出し側が生パスへ
+     * フォールバック — 正 `path.removingPercentEncoding ?? path`（S/PresentationServer.swift:282）と
+     * 同じ nil 方針）。
+     * **自前実装は基盤強制**（D-26・kb-kotlin-native §11）: 本ファイルは commonMain に居て
+     * Foundation（`NSString.stringByRemovingPercentEncoding`）は macosArm64 source set からしか
+     * 見えない。Kotlin stdlib に percent デコードは無く、kotlinx 系は外部依存禁止（D-1）で入れない。
+     * macosArm64Main へ移して Foundation を使うと commonTest の byte 契約検証（G-11 の 3 層分離）が
+     * 死ぬので、純 common 実装を据え置く。
+     */
     private fun removingPercentEncoding(s: String): String? {
         if (!s.contains('%')) return s
         val out = ArrayList<Byte>(s.length)
