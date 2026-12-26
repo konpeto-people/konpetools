@@ -13,6 +13,7 @@ import app.konpeto.konpetools.bind.facade.HotKeyRegisterResult
 import app.konpeto.konpetools.core.api.AppSettings
 import app.konpeto.konpetools.core.api.HistoryStore
 import app.konpeto.konpetools.shell.system.BatteryModule
+import app.konpeto.konpetools.shell.system.TilingModule
 import app.konpeto.konpetools.shell.uimods.PreferencesKeyValueStore
 import app.konpeto.konpetools.shell.uimods.SettingsModule
 import app.konpeto.konpetools.ui.components.HistoryPanel
@@ -21,6 +22,7 @@ import app.konpeto.konpetools.ui.components.MenuDivider
 import app.konpeto.konpetools.ui.components.MenuEntry
 import app.konpeto.konpetools.ui.components.MenuLiveEntry
 import app.konpeto.konpetools.ui.components.MenuNode
+import app.konpeto.konpetools.ui.components.SettingsFormTarget
 import app.konpeto.konpetools.ui.components.SettingsFormWindow
 import app.konpeto.konpetools.ui.components.StatusItemHost
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -55,6 +57,11 @@ class ShellApplication(
     private val settings: AppSettings get() = settingsModule.settings
     private val battery = BatteryModule()
 
+    // AX タイル（B・shell/system）。既定キー ⌘←→↑・4 隅を BindHotKeys 一元管理に登録する
+    // （Swift AppDelegate.TilingShortcuts と同じ既定・同じ「常に登録」）。設定 OFF ゲートは
+    // R3（core に tilingEnabled キーが無い — Swift も常時登録なので既定 true で一致）。
+    private val tiling = TilingModule()
+
     // クリップボード記録（P2 移植順の先頭）。既定ディレクトリ = Swift 版と同じ
     // Application Support/KonpeTools で、**history.json を共有する**（移行期間の連続性重視。
     // Swift 版と同時起動すると last-writer-wins で競合するため同時運用しないこと）。
@@ -71,20 +78,36 @@ class ShellApplication(
     private val menuController = MenuController()
     private val statusHost = StatusItemHost()
 
+    /**
+     * 設定窓から見た結線先。SettingsModule へ全部委譲するが、**ログイン時起動の
+     * set だけ LaunchAgent 実体化（KonpeAutostart）を走らせる**（Swift と同じ「切ったら効く」
+     * 即時反映。facade が本番 label を常に拒否するので demo ID のみ実体化される）。
+     */
+    private val settingsFormTarget = object : SettingsFormTarget by settingsModule {
+        override var autostartEnabled: Boolean
+            get() = settingsModule.autostartEnabled
+            set(value) {
+                settingsModule.autostartEnabled = value // 意図フラグは先に保存（Swift と同じ）
+                val msg = KonpeAutostart.apply(value)
+                println("$TAG autostart apply enabled=$value -> ${msg ?: "ok"}（label=${KonpeAutostart.currentState().label ?: "-"}）")
+                fflush(null)
+            }
+    }
+
     private val historyPanel = HistoryPanel(
         source = clipboard.rowSource, // 実データ供給（0 件なら部品側の空状態表示）
         windowTitle = "貼付履歴",
         titleSuffix = settingsModule.historyTitleSuffix(),
     )
     private val settingsWindow = SettingsFormWindow(
-        target = settingsModule,
+        target = settingsFormTarget,
         windowTitle = "KonpeTools 設定",
         aboutText = "KonpeTools Kotlin/Native shell（M22・P2 結線中）",
         quitButtonTitle = "KonpeTools を終了",
         // 件数 stepper の可動域は core の範囲定数から（散在リテラル禁止）
         countRange = AppSettings.MAX_HISTORY_COUNT_RANGE.let { it.first.toLong()..it.last.toLong() },
-        // LaunchAgent 実体（B BindLaunchAgent）の適用結線は次ラウンド。表示と値の保存だけ先行
-        autostartTitle = "ログイン時に起動（次のラウンドで実体化）",
+        // LaunchAgent 実体は settingsFormTarget ラッパで即適用（KonpeAutostart・demo label のみ）
+        autostartTitle = "ログイン時に起動（LaunchAgent・demo ラベルのみ実体化）",
     )
 
     private var statusItem: NSStatusItem? = null
@@ -95,6 +118,7 @@ class ShellApplication(
         try {
             buildMenuAndStatusItem()
             registerGlobalShortcut()
+            registerTilingShortcuts()
             // クリップボード記録開始（メイン RunLoop Timer・D-5 のポーリング）
             clipboard.onHistoryChanged = { historyPanel.refresh() }
             // 選択確定→貼り出し（閉じる処理は部品内。Swift と同じ順序:
@@ -172,6 +196,18 @@ class ShellApplication(
         }
     }
 
+    /**
+     * タイル既定キー（⌘←/⌘→/⌘↑・4 隅）を一元管理に登録（B TilingModule・Swift と同じ既定）。
+     * 書き込みはアクセシビリティ許可が要る（無い環境では applyTile 内 note で静かな no-op）。
+     * 既存のアプリ（Swift KonpeTools や他タイルmanager）とキー衝突しうるので失敗も FAIL 行で可視化。
+     */
+    private fun registerTilingShortcuts() {
+        val results = tiling.registerShortcuts(settingsEnabled = { true })
+        val failed = results.filterIsInstance<HotKeyRegisterResult.Failed>()
+        println("$TAG tiling hotkeys registered=${results.size - failed.size}/${results.size}（一元管理 registeredCount=${BindHotKeys.registeredCount}）")
+        failed.forEach { println("$TAG FAIL: tiling hotkey 登録失敗 id=${it.id} status=${it.status}（${it.reason}）") }
+    }
+
     // MARK: - --clip-selftest（記録ループの自走検査・本番 history.json は触らない）
 
     /**
@@ -232,7 +268,12 @@ class ShellApplication(
         check("launch", launchError == null, launchError ?: "")
         check("statusItem", statusItem != null)
         check("menuItems>=4", menuController.menu.numberOfItems >= 4, "n=${menuController.menu.numberOfItems}")
-        check("hotkey", BindHotKeys.registeredCount == 1, BindHotKeys.statusSummary())
+        // 履歴トグル 1 + タイル既定 7 = 8（Swift TilingShortcuts と同じ全数登録）
+        check("hotkey", BindHotKeys.registeredCount == 8, BindHotKeys.statusSummary())
+        // タイル: 計算一致 golden（読み取り/計算のみ・書き込みなし。B selftest の軽量版が
+        // 内部で画面幾何を使うため、ここでは「モジュール生成済み＋キー全数登録」で担保し、
+        // 計算 golden 本体は bind の tiling-module-selftest（HEADLESS 緑）に委ねる）
+        check("tilingWired", tiling.id == "window-tiling", tiling.displayName)
         // 窓の開閉（accessory でも makeKeyAndOrderFront は効う — ui デモ実測の挙動）
         settingsWindow.toggle()
         val sv = settingsWindow.isVisible()
@@ -252,10 +293,16 @@ class ShellApplication(
                 "visible=${st.visible} via=${st.reading.via} percent=${st.percent ?: "-"}",
             )
         }
+        // ログイン時起動: 読み取りのみ（実体化はしない）。本番 label が混ざっていないこと +
+        // .app 起動なら demo label が見えること（kexe 直実行は label=null = noop の証）
+        val auto = KonpeAutostart.currentState()
+        check(
+            "autostartState", auto.label == null || auto.label.startsWith("app.konpeto.konpetools."),
+            "label=${auto.label ?: "-"} installed=${auto.installed} ${auto.note}",
+        )
         val failed = results.count { !it.second }
         if (failed == 0 && launchError == null) {
-            println("$TAG shell-gui: PASS (${results.size} 項目)")
-        } else {
+            println("$TAG shell-gui: PASS (${results.size} 項目)")        } else {
             println("$TAG shell-gui: FAIL failed=$failed")
         }
         fflush(null)
