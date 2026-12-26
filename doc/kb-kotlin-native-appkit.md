@@ -78,3 +78,22 @@ Kmp で AppKit（ステータスメニュー・窓・TableView 等）を書く�
 - 表示シンボル（⌥=U+2325・⌘=U+2318 等）はソースに直接置かず **`\uXXXX` エスケープ定数**に集約し、
   `--selftest` に「リテラル→定数→NSString→部品（NSTextField/NSButton/NSMenuItem）往復で不変」の
   strcheck を常設する（mojibake の再発検査。「⌥⌘」が「で発」に見えるのは MacRoman→SJIS 変換の指紋）
+
+## 6. ObjC ブリッジラッパの同一性 — `===` は使えない（2026-12-26 実機陷阱 F5）
+
+- **症状**: メニューの「開く直前組み替え」フックを `menuNeedsUpdate` の
+  `menu === this.menu` ガードで main メニュー限定した途端、フックが**一度も発火しなく
+  なった**（プレゼンツール起動中に submenu が「停止」へ切り替わらない）。
+- **原因**: NSMenu のような **external class（ObjC 側が本体のクラス）は Kotlin/Native の
+  オブジェクト同一性が保証されない**。同じ ObjC インスタンスでも bridge を渡るたびに
+  **新しい Kotlin ラッパ**になり、`===` は false。AppKit が delegate に渡す `menu` は
+  いつも新ラッパなので、`===` ガードは常に不発になる。Kotlin 側で生成した参照を
+  そのまま自己呼び出しするテスト（`probe.menuNeedsUpdate(probe.menu)`）は**通ってしまう**
+  ため、この種のバグは機構テストだけでは見えない — 必ず「Getter で読み戻した新ラッパ」
+  で検証する（shell gui-selftest `submenuNoRebuild` がその決定的検査）
+- **対策**: 同一インスタンス判定は `==`（K/N は external class の `equals` を ObjC の
+  `isEqual:` に写像。NSObject 既定はポインタ一致なので `==` ＝望みの同一性判定）。
+  `hashCode` も `hash` に写像される
+- **一般則**: 「ObjC オブジェクトの同一性比較を K/N で書かないといけない場面」は
+  全て `==`。`===` が意味を持つのは **Kotlin 側で定義したクラス**（KotlinObjCClass）の
+  インスタンスだけ（こちらは関連付けで同一性が保たれる）

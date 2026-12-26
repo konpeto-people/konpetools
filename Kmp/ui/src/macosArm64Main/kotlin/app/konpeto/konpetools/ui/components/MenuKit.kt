@@ -258,8 +258,14 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
         // presentation.refresh() 相当・P2-V 司会結線）。
         // **main メニューのときだけ**発火させる（実機陷阱 F3: submenu にも同じ delegate が
         // 飛ぶため、submenu 開放時に rebuild すると開いた submenu が removeAllItems で
-        // 一瞬で壊れて選択不能になった。2026-12-26 ユーザー実機）
-        if (menu === this.menu) onMenuNeedsUpdate?.invoke()
+        // 一瞬で壊れて選択不能になった。2026-12-26 ユーザー実機）。
+        // K/N 陷阱（F5・2026-12-26 実機）: NSMenu のような **external class の ObjC
+        // インスタンスは Kotlin 同一性（`===`）が保証されない** — AppKit が渡してくる
+        // 同じメニューでもブリッジラッパは別物で、`menu === this.menu` は常に false。
+        // ガードにするとフックが黙って一度も発火しなくなり、プレゼンの稼働状態反映が
+        // 死んだ。`==`（K/N は ObjC の `isEqual:` に写像→NSObject ではポインタ一致）で
+        // 比較すること。shell gui-selftest `submenuNoRebuild` に決定的検査あり
+        if (menu == this.menu) onMenuNeedsUpdate?.invoke()
     }
 }
 

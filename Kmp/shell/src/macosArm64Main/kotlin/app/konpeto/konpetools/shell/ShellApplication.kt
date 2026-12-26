@@ -664,9 +664,12 @@ class ShellApplication(
                 "presentationIdle", !presentation.isRunning && presentation.menuItems().isNotEmpty(),
                 "running=${presentation.isRunning} submenu=${presentation.menuItems().size} 項目",
             )
-            // F3 回帰検査: submenu の menuNeedsUpdate では onMenuNeedsUpdate（rebuild）を
-            // 発火しない = 開いた submenu が壊れない（main では発火する）。使い捨て
-            // コントローラで機構のみ検証（実メニューの項目数は機械依存を避ける）
+            // F3/F5 回帰検査（使い捨てコントローラで機構のみ検証）:
+            // ① submenu の menuNeedsUpdate では rebuild を発火しない（開いた submenu が壊れない）
+            // ② main でも**発火する** — しかも AppKit と同じ状況、つまり「ObjC 側から
+            //    作り直されたブリッジラッパ」で呼んだとき。external class は `===` が
+            //    保証されないので、`==`（isEqual: 写像）でないとここで落ちる（F5 実機陷阱:
+            //    === ガードだとプレゼンの稼働状態反映が黙って死んだ。2026-12-26）
             run {
                 var fired = 0
                 val probe = MenuController()
@@ -680,8 +683,19 @@ class ShellApplication(
                 val sub = probe.menu.itemAtIndex(1)?.submenu
                 probe.menuNeedsUpdate(sub ?: probe.menu)
                 val submenuSafe = fired == 0 && sub != null
-                probe.menuNeedsUpdate(probe.menu)
-                check("submenuNoRebuild", submenuSafe && fired == 1, "submenu発火=${!submenuSafe} main発火=${fired == 1}")
+                // probe.menu を別メニューにぶら下げて Getter で読み戻す = 同一 ObjC
+                // インスタンスの**新ラッパ**（AppKit が menuNeedsUpdate に渡す状況と同型）
+                val holder = NSMenu()
+                val holderItem = NSMenuItem()
+                holderItem.submenu = probe.menu
+                holder.addItem(holderItem)
+                val rebound = holder.itemAtIndex(0)?.submenu
+                val freshWrapper = rebound != null && rebound !== probe.menu
+                probe.menuNeedsUpdate(rebound ?: probe.menu)
+                check(
+                    "submenuNoRebuild", submenuSafe && fired == 1,
+                    "submenu発火=${!submenuSafe} main(新ラッパ=$freshWrapper)発火=${fired == 1}",
+                )
             }
         }
         // ログイン時起動: 読み取りのみ（実体化はしない）。本番 label が混ざっていないこと +
