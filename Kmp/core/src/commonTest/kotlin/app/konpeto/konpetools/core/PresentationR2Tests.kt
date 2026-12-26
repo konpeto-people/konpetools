@@ -409,7 +409,10 @@ class PresentationR2Tests {
         val body = bodyOf(first)
         assertEquals(200, first.status)
         assertTrue(body.startsWith("{\"ok\":true,\"share\":{\"state\":\"off\""), body)
-        assertEquals(body, bodyOf(second))
+        // updatedAt は各呼び出しで now が進むため、2 回同一 msec に落ちないことがある（実測 flaky）。
+        // 冪等の契約は「形と状態が同じ」であって時計の値ではない → 该当前のみ揃えて比較する
+        val mask = Regex("\"updatedAt\":\\d+")
+        assertEquals(mask.replace(body, "\"updatedAt\":0"), mask.replace(bodyOf(second), "\"updatedAt\":0"))
     }
 
     @Test

@@ -49,6 +49,8 @@ import platform.posix.accept
 import platform.posix.bind
 import platform.posix.close
 import platform.posix.getsockname
+import platform.posix.FIOCLEX
+import platform.posix.ioctl
 import platform.posix.listen
 import platform.posix.pipe
 import platform.posix.poll
@@ -124,6 +126,7 @@ class HttpServerEngine(val port: Int) {
         check(!runningFlag) { "HttpServerEngine は既に起動しています（stop() を先に）" }
         val fd = socket(AF_INET, SOCK_STREAM, 0)
         if (fd < 0) throw HttpListenException(port, "socket(): ${errnoMessage()}")
+        cloexec(fd) // 子プロセス（presentationRun）へ listen fd を漏らさない
         try {
             setSocketInt(fd, SO_REUSEADDR, 1)
             setSocketInt(fd, SO_NOSIGPIPE, 1)
@@ -264,6 +267,7 @@ class HttpServerEngine(val port: Int) {
             len.value = sizeOf<sockaddr_storage>().convert()
             val fd = accept(listenFd, storage.ptr.reinterpret(), len.ptr)
             if (fd < 0) return // EAGAIN/EINTR 待ち。poll が次に教えてくれる
+            cloexec(fd) // accepted socket も子へ継承させない（ポート再投入の保証）
             handleConnection(fd, peerIPText(storage.ptr))
         }
     }
@@ -391,6 +395,17 @@ class HttpServerEngine(val port: Int) {
             tv.tv_usec = 0.convert()
             setsockopt(fd, SOL_SOCKET, option, tv.ptr, sizeOf<timeval>().convert())
         }
+    }
+
+    /**
+     * close-on-exec 設定。presentation の補助コマンド（tailscale/pmset/open）は
+     * presentationRun の fork/exec で子プロセスを起動するため、素の fd だと listen socket と
+     * accepted socket が子（ひいては孫）へ継承される。子が親より長く生きていると
+     * 「終了したのにポートが塞がったまま」になる（check-start の再投入検査が落ちる形）。
+     * accept4/SOCK_CLOEXEC は platform klib に無いため ioctl(FIOCLEX) を後から当てる。
+     */
+    private fun cloexec(fd: Int) {
+        ioctl(fd, FIOCLEX.convert<ULong>())
     }
 
     /**

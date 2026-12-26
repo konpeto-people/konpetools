@@ -3,6 +3,7 @@
 package app.konpeto.konpetools.shell.presentation
 
 import app.konpeto.konpetools.core.api.HttpListenException
+import app.konpeto.konpetools.core.api.PRESENTATION_CMD_TIMEOUT_MS
 import app.konpeto.konpetools.core.api.PresentationApi
 import app.konpeto.konpetools.core.api.PresentationDefaults
 import app.konpeto.konpetools.core.api.PresentationHTTPReply
@@ -11,6 +12,10 @@ import app.konpeto.konpetools.core.api.PresentationState
 import app.konpeto.konpetools.core.api.PresentationStaticProvider
 import app.konpeto.konpetools.core.api.PresentationURLString
 import app.konpeto.konpetools.core.api.parsePresentationJSON
+import app.konpeto.konpetools.core.api.presentationBatteryWarning
+import app.konpeto.konpetools.core.api.presentationCloseFunnel
+import app.konpeto.konpetools.core.api.presentationOpenFunnel
+import app.konpeto.konpetools.core.api.presentationRun
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -27,6 +32,7 @@ import kotlinx.cinterop.toKString
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import platform.Foundation.NSBundle
+import platform.Foundation.NSUserDefaults
 import platform.darwin.freeifaddrs
 import platform.darwin.getifaddrs
 import platform.darwin.ifaddrs
@@ -57,14 +63,27 @@ import platform.posix.sockaddr_in
 import kotlin.concurrent.AtomicInt
 import kotlin.system.exitProcess
 
-// `konpeShell --lt-serve` — プレゼンサーバのヘッドレスモード（Swift `PresentationServe.swift` の R1 ポート）。
+// `konpeShell --lt-serve` — プレゼンサーバのヘッドレスモード（Swift `PresentationServe.swift` の R1/R3 ポート）。
 // banner / 終了時文言は **Swift と byte 一致**（scripts/lt-check が stdout を検査する契約）。
-// R1 で未移植のもの（次ラウンドへ）: `--funnel`（tailscale 子プロセス）・バッテリー警告（pmset）・
-// `--open`（ブラウザ）・設定タブフォールバック（kexe に設定 UI が無い）。未実装箇所は banner に正直に出す。
+// R3 で `--funnel`（tailscale 子プロセス）・バッテリー警告（pmset）・`--open`（ブラウザ起動）を移植した。
+// 残る差分は設定タブフォールバックのみ（kexe に設定 UI が無い。env PUBLIC_BASE_URL で同じことができる）。
 //
 // 契約（Swift と同じ）: 終了時に必ず (1) autosave を 1 個書く。(2) 終了は SIGINT/SIGTERM の 1 経路。
+// (3) funnel を試みた回は終了時に必ず閉じに行き、**閉じた確認が取れたときだけ**証跡フラグを消す
+//     （kill -9 で死んだら次回 GUI 起動時に Swift 側 checkFunnelLeak が同じフラグから警告する）。
 // R8 の教訓: bind 失敗は同期 throw → 「プレゼンツールサーバ起動失敗」を出して exit 1
 // （起動できた顔で死んでいる状態を作らない）。
+
+/** funnel 開試行の証跡キ（Swift `PresentationRuntime.funnelAttemptKey` と同名・同一 plist）。 */
+private const val FUNNEL_ATTEMPT_KEY = "presentationFunnelAttempted"
+
+/** 証跡の置き先。Swift 版 `UserDefaults.standard`（= bundle ID ドメイン）と同じ plist（uimods PreferencesStore と同じ狙い）。 */
+private const val PREFS_SUITE = "app.konpeto.konpetools"
+
+/** 証跡: funnel を開いた試みがあるか。閉じた確認が取れたときだけ false にする（レビュー#2 の契約）。 */
+private fun markFunnelAttempt(tried: Boolean) {
+    NSUserDefaults(suiteName = PREFS_SUITE).setBool(tried, forKey = FUNNEL_ATTEMPT_KEY)
+}
 
 /** シグナル受け取り（staticCFunction はキャプチャ不可なのでファイルスコープの共有セルに書く）。 */
 private val serveSignal = AtomicInt(0)
@@ -82,14 +101,25 @@ object PresentationServe {
         // 設定は CLI でも効く（env > 引数 > 既定）。検査は env で全既定を上書くので不変
         val port = resolvePort(args)
 
-        // funnel は `--funnel` のときだけ — **R1 は未実装**（開けないので正直に警告して LAN IP で続ける）
+        // 当日の保険: 電源（caffeinate -s が効かない条件を正直に叫ぶ）。pmset 不在の環境では沈黙
+        val notices = mutableListOf<String>()
+        presentationBatteryWarning(::presentationRun)?.let { notices.add(it) }
+
+        // funnel は `--funnel` のときだけ。**失敗しても落とさない**（開会 5 分前に落ちるのが一番痛い）
         val wantFunnel = args.contains("--funnel")
+        var funnelURL: String? = null
         if (wantFunnel) {
-            out("\n⚠ --funnel: funnel を開けなかったので LAN IP のまま続けます\n   Kotlin 版 R1 では未実装（tailscale 連携は次ラウンド移植）\n")
+            markFunnelAttempt(true) // 証跡: kill -9 で死んだら次回 GUI 起動時に警告（Swift と同 plist）
+            val opened = presentationOpenFunnel(::presentationRun, port)
+            funnelURL = opened.url
+            if (funnelURL == null) {
+                markFunnelAttempt(false) // 開けていない
+                out("\n⚠ --funnel: funnel を開けなかったので LAN IP のまま続けます\n   ${opened.reason}\n")
+            }
         }
 
-        // base: PUBLIC_BASE_URL > LAN IP 自動（R1 は設定タブフォールバック無し）
-        val base = resolveBase(port, env("PUBLIC_BASE_URL"))
+        // base: `--funnel` > PUBLIC_BASE_URL > LAN IP 自動（kexe は設定タブを持たないため設定フォールバック無し）
+        val base = resolveBase(port, env("PUBLIC_BASE_URL"), funnelURL)
 
         val state = PresentationState(base.url)
         resumePath(args)?.let { resume(state, it, base.url) }
@@ -124,7 +154,7 @@ object PresentationServe {
         signal(SIGINT, serveSignalTrap)
         signal(SIGTERM, serveSignalTrap)
 
-        banner(state, port, base, wantFunnel, autosaveFile)
+        banner(state, port, base, notices, wantFunnel, funnelURL, autosaveFile, openRequested(args))
 
         // dispatchMain 相当: シグナルまで sleep 輪番（fflush 済みの stdout に BASE 行を足す — 検査の入口）
         out("BASE=http://localhost:$port\n")
@@ -132,9 +162,17 @@ object PresentationServe {
             usleep(200_000u)
         }
 
-        // 終了（1 経路）: サーバ停止 → 保存 → 報告 → exit（司会 URL をもう一度出さない）
+        // 終了（1 経路）: サーバ停止 → 保存（同期・無言）→ funnel 確認 → 報告 → exit。
+        // Swift と同じ順序: funnel の報告行が先、保存した行が後。司会 URL をもう一度出さない
         server.stop()
         val saved = save(state, autosaveFile)
+        // 外部公開（試みたなら必ず確認しに行く）。証跡は**閉じた確認が取れたときだけ**消す
+        // （閉じ損ないで消すと開いたままの funnel が次回起動警告から消える — レビュー#2）
+        if (wantFunnel) {
+            val closed = presentationCloseFunnel(::presentationRun)
+            out("  ${closed.report}\n")
+            if (closed.closed) markFunnelAttempt(false)
+        }
         out(if (saved != null) "\n保存した: $saved\n" else "\n保存しませんでした（AUTOSAVE=0）\n")
         exitProcess(0)
     }
@@ -216,7 +254,9 @@ object PresentationServe {
 
     private val localPattern = Regex("^https?://(localhost|127\\.0\\.0\\.1)(:\\d+)?$")
 
-    private fun resolveBase(port: Int, rawEnv: String?): Base {
+    private fun resolveBase(port: Int, rawEnv: String?, funnelURL: String? = null): Base {
+        // funnel が開けていればそれが base（会場外からも開ける唯一の形。他の候補より勝る）
+        if (funnelURL != null) return Base(funnelURL, "--funnel が開いた URL", emptyList())
         val envValue = PresentationURLString.normalizedBase(rawEnv ?: "")
         if (envValue.isEmpty()) {
             val ip = lanIPv4()
@@ -253,9 +293,22 @@ object PresentationServe {
         return Base(envValue, "環境変数 の PUBLIC_BASE_URL", warnings)
     }
 
+    /** 司会画面をブラウザで開く指定。`--no-open` が `--open` に勝つ（ssh・ヘッドレス・検査が押さえられる） */
+    private fun openRequested(args: List<String>): Boolean =
+        !args.contains("--no-open") && args.contains("--open")
+
     // MARK: - 起動 banner（Swift banner() の byte 写し）
 
-    private fun banner(state: PresentationState, port: Int, base: Base, funnelWanted: Boolean, autosaveFile: String?) {
+    private fun banner(
+        state: PresentationState,
+        port: Int,
+        base: Base,
+        notices: List<String>,
+        funnelWanted: Boolean,
+        funnelURL: String?,
+        autosaveFile: String?,
+        open: Boolean,
+    ) {
         val t = state.session.tokens
         val participant = "${base.url}/p/${t.p}"
 
@@ -263,15 +316,32 @@ object PresentationServe {
             "座談会サーバ  http://localhost:$port/\n" +
             "\n" +
             "  base    ${base.url}     ← ${base.label}"
-        if (base.warnings.isNotEmpty()) {
-            text += "\n\n" + base.warnings.joinToString("\n") { "  $it" }
+        val all = base.warnings + notices
+        if (all.isNotEmpty()) {
+            text += "\n\n" + all.joinToString("\n") { "  $it" }
         }
         text += "\n  参加者  $participant     ← ★QR はこれ。開会直前にこの場で撮ってもらう（URL は毎回変わる）" +
             "\n  上映    ${base.url}/d/${t.d}" +
             "\n  司会    ${base.url}/h/${t.h}     ← ★これだけは画面にも他人にも出さない"
         out(text + "\n")
 
-        val funnelLine = if (funnelWanted) {
+        // open は banner の後（banner 本文を先に Flush して open の実行時間を待たせない）。
+        // 開くのは **司会 URL を localhost** で。base が LAN IP の http でも localhost
+        // （コピーと画面共有は secure context 限定、LAN IP の http だとボタンが黙って死む）。
+        // `open` コマンドが無ければ落ちず手で開く URL を出す
+        if (open) {
+            val hostLocal = "http://localhost:$port/h/${t.h}"
+            val opened = presentationRun(listOf("open", hostLocal), PRESENTATION_CMD_TIMEOUT_MS).code == 0
+            out(if (opened) {
+                "          ✔ localhost で開いた（ウィンドウに出なければ上の URL をブラウザへ）\n"
+            } else {
+                "          ⚠ ブラウザを開けなかった。$hostLocal を手で開いて\n"
+            })
+        }
+
+        val funnelLine = if (funnelURL != null) {
+            "funnel: 開いています $funnelURL（Ctrl-C で閉じます）"
+        } else if (funnelWanted) {
             "funnel: 開けませんでした（上の警告を見て）。今は LAN IP 版で運用できます"
         } else {
             "funnel: 閉じています（外部に公開するときだけ `--funnel`）"

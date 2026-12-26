@@ -179,3 +179,32 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
 AppKit（メニュー・窓・TableView・target-action）の陷阱は **`doc/kb-kotlin-native-appkit.md`** に分離
 （最重要: K/N 2.4 では Kotlin カスタムメソッドが ObjC runtime に露出せず、target-action は
 `class_addMethod`+trampoline が唯一の口。実装は `Kmp/ui/.../ObjCTargetAction.kt`）。
+
+## 9. 起動子プロセス（fork/exec）と tailscale ガード（P2-A R3・2026-12-26）
+
+実装: `core/api/PresentationProcess.kt`（判定の純粋部）+ `Process.macosArm64.kt`（実行の穴）。
+
+- **自前 fork/exec を選んだ理由**: Swift 側が Foundation Process で「readDataToEndOfFile が返らない」
+  ハングを実測済み。K/N では子を作ったら dup2→close→execv→(_exit(127)) だけを走らせる。
+  **argv は fork 前に親の MemScope で確保**（`.cstr.ptr`。子は malloc を触らない）。env は
+  fork がコピーした environ を execv がそのまま渡すので `FAKE_TAILSCALE_LOG` 等は自然に届く。
+  読み取りは親が生存中から poll で並行ドレイン（pipe 満杯デッドロック余地を構造的に消した）
+- `WIFEXITED/WEXITSTATUS` は sys/wait.h マクロで platform.posix klib に**生成されない** →
+  status ビット直デコード（`(status and 0x7f)==0` → `status shr 8 and 0xff`、それ以外 128+signum）。
+  Kotlin は `a and b == 0` が `a and (b==0)` と結合するので**括弧必須**（1 回やった）
+- `accept4`/`SOCK_CLOEXEC` は生成済みだが `F_SETFD` の型が怪しいので **`ioctl(fd, FIOCLEX)`** を
+  listen/accepted に後付け。これを忘れると fork/exec した子（tailscale/pmset/open）へ
+  listen socket が継承され「終了したのにポートが塞がったまま」になる（check-start の
+  ポート再投入検査が落ちる形）。`POLLIN`/`pollfd.events` は Short（toInt してから演算）
+- 締切は `kotlin.time.TimeSource.Monotonic`（`Clock` は wall clock 用。`Clock.Monotonic` は無い）
+- commonMain の internal は commonTest から import できる（friend module）。import 行の
+  "Unresolved reference" は bulk 置換（perl）が import 行自体を壊していないか `cat -vet` で疑うこと
+- **tailscale ガード（この機械は serve 本番稼働中・tailnet only 5 本）**:
+  - 本物 tailscale の変更系（`serve/funnel set/unset/--reset/cert-pair`）は**読み取り含め実行禁止**。
+    検証は check-start.ts と同じ「偽 tailscale を PATH に差し込む」スタブのみ。使い捨て dir +
+    起動前に `PATH=... command -v tailscale` が sandbox 内へ解決することをアサート（解決先が
+    /opt/homebrew/bin や /usr/local/bin なら即失敗）
+  - **陷阱**: `which()` は PATH 空/最小のとき `/usr/local/bin` `/opt/homebrew/bin` を足す（Swift と同じ）。
+    よって **`PATH=""` + `--funnel` は本番 tailscale を実行してしまう**。funnel 検証は常に
+    「sandbox ディレクトリ 1 個だけの PATH」で行い、空 PATH・素のログイン PATH では起動しない
+  - `funnel --reset`/`serve --reset` は「修復」に見えて破壊操作。壊したら自己修復せず司会へ（基準スナップショット照合）
