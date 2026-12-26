@@ -5,26 +5,33 @@
 // 3 体の参加はパッケージ単位 path 排他（shell/build.gradle.kts のコメント参照）。
 package app.konpeto.konpetools.shell
 
-import app.konpeto.konpetools.core.api.BatteryDisplay
 import app.konpeto.konpetools.shell.presentation.PresentationServe
+import platform.AppKit.NSApplication
+import platform.AppKit.NSApplicationActivationPolicy
 
-/// 起動スモーク（P2 足場）: 3 モジュール（:core :bind :ui）を 1 つの実行ファイルに
-/// 結線して link が通ることを証明する口。`:core` の純関数を実際に呼んで
-/// **クロスモジュールのシンボル解決**を検証する。`:bind` `:ui` はまだデモ main しか
-/// 持たないため、実 API 参照は各体の P2 ラウンド 1（`bind/system` facade・
-/// `ui/components` 化）が入った時点で結線シームに置き換える。
+/// `NSApplication.delegate` は参照を保持しないと K/N GC に拾われるためトップレベルで保持する
+/// （bind HotKeyDemo で実測済みの教訓）。
+private var delegateHolder: ShellApplication? = null
+
+/// konpeShell 入口。モードは 3 つ:
+/// - `--lt-serve` … プレゼンサーバ専走（exitProcess で終わるため返らない）
+/// - `--gui-selftest` … 常駐結線を自己検査して 2.5s 後に自動終了（司会 HEADLESS 検証口）
+/// - 既定 … 常駐（菜单栏に常時表示・NSApp.run() で待つ）
 fun main(args: Array<String>) {
-    // --lt-serve は GUI と独立のサーバモード（A 結線依頼どおり。exitProcess で終わるため返らない）
     if ("--lt-serve" in args) {
         PresentationServe.run(args.toList()) // Nothing を返す（exitProcess で終わる）
     }
-    println("konpe-shell: bootstrap ok")
-    // :core 解決の証左 — 純ロジックを shell 側から呼ぶ（本番ではバッテリー表示がここを通る）
-    println("konpe-shell: core probe BatteryDisplay.duration(75)=${BatteryDisplay.duration(75)}")
-    // TODO(P2-B): bind facade 経由でホットキー一元管理（HotKeyCenter 相当）を結線
-    // TODO(P2-C): ui コンポーネント経由でステータスメニュー/設定窓/履歴窓を結線
-    // TODO(P2-A): presentation（--lt-serve / SSE / funnel）を結線
-    // TODO(P2): NSApplication(.accessory) 常駐ループ（ラウンド2 の教訓: GUI セッション接続は
-    // NSApplication 起動が唯一確実 — kb-kotlin-native §7）
-    println("konpe-shell: exiting cleanly")
+
+    // 常駐 GUI 経路。sharedApplication 初アクセスで WindowServer とセッション接続が確立する
+    // （ホットキー投递・StatusItem のboth 前提 — kb-kotlin-native §7）。
+    val app = NSApplication.sharedApplication
+    app.setActivationPolicy(NSApplicationActivationPolicy.NSApplicationActivationPolicyAccessory)
+    val selftest = "--gui-selftest" in args
+    val delegate = ShellApplication(guiSelfTest = selftest)
+    delegateHolder = delegate
+    app.setDelegate(delegate)
+
+    println("konpe-shell: NSApplication starting (Accessory${if (selftest) "・gui-selftest" else ""})")
+    app.run() // applicationDidFinishLaunching で結線。終了はメニュー/selftest の terminate 1 経路
+    println("konpe-shell: exited cleanly")
 }
