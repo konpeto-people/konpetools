@@ -183,6 +183,17 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
                 "gui-selftest historyCellEmphasis: $emphasisReport " +
                     "=> ${if (emphasisOk) "PASS" else "FAIL"}",
             )
+            // P2 R6 検査: resignKey で閉じる（Swift resignKeyObserver の 1:1・R6）。
+            // 正直注記: 実「他所クリック → OS が didResignKey を発火」は開発シェルでは
+            // 作れない（パネルが key を取れないため OS 発火が起きない）ため、
+            // **同一 NotificationCenter dispatch 経路への programmatic post** で
+            // 「登録→発火→閉じた」の構造検査。実クリックでの自然消えは実機目視。
+            val resignKeyReport = historyWindow.selfTestFireResignKey()
+            val resignKeyOk = resignKeyReport.contains("発火→閉じた=true")
+            DemoLog.line(
+                "gui-selftest historyResignKey: $resignKeyReport " +
+                    "=> ${if (resignKeyOk) "PASS" else "FAIL"}",
+            )
         }
     }
 

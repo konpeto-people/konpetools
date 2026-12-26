@@ -629,3 +629,54 @@ ui の公開 API は本ラウンドも不変。
 
 **ユーザー実機確認（1 行）**: ⌥⌘V で履歴を開いて **↑↓ で行を動かすと、選択行の文字が
 白っぽく反転**（非選択行は標準色。ガラス背景で行が見分けやすい）こと。
+
+## 15. P2 ラウンド 6（2026-12-26・resignKey で閉じる）
+
+§14 で「指示範囲外のため記録のみ」とした残差分 — Swift の
+`NSWindow.didResignKeyNotification` 観察（**パネル外クリックで自然に消える** UX・
+Spotlight 系定石）を 1:1 移植。
+
+### 実装（`components/HistoryPanel`・公開 API 不変）
+
+- `build()` 末尾（Swift `buildPanel` と同じ位置）で
+  `NSNotificationCenter.addObserverForName(NSWindowDidResignKeyNotification, panel,
+  mainQueue) { panel.orderOut(null) }` を登録。閉じは既存の orderOut 経路のまま（赤ボタン無し）
+- **観察者は `resignKeyObserver` フィールドで strong 保持**（K/N GC 教訓: block 版観察者は
+  戻り値 token を Kotlin 側で持たないとラムダが GC されて黙って外れる）。登録は窓と同一生命
+  — Swift も resignKey 観察者は取り外し持たず（取り外すのは key monitor 側のみ）
+- **Swift 注意点の移植と対応**:
+  - 「close() は冪等なので閉じ処理中の resignKey 再入でも安全」→ 本部品の閉じ=orderOut は
+    そのもの冪等。選択/Esc の閉じ最中に本通知が再発火しても無害（同じ基準）
+  - 「windowWillClose から close() を呼ばない（orderOut まで走ると閉じ処理の再入）」→
+    本部品は windowWillClose を**配線しない**設計で対応（閉じ経路が orderOut のみのため、
+    Swift が windowWillClose でやっていた「key monitor 確実除去」自体が不要 —
+    当部品の key monitor は keyWindow ガードの常設型。再入源が存在しない。設計差として正直記録）
+  - 「赤ボタン/他経路で観察者を確実に外す」→ borderless に赤ボタンは元々無く、
+    観察者の除去は窓の生命と一体（窓は一生もの・取り外し不要）
+- **K/N 陷阱（新）**: `addObserverForName(... object: ...)` の **`object:` 引数は Kotlin
+  予約語と衝突**し named argument が構文エラー（`Variable expected`）。位置指定で渡す
+
+### 検査（`--gui-selftest`・構造検査＝programmatic post・正直注記つき）
+
+```
+gui-selftest historyResignKey: 観察者登録=true before=true post後は表示=false
+  発火→閉じた=true => PASS
+```
+- ハンドラ direct call より一段正直な**同一 NotificationCenter dispatch 経路**検証:
+  `postNotificationName(NSWindowDidResignKeyNotification, panel)` を main スレッドから
+  → 観察者登録・object 一致・main queue 同期実行（Foundation 仕様）を通って orderOut 実行
+- **正直注記**: 実「他所クリック → OS 発火」は開発シェルでは作れない（パネルが key を
+  取れないため OS 発火自体が起きない）→ 実機目視でのみ確定
+
+### 検証連鎖（ラウンド 6）
+
+`:ui:build` 緑 → `--selftest` PASS(exit 0) → bundle codesign OK →
+`gui-selftest`: overlay / choose / search / cellEmphasis（既存全検査維持）+
+**historyResignKey PASS** → sentinel 終了 OK。
+**:shell:build は赤（bind/system 起因・実測）** — エラーファイルは `shell/system/
+UpdateModule.kt` のみ（B 領分）。ui の消費者側（uimods / ClipboardModule / ShellApplication）
+のエラーはゼロで、ui 公開 API 不変の担保とする。
+
+**ユーザー実機確認（1 行）**: ⌥⌘V で履歴を開いた状態で**別のアプリやデスクトップを
+クリック**（または別の窓を前面化）→ **履歴窓が自然に消える**こと
+（Esc・再⌥⌘V・行選択で閉じるは従来どおり）。

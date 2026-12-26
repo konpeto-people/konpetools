@@ -15,7 +15,9 @@ import kotlinx.cinterop.value
 import platform.AppKit.*
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSIndexSet
+import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNotification
+import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSStringFromSelector
 import platform.darwin.NSObject
 import platform.darwin.sel_registerName
@@ -148,6 +150,13 @@ class HistoryPanel(
     /// ローカルキー監視のハンドル（構築時に 1 回張る・外さない。installKeyMonitor 参照）。
     private var keyMonitor: Any? = null
 
+    /// 「他所をクリック → パネルがキーを失う（didResignKey）」で閉じるための観察者
+    /// （Swift `resignKeyObserver` 1:1・R6）。Spotlight 系の定石。グローバルイベント
+    /// 監視と違い権限は不要。
+    /// **K/N GC 教訓**: block 版観察者は戻り値の token を **strong で保持しないと
+    /// Kotlin 側ラムダが GC で消えて黙って死ぬ**（教訓済みの定番陷阱）。フィールド保持。
+    private var resignKeyObserver: Any? = null
+
     /// 選択確定の受け口（shell 結線用）。Enter / ダブルクリックで確定すると、
     /// 選択行のテキストを渡して**その直後に panel を閉じる**（Swift `choose(row:)` と同じ順序:
     /// selectAndSend → close。⌘V 送出の小遅延は結線側の責務 — 部品は送出しない）。
@@ -269,6 +278,29 @@ class HistoryPanel(
         cell.backgroundStyle = NSBackgroundStyleNormal
         val normalOk = cell.label.textColor == NSColor.labelColor
         return "setBackgroundStyle:導出=$exported emphasized反転=$emphOk labelColor復帰=$normalOk"
+    }
+
+    /// 検証用: resignKey で閉じる挙動（R6 構造検査・`--gui-selftest`）。
+    /// **同一の NotificationCenter  dispatch 経路**への programmatic post で発火させる
+    /// （ハンドラ direct call より一段正直: 観察者登録・object 一致・main queue 同期実行
+    /// まで実経路を通る。`queue=mainQueue` + 主スレッド post は同期的に block が走る
+    /// ＝ Foundation の仕様）。
+    /// 正直注記: 実「他所クリック → OS が didResignKey を発火」は開発シェルでは作れない
+    /// （パネルが key を取れないため OS 発火自体が起きない）→ 実機目視でのみ確定。
+    fun selfTestFireResignKey(): String {
+        val w = window ?: return "history: panel 未構築"
+        val registered = resignKeyObserver != null
+        w.makeKeyAndOrderFront(null) // 表示状態を作ってから発火（閉じる前提の可視状態）
+        val before = w.isVisible()
+        // （`object:` 引数は Kotlin 予約語と衝突するため位置指定で渡す）
+        NSNotificationCenter.defaultCenter.postNotificationName(
+            NSWindowDidResignKeyNotification,
+            w,
+            null,
+        )
+        val after = w.isVisible()
+        return "観察者登録=$registered before=$before post後は表示=$after " +
+            "発火→閉じた=${before && !after && registered}"
     }
 
     /// 開き処理本体（Swift `open` と同じ順）: スナップショット → 検索クリア → 絞り込み →
@@ -451,6 +483,26 @@ class HistoryPanel(
             ),
         )
         panel.contentView = glass
+
+        // 「他所をクリック → パネルがキーを失う（didResignKey）」で閉じる（Swift
+        // resignKeyObserver 1:1・R6）。buildPanel 末尾登録も Swift と同じ位置。
+        // - 再入安全: 選択/Esc での close も orderOut を通るが、その最中に本通知が
+        //   再発火しても orderOut は冪等（Swift「close() は冪等なので閉じる処理中の
+        //   resignKey 再入でも安全」と同じ基準）。
+        // - Swift 注記「windowWillClose から close() を呼ばない（orderOut まで走ると
+        //   閉じ処理の再入になる）」の対応: 本部品は閉じ経路が orderOut のみで
+        //   windowWillClose（performClose のイベント）を配線しない設計。windowWillClose で
+        //   外していた key monitor も、当部品は keyWindow ガードの常設監視のため外し作業
+        //   自体が存在せず、再入源そのものが無い（設計差として正直記録）。
+        //   赤閉じボタンは borderless のため元々無し。
+        // （`object:` 引数は Kotlin 予約語と衝突するため位置指定で渡す）
+        resignKeyObserver = NSNotificationCenter.defaultCenter.addObserverForName(
+            NSWindowDidResignKeyNotification,
+            panel,
+            NSOperationQueue.mainQueue,
+        ) { _ ->
+            panel.orderOut(null) // Swift close() 相当（監視の張替え・取り外しは上記の理由で不要）
+        }
 
         table = tbl
         emptyLabel = empty
