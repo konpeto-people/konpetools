@@ -128,6 +128,12 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             // tabView がタイトルバー下に余白を持って収まるか + 録音ボタンの表示（⌥⌘U）が
             // 不変か。座標と codepoint を実測してログへ出す（components 側の検証面）。
             DemoLog.line("gui-selftest layout: ${settingsWindow.selfTestReport()}")
+            // F1 検査（実機反馈ラウンド 2）: 全タブの主コンテンツ右端 ≤ tabContent 右端 +
+            // ポート欄の実表示に桁区切りが無いこと。実ピクセルの見えは実機目視、
+            // ここでは構造（額縁計算・読み戻し文字列）のみ自己宣言。
+            val fitReport = settingsWindow.selfTestFitReport()
+            val fitOk = fitReport.contains("収まり=true") && fitReport.contains("表示区切り=false")
+            DemoLog.line("gui-selftest fit: $fitReport => ${if (fitOk) "PASS" else "FAIL"}")
             // P2 R2 検査: 履歴窓が Swift 版と同じオーバーレイ（borderless+nonactivating の
             // NSPanel / 透明 / floating / hudWindow ガラス）になっているかの実値ログ。
             DemoLog.line("gui-selftest historyOverlay: ${historyWindow.selfTestReport()}")

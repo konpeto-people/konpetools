@@ -944,3 +944,104 @@ menuV 4 項 + 既存全検査) → `scripts/kn-bundle.sh Debug adhoc` → `--gui
 **ユーザー実機確認（4 行）**: ①メニューのタイル項目に間取りミニ図が出る（KVC visible 効果）
 ②バッテリー項目の数字入りアイコン（充電中 ⚡ 込み）③設定窓 5 タブのレイアウト（タイル tab
 スクロール上詰め含む）④「贴付権限」相当のライブ行がクリックで動くこと。
+
+---
+
+## 18. 実機反馈ラウンド 2 F1（2026-12-26・設定窓のはみ出し + ポート桁区切り）
+
+症状（ユーザー実機・プレゼンタブのスクリーンショット）:
+1. base URL フィールドと「※ 保存は手動…」注記がタブ枠（窓枠）からはみ出す
+2. ポート表示が `8,787`（桁区切り込み）。正 Swift は素の `8787`
+3. 全 5 タブを正 `SettingsWindow.swift` と測り比べ、枠に収まらない要素を潰す
+
+### 18-1. 桁区切りの発生源 — `NSTextField.integerValue` setter（実測で実証）
+
+自己検証で同一フィールドに 2 経路を書いて読み戻した実測:
+
+```
+ポート表記 plain='8787' integerValue='8,787' 経路区切り=true 最終表示='8765' 表示区切り=false
+```
+
+- **`integerValue` setter 経由の表示に locale の桁区切りが入る**（本機・本 OS で `8,787`）
+- `stringValue = n.toString()` 直書きは locale 非依存の素値（`8787`）
+- 対策: 表示書き込みを全経路（refreshFromTarget / stepper 戻し / clamp 戻し）**stringValue
+  直書き**へ統一。読み取り（parse）は `integerValue` getter のまま（入力 "8787" の解析には
+  区切り問題なし）。件数欄（maxHistoryCount）も同経路（4 桁超は来ないが同じ作法に揃えた）
+- 正直注記: 正 Swift もソース上は `integerValue` セッターを使うが、本 K/N 結線では同じ
+  AppKit でも区切りが出た（出たものとして事実を記録）。**素値表示の保証は stringValue
+  直書き側で持つ**設計にし、OS/formatter 挙動依存を残さない
+
+### 18-2. はみ出しの真因 — NSGridView の列共有 + NSTabView の frame 管理（2 段構え）
+
+**第 1 の原因（構造）**: プレゼン tab を NSGridView の混合行（ポート欄 70 と base 欄 430 が
+同列）+ 注記の全列マージで組んでいた。正 `presentationContent()` は **vertical NSStackView
++ 行ごと独立の horizontal stack** で、行の幅が互いに独立。grid 変換では
+- 注記ラベル（intrinsic ≈516px）がマージ cell 経由で**列幅 required に繰り込まれ**、
+  外側から trailing 制約を張っても押さえ切れず grid 自体が膨らむ（実測 grid=554>546）
+- base 欄の merged span（col1..3）が空 col3 を ≈325px へ風船化させる
+
+→ **プレゼン tab を正と同型の NSStackView 構成へ再構築**（ポート行=[ラベル,欄70,stepper]・
+base 行=[ラベル,欄430]・注記 2 本とチェックは stack 直の行。注記は正と同じく trailing に
+押されて切り詰められる側へ回る）。履歴/メニューバー tab は注記が短く実測で収まるため grid
+続投（trailing cap は追加済み）。タイル tab の doc 幅=clip 幅は元から正と同制約。
+
+**第 2 の原因（枠基準そのもの）**: tab の入れ物 `tabContainer()` は NSTabViewItem.view で、
+**NSTabView は item view を Auto Layout でなく frame で管理**する。layoutSubtreeIfNeeded 後も
+生成時 frame（幅 540）が残り、その trailing に張った cap が 566 (=26+540) を指して
+「枠内」を許していた。leading は正しく x=38 に付くので、**trailing 制約は tab.leading 基準の
+固定マージン +508（=tabContent 520−右余白12）**に統一（窓は non-resizable なので 520 固定で
+安全）。修正後 stack 幅はちょうど 496 に収まった（`stackxw=38+496 base右=534 ≤ tab右546`）。
+
+ついでに窓直下 statusLabel の幅 548 → **540**（tabView と右端そろえ。旧値はタブ右縁を
+8px 越え「窓枠に接近」印象の一因だった）。
+
+### 18-3. NSStackView の K/N 導出形（probe 実測・§17 の追補）
+
+- `NSStackView()` 無引数 ctor + `s.setSpacing(14.0)` / `s.setOrientation(...)`（**関数形**）
+  + `addArrangedSubview(v)` / `insertArrangedSubview(view=…, atIndex=Long)`
+- `NSStackView(views=…)` ctor・`s.orientation=` / `s.spacing=` プロパティ形は**未導出**
+  （`s.alignment = NSLayoutAttribute…` だけプロパティ形が通る）
+- `setContentHuggingPriority(Float, forOrientation=…)` は NSView レシーバーでは未導出
+  （行幅は intrinsic 合計で確定するため引き伸ばしは起きず、設定なしで可）
+
+### 18-4. fit 構造検査の追加と、検査自身の落とし穴 2 つ
+
+`SettingsFormWindow.selfTestFitReport()`（`--gui-selftest fit` 行・PASS/FAIL 判定付き）:
+- **罠 1**: NSTabView は非選択 tab の view をレイアウトしない（frame=0）。そのまま測ると
+  履歴 tab 以外が 0≤tab右 で**空検査 PASS**になった（実測で発覚）。selectTabViewItemAtIndex
+  で全 tab を巡って測り、元へ戻す方式に変更。0/マイナス値は不合格扱い（空検査防止）
+- **罠 2**: 選択直後 1 pass の layout では NSTabView の item view リサイズ（540→520）が
+  反映されず、古い枠で通ってしまう（18-2 第 2 の原因と同根）。**2 pass layout** で確定
+- 判定: 全 tab の主コンテンツ右端 ≤ tabContent 右端（tile は clip 右端）+
+  **最終表示ポート値に桁区切りが無いこと**（検査後の書き込みは refreshFromTarget で復元）
+
+### 18-5. 測り比較表（正 vs K/N 修正前後・実測値）
+
+tabContent の枠: 左 x=38（窓基準）〜 右 **546**、有効幅 **496**（左右 12 余白）。
+
+| 要素 | 正 Swift | K/N 修正前（実測） | K/N 修正後（実測） |
+|---|---|---|---|
+| プレゼン行 container | stack trailing=container−12 | grid 幅 516・右端 **554（枠 546 を 8 超過）** | stack 幅 496・右端 **534** ✓ |
+| base URL 欄（430 固定） | 枠内（右 ≤534） | grid 膨張に随伴して枠外 | 右端 **534** ✓ |
+| 注記行「※ 保存は手動…」 | trailing に押され切詰め | intrinsic ≈516 が grid を押す | stack 496 内で切詰め ✓ |
+| ポート表示 | 素値（例 8787） | `8,787`（integerValue 区切り） | 素値（`8787`/最終 `8765`）✓ |
+| 履歴 件数欄+stepper 行 | 行 natural（余白あり） | **341**（実測では収まっていた。スクショ印象は statusLabel とプレゼン tab のせいか） | 341 ✓（trailing cap 追加） |
+| statusLabel | tabView と同幅 540 | **548**（タブ右縁 +8px） | 540 ✓ |
+| タイル表 documentView | width=clipView.width | 同一制約（検査の測り方が scroll ローカル座標で誤っただけ） | doc 右=clip 右 **529≤529** ✓ |
+| メニューバー/ヘルプ | stack/340 固定 | 386 / 384（収まり） | 386 / 384 ✓（cap 追加） |
+
+### 18-6. 検証連鎖（本ラウンド実測）
+
+`:ui:build`/`:shell:build` 緑（BUILD SUCCESSFUL 2m1s）→ `--selftest` PASS(exit 0) →
+bundle → `--gui-selftest` **全行 PASS**（layout/fit/overlay/choose/search/cellEmphasis/
+resignKey/menuR7/menuV）・sentinel 終了 pgrep 0。
+
+```
+gui-selftest fit: tab右=546 収まり=true t0=341≤546:true t1=529≤529:true t2=386≤546:true
+  t3=534≤546:true t4=384≤546:true (stackxw=38+496 base右=534)
+  ポート表記 plain='8787' integerValue='8,787' 経路区切り=true 最終表示='8765' 表示区切り=false => PASS
+```
+
+**実機目視待ち**: ①プレゼンタブの base 欄・注記が枠に収まり注記末尾が「…」で切れるか
+②ポート表示が素値（例 `8765`）③履歴 tab の余白印象が直ったか（statusLabel 540 化）。
+構造検査は額縁計算までで、実ピクセルの宣言はしない（§17 と同じ作法）。

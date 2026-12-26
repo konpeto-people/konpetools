@@ -185,6 +185,8 @@ class SettingsFormWindow(
     // レイアウト検証（--gui-selftest）とタイトル読み戻し用保持
     private var tabView: NSTabView? = null
     private var formGrid: NSGridView? = null
+    private var menuBarGrid: NSGridView? = null
+    private var presStack: NSStackView? = null // F1 再構築: grid→stack（正と同型）
     private var recButton: NSButton? = null
     /// タブ数（検証ログ用・5 固定のはずの実測値を出す）。
     val tabCount: Int get() = tabView?.numberOfTabViewItems?.toInt() ?: -1
@@ -254,6 +256,81 @@ class SettingsFormWindow(
             "tabs=$tabCount 録音ボタン='$title' cps=[$cps] 表示不変=$unchanged"
     }
 
+    /**
+     * F1 構造検査（`--gui-selftest`・実機反馈ラウンド 2）:
+     * - **全 5 タブを select して順に**主コンテンツ（履歴 grid / タイル documentView /
+     *   メニューバー grid / プレゼン grid / ヘルプ ラベル）の右端を窓基準座標で測り、
+     *   **tabContent（tile は clipView）の右端以内**かを比較。「枠に収まらない/正より広い」の
+     *   機械検査で、実ピクセルの見えは実機目視。
+     *   ※ NSTabView は非選択 item の view をレイアウトしない（frame=0・前ラウンド実測）。
+     *   そのまま測ると履歴 tab 以外が空検査になるため、selectTabViewItemAtIndex で
+     *   順にレイアウトさせてから測り、最後の tab を元へ戻す。
+     * - ポート欄の整数表示: `8787` を (a) plain string 直書き (b) integerValue setter 経由
+     *   の両方で書き、読み戻し stringValue をそのままログへ。実機 `8,787` の発生源は
+     *   **integerValue setter（locale の桁区切り formatter 経由）**と実証済み（§18）—
+     *   本家表示は plain 経路なので判定は「最終表示に区切りが無いこと」。検査後
+     *   refreshFromTarget で実設定値へ復元する。
+     */
+    fun selfTestFitReport(): String {
+        val w = window ?: return "fit: window 未構築"
+        val tv = tabView ?: return "fit: tabView 未構築"
+        val c = tv.convertRect(tv.contentRect(), toView = null)
+        val tabRight = c.useContents { origin.x + size.width }
+        fun rightEdge(v: NSView?): Double =
+            v?.convertRect(v.bounds, toView = null)?.useContents { origin.x + size.width } ?: -1.0
+        val selected0 = tv.selectedTabViewItem()
+        val original = if (selected0 != null) tv.indexOfTabViewItem(selected0) else 0L
+        val perTab = StringBuilder()
+        var fitAll = true
+        var presDetail = ""
+        for (i in 0L until tv.numberOfTabViewItems) {
+            tv.selectTabViewItemAtIndex(i)
+            // 2 pass layout: 1 pass 目で NSTabView が選択 item view を contentRect
+            // (520) にリサイズし、2 pass 目でその新しい trailing cap に stack/grid が
+            // 追従する（1 pass だけだと生成時 frame 540 ベースの空測定になった・実測）。
+            w.contentView?.layoutSubtreeIfNeeded()
+            w.contentView?.layoutSubtreeIfNeeded()
+            // 各 tab の「いちばん右に行くはずの主役」を 1 本ずつ測る（枠判定の対象 view）
+            val probe: NSView?
+            var cap = tabRight
+            when (i.toInt()) {
+                0 -> probe = formGrid                       // 件数欄+stepper 行を含む
+                1 -> { probe = tilingDocument; cap = rightEdge(tilingScroll?.contentView()) } // doc=clip 幅
+                2 -> probe = menuBarGrid
+                3 -> {
+                    probe = presStack // base URL 430 欄を含む行 stack（F1 再構築後）
+                    // pres 詳細（F1 切り分け・trailing cap 作動中の生値）。
+                    presDetail = presStack?.let { s ->
+                        val f = s.convertRect(s.bounds, toView = null)
+                            .useContents { "${origin.x.toInt()}+${size.width.toInt()}" }
+                        "(stackxw=$f base右=${rightEdge(presBaseField).toInt()})"
+                    } ?: ""
+                }
+                else -> probe = helpLabel                   // 340 固定の折返しラベル
+            }
+            val r = rightEdge(probe)
+            val ok = r >= 1.0 && r <= cap + 1.0 // 0/マイナス=未レイアウトは不合格（空検査防止）
+            fitAll = fitAll && ok
+            perTab.append("t$i=${r.toInt()}≤${cap.toInt()}:$ok ")
+        }
+        tv.selectTabViewItemAtIndex(original) // 元の tab へ復帰（検査の副作用を残さない）
+        w.contentView?.layoutSubtreeIfNeeded()
+        // ポート表示の桁区切り検査（8787 — 区切りが出やすい 4 桁値）。
+        // 経路ログは参考情報、判定は**実際に表示される値**（refresh 後の読み戻し）
+        // に区切りが無いこと。
+        presPortField?.stringValue = "8787"
+        val viaString = presPortField?.stringValue ?: ""
+        presPortField?.integerValue = 8787L
+        val viaInt = presPortField?.stringValue ?: ""
+        refreshFromTarget() // 実設定値へ復元（検査の書き込みを残さない）
+        val displayed = presPortField?.stringValue ?: "" // ユーザーの見る最終表示
+        val displayedComma = displayed.contains(",")
+        val routeComma = viaString.contains(",") || viaInt.contains(",")
+        return "tab右=${tabRight.toInt()} 収まり=$fitAll $perTab$presDetail " +
+            "ポート表記 plain='$viaString' integerValue='$viaInt' 経路区切り=$routeComma " +
+            "最終表示='$displayed' 表示区切り=$displayedComma"
+    }
+
     private fun show(w: NSWindow) {
         statusLabel?.stringValue = "" // 前回開いたときの報告を残さない（Swift show と同じ）
         refreshFromTarget()
@@ -312,7 +389,7 @@ class SettingsFormWindow(
 
         // --- タブ 3「メニューバー表示」/ タブ 4「プレゼンツール」/ タブ 5「ヘルプ」 ---
         val menuBarGrid = buildMenuBarTab()
-        val presGrid = buildPresentationTab()
+        val presTab = buildPresentationTab()
         val helpStack = buildHelpTab()
 
         // --- NSTabView 本体（5 タブ・追加順は Swift build() と同じ） ---
@@ -320,7 +397,7 @@ class SettingsFormWindow(
         tabView.addTabViewItem(tabItem("history", "クリップボード履歴", historyTab))
         tabView.addTabViewItem(tabItem("tiling", "タイルショートカット", tilingScroll))
         tabView.addTabViewItem(tabItem("menubar", "メニューバー表示", menuBarGrid))
-        tabView.addTabViewItem(tabItem("presentation", "プレゼンツール", presGrid))
+        tabView.addTabViewItem(tabItem("presentation", "プレゼンツール", presTab))
         tabView.addTabViewItem(tabItem("help", "ヘルプ", helpStack))
 
         // 警告・報告はタブ共通の最下行ラベル（Swift の stack 最下 statusLabel と同じ。
@@ -339,7 +416,9 @@ class SettingsFormWindow(
         tabView.frame = CGRectMake(16.0, 64.0, 540.0, 470.0)
         tabView.autoresizingMask = (NSViewWidthSizable.toULong() or NSViewHeightSizable.toULong())
         content.addSubview(tabView)
-        status.frame = CGRectMake(16.0, 34.0, 548.0, 16.0)
+        // 幅 540 = tabView と右端そろえ（旧 548 はタブ右縁を 8px 越えて「窓枠に近い」
+        // 印象の原因・F1。正の stack は tabView と同じ幅で中央寄せ）
+        status.frame = CGRectMake(16.0, 34.0, 540.0, 16.0)
         status.autoresizingMask = NSViewWidthSizable.toULong()
         content.addSubview(status)
         w.contentView = content
@@ -426,17 +505,20 @@ class SettingsFormWindow(
             cValue<NSRange> { location = 0uL; length = 4uL },
             cValue<NSRange> { location = 3uL; length = 1uL }, // 3 行目（注意ラベル）
         )
-        grid.rowSpacing = 12.0
+        grid.rowSpacing = 14.0 // 正 NSStackView spacing 14（クリップボード履歴タブ）
         grid.columnSpacing = 8.0
-        grid.columnAtIndex(0L).width = 150.0 // ラベル列ぞろえ（Swift の行頭ラベル相当）
+        grid.columnAtIndex(0L).width = 128.0 // ラベル列（正の行頭ラベル hug 幅 ≈120 に寄せた）
 
         val tab = tabContainer()
         tab.addSubview(grid)
         grid.translatesAutoresizingMaskIntoConstraints = false
+        // 正の container(with:) は stack を top12/leading12 に置く。trailing は gridTab と
+        // 同じ leading+508 基準（stale trailing 回避・F1）。
         NSLayoutConstraint.activateConstraints(
             listOf(
-                grid.leadingAnchor.constraintEqualToAnchor(tab.leadingAnchor, constant = 20.0),
-                grid.topAnchor.constraintEqualToAnchor(tab.topAnchor, constant = 16.0),
+                grid.leadingAnchor.constraintEqualToAnchor(tab.leadingAnchor, constant = 12.0),
+                grid.topAnchor.constraintEqualToAnchor(tab.topAnchor, constant = 12.0),
+                grid.trailingAnchor.constraintLessThanOrEqualToAnchor(tab.leadingAnchor, constant = 508.0),
             ),
         )
 
@@ -557,13 +639,18 @@ class SettingsFormWindow(
         dragCheck.translatesAutoresizingMaskIntoConstraints = false
         // documentView の幅は scroll の可視幅−レガシーバーぶん（窓 non-resizable なので
         // 定数で確定できる。常時表示バー 15 + tab 内側の余白）。
+        // documentView の幅は **clip view の可視幅に一致**（正 `scrollable()` の
+        // `document.width == scroll.contentView.width` と同じ・F1）。旧 514 固定は
+        // legacy スクロールバーぶん（15px）可視幅を下回り/超過する測り違いがあった。
         NSLayoutConstraint.activateConstraints(
             listOf(
-                document.widthAnchor.constraintEqualToConstant(514.0),
                 grid.topAnchor.constraintEqualToAnchor(document.topAnchor, constant = 8.0),
                 grid.leadingAnchor.constraintEqualToAnchor(document.leadingAnchor, constant = 8.0),
+                // 正 scrollable(): content.trailing ≤ document -8（doc=clip 幅なので枠内確定・F1）
+                grid.trailingAnchor.constraintLessThanOrEqualToAnchor(document.trailingAnchor, constant = -8.0),
                 dragCheck.topAnchor.constraintEqualToAnchor(grid.bottomAnchor, constant = 12.0),
                 dragCheck.leadingAnchor.constraintEqualToAnchor(document.leadingAnchor, constant = 8.0),
+                dragCheck.trailingAnchor.constraintLessThanOrEqualToAnchor(document.trailingAnchor, constant = -8.0),
                 dragCheck.bottomAnchor.constraintEqualToAnchor(document.bottomAnchor, constant = -8.0),
             ),
         )
@@ -575,6 +662,10 @@ class SettingsFormWindow(
             drawsBackground = false
             borderType = NSNoBorder
             documentView = document
+        }
+        // doc 幅 = clip 可視幅（正と同じ制約。scroll ContentView() は関数導出・§17 参照）
+        scroll.contentView()?.widthAnchor?.let { clipWidth ->
+            document.widthAnchor.constraintEqualToAnchor(clipWidth).active = true
         }
         tilingScroll = scroll
         tilingDocument = document
@@ -624,7 +715,8 @@ class SettingsFormWindow(
             cValue<NSRange> { location = 0uL; length = 4uL },
             cValue<NSRange> { location = 1uL; length = 1uL },
         )
-        grid.rowSpacing = 12.0
+        grid.rowSpacing = 12.0 // 正 menuBarContent の stack spacing 12
+        menuBarGrid = grid
         return gridTab(grid)
     }
 
@@ -632,11 +724,18 @@ class SettingsFormWindow(
 
     /// すべて**次回起動時に反映**（ポートは稼働中に移設しない・D-18）。保存先パスは
     /// 結線側が core 定数の写しを [SettingsFormTarget.presentationAutosavePath] で渡す。
+    ///
+    /// **構成は正 presentationContent と同型の NSStackView 行**（F1・実機反馈ラウンド 2）。
+    /// 以前は NSGridView の混合行（430 欄と 70 欄が同列）+注記マージで、注記ラベルの
+    /// intrinsic 幅が列幅 required に繰り込まれて trailing cap が効かず枠外へ出ていた
+    /// （実測 grid=554>546・col3 が merged span ぶん風船化）。正の vertical stack は
+    /// 行ごとの幅が独立で、長い注記は trailing -12 に押されて truncation される —
+    /// 同じ構造なら同じ挙動になる（grid 側は列共有の制約代数が正と違う構造的負債）。
     private fun buildPresentationTab(): NSView {
         val portField = NSTextField().apply {
             alignment = NSTextAlignmentRight
             translatesAutoresizingMaskIntoConstraints = false
-            widthAnchor.constraintEqualToConstant(70.0).active = true
+            widthAnchor.constraintEqualToConstant(70.0).active = true // 正 70 と同値
             target = this@SettingsFormWindow
             action = installTargetAction(this@SettingsFormWindow, "konpeSettingsPresPortChanged:") {
                 onPresPortChanged(it)
@@ -651,8 +750,9 @@ class SettingsFormWindow(
             increment = 1.0
             target = this@SettingsFormWindow
             action = installTargetAction(this@SettingsFormWindow, "konpeSettingsPresStepperChanged:") {
-                presPortField?.integerValue = (it as? NSStepper)?.integerValue
+                val v = (it as? NSStepper)?.integerValue
                     ?: presPortField?.integerValue ?: return@installTargetAction
+                presPortField?.stringValue = v.toString() // plain 戻し（F1）
                 onPresPortChanged(null)
             }
         }
@@ -660,7 +760,7 @@ class SettingsFormWindow(
         val baseField = NSTextField().apply {
             placeholderString = "空欄で自動（LAN IP）。例 https://your-name.ts.net"
             translatesAutoresizingMaskIntoConstraints = false
-            widthAnchor.constraintEqualToConstant(430.0).active = true // 幅は実機指摘（タブ幅いっぱい）
+            widthAnchor.constraintEqualToConstant(430.0).active = true // 正 430 と同値
             target = this@SettingsFormWindow
             action = installTargetAction(this@SettingsFormWindow, "konpeSettingsPresBaseChanged:") {
                 onPresBaseChanged(it)
@@ -684,27 +784,45 @@ class SettingsFormWindow(
         applyNote.font = NSFont.systemFontOfSize(10.0)
         applyNote.textColor = NSColor.secondaryLabelColor
 
-        val grid = NSGridView()
-        grid.addRowWithViews(listOf(NSTextField.labelWithString("ポート:"), portField, portStep, NSView()))
-        grid.addRowWithViews(listOf(NSTextField.labelWithString("base URL:"), baseField, NSView(), NSView()))
-        grid.addRowWithViews(listOf(pathNote, NSView(), NSView(), NSView()))
-        grid.addRowWithViews(listOf(autoOpen, NSView(), NSView(), NSView()))
-        grid.addRowWithViews(listOf(applyNote, NSView(), NSView(), NSView()))
-        // base URL フィールドは col1..2 をマージして幅を確保、注記/チェックは全列マージ。
-        grid.mergeCellsInHorizontalRange(
-            cValue<NSRange> { location = 1uL; length = 3uL },
-            cValue<NSRange> { location = 1uL; length = 1uL },
-        )
-        for (mergeRow in intArrayOf(2, 3, 4)) {
-            grid.mergeCellsInHorizontalRange(
-                cValue<NSRange> { location = 0uL; length = 4uL },
-                cValue<NSRange> { location = mergeRow.toULong(); length = 1uL },
-            )
+        // 横 1 行（正 row(leading:trailing:) 相当）。
+        // K/N 導出形（probe 実測）: `NSStackView()` + `setOrientation(...)`/`setSpacing(...)`
+        // 関数形 + `addArrangedSubview`（`orientation=`/`spacing=` プロパティ形と
+        // `NSStackView(views=)` は未導出）。hugging 設定は NSView レシーバーで未導出のため
+        // 省略 — 行幅は intrinsic 合計で確定するためラベル引き伸ばしは起きない。
+        fun row(label: NSTextField, controls: List<NSView>): NSStackView {
+            val r = NSStackView()
+            r.setOrientation(NSUserInterfaceLayoutOrientationHorizontal)
+            r.alignment = NSLayoutAttributeCenterY
+            r.setSpacing(8.0) // 正 row の spacing 8
+            (listOf(label) + controls).forEach { r.addArrangedSubview(it) }
+            return r
         }
-        grid.rowSpacing = 12.0
-        grid.columnSpacing = 8.0
-        grid.columnAtIndex(0L).width = 80.0 // 「ポート:」「base URL:」のラベル列
-        return gridTab(grid)
+        val stack = NSStackView()
+        stack.setOrientation(NSUserInterfaceLayoutOrientationVertical)
+        stack.alignment = NSLayoutAttributeLeading // 正 stack.alignment = .leading
+        stack.setSpacing(14.0) // 正 presentationContent spacing 14
+        listOf(
+            row(NSTextField.labelWithString("ポート:"), listOf(portField, portStep)),
+            row(NSTextField.labelWithString("base URL:"), listOf(baseField)),
+            pathNote,
+            autoOpen,
+            applyNote,
+        ).forEach { stack.addArrangedSubview(it) }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        val tab = tabContainer()
+        tab.addSubview(stack)
+        NSLayoutConstraint.activateConstraints(
+            listOf(
+                // 正 container(with:) と同じ top12/leading12。trailing は gridTab と同じ
+                // leading+508 基準（tabContainer の frame 管理由来の stale trailing 回避・F1）。
+                stack.leadingAnchor.constraintEqualToAnchor(tab.leadingAnchor, constant = 12.0),
+                stack.topAnchor.constraintEqualToAnchor(tab.topAnchor, constant = 12.0),
+                stack.trailingAnchor.constraintLessThanOrEqualToAnchor(tab.leadingAnchor, constant = 508.0),
+            ),
+        )
+        presStack = stack
+        return tab
     }
 
     // MARK: タブ 5「ヘルプ」
@@ -742,23 +860,33 @@ class SettingsFormWindow(
         return tab
     }
 
-    /// grid を tab 内左上へ Auto Layout 固定した入れ物（3〜4 タブ共用）。
+    /// grid を tab 内左上へ Auto Layout 固定した入れ物（3 タブ共用）。
+    /// 余白は正の container(with:) と同じ top12/leading12。trailing は**tab の
+    /// leading 基準 +508（=tabContent 520−右12）**に抑える。tabContainer の trailing
+    /// に張ると stale な 540 frame（NSTabView は item view を frame 管理・非 constraint）
+    /// を見て cap が 566 になり枠外を許す（F1 実測）→ leading 基準の固定幅で回避。
     private fun gridTab(grid: NSGridView): NSView {
         val tab = tabContainer()
         tab.addSubview(grid)
         grid.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activateConstraints(
             listOf(
-                grid.leadingAnchor.constraintEqualToAnchor(tab.leadingAnchor, constant = 16.0),
-                grid.topAnchor.constraintEqualToAnchor(tab.topAnchor, constant = 16.0),
+                grid.leadingAnchor.constraintEqualToAnchor(tab.leadingAnchor, constant = 12.0),
+                grid.topAnchor.constraintEqualToAnchor(tab.topAnchor, constant = 12.0),
+                grid.trailingAnchor.constraintLessThanOrEqualToAnchor(tab.leadingAnchor, constant = 508.0),
             ),
         )
         return tab
     }
 
     /// 現在の設定をフォームへ写す。開くたび同期（Swift 側 refreshFromSettings と同じ走順）。
+    ///
+    /// **数値表示は plain string 直書き**（F1・実機でポートが `8,787` の桁区切り表示に
+    /// なった対策。正 Swift は `integerValue = n` の素の整数表示なので、K/N 側も
+    /// `stringValue = n.toString()` で locale 非依存の同一表示に寄せる。stepper 側は
+    /// 自前テキスト表示が無いので integerValue のまま）。
     private fun refreshFromTarget() {
-        countField?.integerValue = target.maxHistoryCount
+        countField?.stringValue = target.maxHistoryCount.toString()
         stepper?.integerValue = target.maxHistoryCount
         autostartCheck?.state =
             if (target.autostartEnabled) NSControlStateValueOn else NSControlStateValueOff
@@ -769,7 +897,7 @@ class SettingsFormWindow(
             if (target.debugLogEnabled) NSControlStateValueOn else NSControlStateValueOff
         batteryCheck?.state =
             if (target.batteryMenuBarEnabled) NSControlStateValueOn else NSControlStateValueOff
-        presPortField?.integerValue = target.presentationPort
+        presPortField?.stringValue = target.presentationPort.toString() // plain 表示（F1）
         presPortStepper?.integerValue = target.presentationPort
         presBaseField?.stringValue = target.presentationBaseURLOverride ?: ""
         presAutoOpenCheck?.state =
@@ -797,7 +925,8 @@ class SettingsFormWindow(
 
     /// stepper 上下。selector: `konpeSettingsStepperChanged…`
     private fun onStepperChanged(sender: Any?) {
-        countField?.integerValue = stepper?.integerValue ?: return
+        val v = stepper?.integerValue ?: return
+        countField?.stringValue = v.toString() // plain 戻し（F1）
         onCountFieldChanged(null)
     }
 
@@ -844,7 +973,7 @@ class SettingsFormWindow(
         val range = target.presentationPortRange
         val raw = presPortField?.integerValue ?: return
         val value = raw.coerceIn(range.first, range.last)
-        presPortField?.integerValue = value
+        presPortField?.stringValue = value.toString() // plain 戻し（F1・桁区切りを入れない）
         presPortStepper?.integerValue = value
         target.presentationPort = value
         statusLabel?.stringValue = "ポート $value：プレゼンツールの次回起動時に効きます"
