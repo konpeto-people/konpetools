@@ -15,6 +15,10 @@ kotlin {
             // 生成 package は .def 側で platform.carbon。ここでは追加の compilerOpts は不要
             //（Carbon.h 系は SDK sysroot から引ける）。
         }
+        // P2-R1: ApplicationServices(HIServices) の 27.3 新シンボル補完 def（appservices.def 参照）。
+        compilations.getByName("main").cinterops.create("appservices") {
+            defFile(project.file("src/nativeInterop/cinterop/appservices.def"))
+        }
         binaries {
             // P0 足場: link 検証用のスタブ実行ファイル。B は ①Carbon ②AX ③IOKit ④socket
             // の 4 デモを別名 executable として追加する（例: `executable("bindHotKeyDemo") { ... }`）。
@@ -37,6 +41,10 @@ kotlin {
             // ① Carbon ホットキー（bind-cinterop-carbon・唯一の自作 .def）
             executable("bindHotKeyDemo") {
                 entryPoint = "app.konpeto.konpetools.bind.hotkeydemo.main"
+            }
+            // P2-R1 製品化 facade 自己検証（hotkey 一元管理 / AX / 電源 / LaunchAgent）
+            executable("bindFacadeSelfTest") {
+                entryPoint = "app.konpeto.konpetools.bind.facade.main"
             }
         }
     }

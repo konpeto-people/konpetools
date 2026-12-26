@@ -1,0 +1,32 @@
+# cinterop 定義: ApplicationServices(HIServices) の 27.3 新規シンボル補完（P2-R1・所有: エージェント B）。
+#
+# 動機: `kAXTrustedCheckOptionTargetBundleIdentifier`（macOS 27.3 で追加されたターゲット単位
+# 信頼チェックのオプションキー・extern const CFStringRef）は、K/N 2.4.21 同梱の
+# platform.ApplicationServices klib が**旧 SDK で生成されている**ため生成されていない
+# （klib strings 実測: kAXTrustedCheckOptionPrompt のみ）。
+#
+# 試行記録（実測・陷阱として kb 行き）:
+# 1. `headers = HIServices/HIServices.h`（サブフレームワーク直呼び）→ clang file not found
+#    （P1 の <HIToolbox/...> と同型）。
+# 2. `headers = ApplicationServices/ApplicationServices.h`（umbrella）→ cinterop は通るが
+#    **AX 系シンボルが 1 個も生成されなかった**（klib 実測: CGPDF*/ColorSync 系のみ。
+#    umbrella の HIServices 展開が cinterop indexer で効かない）。
+# 3. → 採った手: `---` ブロックで**対象 extern 宣言だけを明示**し、実体は
+#    `-framework ApplicationServices` でリンク解決する。シンボルは 27.3 SDK の
+#    ApplicationServices.tbd / HIServices.tbd にエクスポート済み（grep 実測）。
+#    ヘッダ展開に依存しないので他の platform klib との重複生成も起きない（最小）。
+#
+# API 注記: 27.3 新シンボルは API_AVAILABLE(macos(27.3)) 付与（実行 OS が本機 27.3 なので可）。
+# 27.3 未満 OS では起動時にシンボル解決失敗となる（配布対象は 27.3。落とすなら
+# weak import 化が必要 — P2-REPORT に記録）。
+package = app.konpeto.konpetools.bind.appservices
+linkerOpts = -framework ApplicationServices
+---
+#include <CoreFoundation/CoreFoundation.h>
+
+/* 27.3 の AX 許可モデル分割（システムとアプリ保護のオーバーライド）で追加された
+   オプションキー。ヘッダ（AXUIElement.h）の宣言を cinterop が拾えなかったため
+   ここ extern 宣言する（実体は ApplicationServices.framework が持つ）。 */
+extern const CFStringRef kAXTrustedCheckOptionTargetBundleIdentifier __attribute__((weak_import));
+/* 全アプリ対象の意味の特殊値（同上・27.3）。 */
+extern const CFStringRef kAXTrustedCheckTargetAllApplications __attribute__((weak_import));

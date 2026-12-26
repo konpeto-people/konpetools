@@ -528,3 +528,115 @@ bash Kmp/bind/scripts/bundle-axdemo.sh && bash Kmp/bind/scripts/demo-ax.sh
 ```bash
 bash Kmp/bind/scripts/bundle-axdemo.sh && bash Kmp/bind/scripts/demo-ax.sh
 ```
+
+---
+
+# P2 ラウンド 1（2026-12-26・M22・refactor/kotlinMultiPlatform）— bind 製品化 facade 化 + shell/system 結線
+
+所有領域拡張: `Kmp/bind/` + `Kmp/shell/src/.../shell/system/`。git 操作禁止・`--no-daemon`・
+外部依存禁止・`:ui` 非依存・日本語 /// は継続。plan は `doc/plan-kotlin-native-migration.md` P2。
+
+新規: `Kmp/bind/src/.../bind/facade/{HotKeys,Accessibility,PowerReader,LaunchAgent,FacadeSelfTest}.kt`
+・`Kmp/bind/src/nativeInterop/cinterop/appservices.def`・`Kmp/bind/scripts/demo-facade.sh`
+・`Kmp/shell/src/.../shell/system/BatteryModule.kt`。`bind/build.gradle.kts` に cinterop `appservices`
+と executable `bindFacadeSelfTest` を追加。
+
+## A. 製品化 facade API 一覧（shell 結線用の public 面）
+
+### ① `BindHotKeys`（HotKeyCenter 相当・一元管理）
+Carbon コールバックは `staticCFunction`（キャプチャ不可）→ 発火ハンドラはファイルスコープの
+登録テーブルに保持し `EventHotKeyID.id`（自動採番 numeric ID）で引く（demo のトランポリン構造の製品化）。
+signature "KPTH"（本番 Swift と同値）。**メインスレッド限定**。
+```kotlin
+BindHotKeys.register(id, keyCode, modifiers, handler): HotKeyRegisterResult   // Registered / Failed(status,reason)
+BindHotKeys.unregister(id): Boolean
+BindHotKeys.unregisterAll()
+BindHotKeys.suspendAll()               // ショートカット録音中の一時退避（Swift 版と同仕様）
+BindHotKeys.resumeAll(): List<String>  // 再登録失敗 id（衝突可視化）
+BindHotKeys.registeredCount / failedIdsSnapshot() / statusSummary() / firedCount(id)
+carbonStatusReason(status): String     // -9873=eventHotKeyExistsErr 等
+```
+**NSApplication 前提**: ラウンド2の教訓（投递には GUI セッション接続）を型コメントに明記。
+シェルは `NSApplication.sharedApplication`+`.accessory` 起動後に登録すること。
+
+### ② `BindAccessibility`（AX 読み取り）
+```kotlin
+BindAccessibility.isTrusted(): Boolean
+BindAccessibility.requestAccess(prompt=true): Boolean      // 27.3 では無ダイアログ（記録のみ）
+BindAccessibility.isTrustedForTargets(bundleIds): Boolean?  // 27.3 ターゲット単位。新オプション
+BindAccessibility.isTrustedForAllApplications(): Boolean?   // kAXTrustedCheckTargetAllApplications
+BindAccessibility.frontmostApplication() / application(bundleId): AxTarget?
+BindAccessibility.focusedWindow(pid): AxFocusedWindowResult // Ok/PermissionDenied/Error（型で分岐）
+BindAccessibility.windows(pid): List<AxWindow>              // title/focused/rect 列挙
+axErrorReason(code): String
+```
+許可先は「システムとアプリ保護のオーバーライド」（Override ペイン）である旨をコメント明記。
+
+### ③ `BindPowerReader`（バッテリー reader）
+```kotlin
+BindPowerReader.read(): PowerReading   // 二段構え（IOPS→AppleSmartBattery registry）+ システム残り時間優先
+BindPowerReader.systemRemainingMinutes(): Int?
+```
+`PowerReading` は生値のみ（表示規則は Core `BatteryDisplay`、D-11/D-7 境界維持）。
+`CFDictionaryGetValue` 修正済み CF アクセサを facade 化。**IORegistry の mach オブジェクトだけ
+`IOObjectRelease` 明示解放が必要**（CF と違う・コード内コメント）。
+
+### ④ `BindLaunchAgent`（plist 生成・検証）
+```kotlin
+BindLaunchAgent.validate(spec): List<String>            // 静的校验のみ（書かない）
+BindLaunchAgent.renderPlistXml(spec): String
+BindLaunchAgent.install(spec, dryRun=true): LaunchAgentResult   // 既定 dry-run。実書込は明示時のみ
+BindLaunchAgent.uninstall(label, dryRun=true)
+BindLaunchAgent.launchctlBootstrapArgs/BootoutArgs(...) // 引数生成のみ（実行しない）
+BindLaunchAgent.plistPath/isInstalled(...)
+```
+**本番 ID `app.konpeto.konpetools` は validate/install/uninstall で常に拒否**（demo ID のみ可）。
+launchctl は実行しない（引数生成まで。実セッションの常駐状態を R1 検証で変えない）。
+
+## B. TargetBundleIdentifier の可否 → **可（自作 .def で対応）**
+
+`kAXTrustedCheckOptionTargetBundleIdentifier`（27.3・extern const CFStringRef）は同梱
+platform.ApplicationServices klib に**未生成**（旧 SDK 生成）。対応可否の実測:
+1. `headers = HIServices/HIServices.h`（サブ FW 直呼び）→ **不可**（clang file not found）。
+2. `headers = ApplicationServices/ApplicationServices.h`（umbrella）→ cinterop は通るが
+   **AX シンボルが 1 個も生成されない**（klib 実測: CGPDF*/ColorSync 系のみ）。**陷阱・kb 行き**。
+3. **採用**: `appservices.def` の `---` ブロックで `extern const CFStringRef kAXTrustedCheckOption
+   TargetBundleIdentifier`（と `kAXTrustedCheckTargetAllApplications`）を**weak_import 付きで直接
+   extern 宣言** + `-framework ApplicationServices`。シンボルは 27.3 SDK の ApplicationServices.tbd
+   / HIServices.tbd にエクスポート済み（grep 実測）。→ **ビルド緑・実行時解決可**。
+   weak_import なので 27.3 未満 OS では null 解決 → facade は `null`（判定不能）で返す設計。
+   実機（27.3）で `isTrustedForTargets(["com.apple.TextEdit"])` が `false` を返すことを確認（実在シンボル）。
+
+## C. shell/system 結線（バッテリー実演）
+
+`BatteryModule : Utility`（core の `Utility` 契約）が `bind.BindPowerReader`（実測）→
+`core.BatteryDisplay`（純関数）→ `MenuState`（メニュー文字列/情報行/changeKey）へ畳む。
+NSMenu には結線しない（C の枠待ち・司会待ち）。`BatteryModule.selftest()` で結線前自己検証。
+
+**検証**: `:bind:build` 緑 / `demo-hotkey` HEADLESS-GREEN / `demo-ps` GREEN / `demo-ax`
+PERMISSION-PENDING（正常）/ `demo-facade` GREEN（facade 4 項目 + demo plist lint + 往復削除）/
+facade selftest pass=4 fail=0（hotkey 2登録+衝突+全解除・電源 200 loop リーク diff<4MB・
+AX 完走・LA 校验/dry-run/本番ID拒否）。**`BatteryModule` 単体は core/bind klib 解決で緑**
+（HEAD の core/bind を一時ビルドし kotlinc-native で `-p library` 緑・selftest 実行も GREEN）。
+
+### 司会への結線依頼コード例（konpeShell main）
+```kotlin
+// 起動時: NSApplication(.accessory) を起こしてから（ホットキー投递の前提・ラウンド2教訓）:
+// val hk = BindHotKeys.register("history-toggle", kVK_ANSI_H.toUInt(),
+//     (cmdKey or shiftKey or optionKey).toUInt()) { /* 履歴パネル切替（C の UI） */ }
+// if (hk is HotKeyRegisterResult.Failed) statusMenu.markConflict(hk.id, hk.status)
+
+// バッテリー（メニュー文字列生成だけ。NSStatusItem 結線は C と絡むため司会/C 側で）:
+if (args.contains("--battery-selftest")) BatteryModule.selftestExit()  // exit code 付き
+val battery = BatteryModule()
+val st = battery.currentMenuState(settingsEnabled = settings.batteryMenuBarEnabled)
+// st.visible / st.buttonText / st.percent / st.isCharging / st.healthLine / st.chargePowerLine
+// 前回 st.changeKey と違えば描き直す（無変化ガードは結線側）。60s+IOPS通知で再評価。
+```
+
+## D. 残課題・実機待ち
+
+- `konpeShell` main から `BatteryModule`/`BindHotKeys` を呼ぶ結線は**司会**（facade/selftest は public 済み）。
+- ホットキーの**発火投递**は NSApplication 起動時に実機キーで確認（`demo-hotkey.sh`）。
+- AX 座標取得・Override ペインでの許可付与は**実機待ち**（ラウンド3/4 の手順そのまま）。
+- `--battery-selftest`/`--hotkey-selftest` の main 引数分岐の追加も司会（`BatteryModule.selftestExit()` 用意済み）。
