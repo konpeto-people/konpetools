@@ -94,7 +94,12 @@ object PresentationServe {
         val state = PresentationState(base.url)
         resumePath(args)?.let { resume(state, it, base.url) }
 
-        val server = PresentationServer(state, port, BundleWebStaticProvider())
+        // 空値・非数は既定に落ちる（Swift `Int(env ?? "") ?? 10` と同じ読み方）
+        val server = PresentationServer(
+            state, port, BundleWebStaticProvider(),
+            ratePerMin = env("RATE_LIMIT_PER_MIN")?.toIntOrNull() ?: PresentationApi.RATE_PER_MIN_DEFAULT,
+            subtitleRatePerMin = env("SUBTITLE_RATE_PER_MIN")?.toIntOrNull() ?: PresentationApi.SUBTITLE_RATE_PER_MIN_DEFAULT,
+        )
 
         // 60 秒ごとの autosave（唯一の保存。終了と同じ経路・同じファイル）。
         // env AUTOSAVE があればそれが絶対（0 で off / <path> で書き先）。

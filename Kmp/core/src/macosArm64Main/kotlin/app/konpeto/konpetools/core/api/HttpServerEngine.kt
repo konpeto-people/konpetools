@@ -333,7 +333,15 @@ class HttpServerEngine(val port: Int) {
                 }
             }
             is PresentationReplyBody.Bytes -> {
-                sendAll(fd, PresentationHTTP.responseBytes(reply, req.method))
+                // 圧縮（Swift write() と同じ条件）: 空でない本文 + accept-encoding に gzip + 実際に小さくなる。
+                // SSE は上で弾いたのでここは非 SSE のみ。**生データに gzip ヘッダを被せない**（presentationGzipIfSmaller が守る）
+                val payload = body.bytes
+                val gzipped = if (payload.isNotEmpty() && req.header("accept-encoding")?.contains("gzip") == true) {
+                    presentationGzipIfSmaller(payload)
+                } else {
+                    null
+                }
+                sendAll(fd, PresentationHTTP.responseBytes(reply, req.method, gzipped))
                 closeQuietly(fd) // connection: close — 書き切り済み（sendAll は SNDTIMEO 付きで完了を待つ）
             }
         }

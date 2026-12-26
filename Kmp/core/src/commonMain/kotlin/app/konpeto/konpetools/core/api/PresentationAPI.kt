@@ -1,13 +1,13 @@
 package app.konpeto.konpetools.core.api
 
-// ルーティングと API ハンドラ（Swift `Sources/PresentationAPI.swift` の 1:1 ポート・R1 は読み取り系 + SSE）。
+// ルーティングと API ハンドラ（Swift `Sources/PresentationAPI.swift` の 1:1 ポート・R2 で POST 書き込み系を追加）。
 // **不一致はすべて 404 同型**（403/401 は「セッションが存在する」を漏らす — kb-presentation §1）。
 // 全ハンドラはサーバのシリアルスレッド（`HttpServerEngine` のサーバスレッド）だけで実行される。
-// POST 書き込み系（comments/questions/topics/onair/control/theme/idle-note/subtitle/share/export）は
-// **P2-A R2 の実装**（現ラウンドは 404 同型で応答し、認可の形だけ先に同じ顔にしておく）。
+// R2 実装: comments/questions/subtitle POST・topics CRUD・onair・control・theme・idle-note・
+// to-topic・export・share/start|signal|stop|report・QR（SVG）。
 
 /**
- * ページ/静的ファイルの提供者（**shell 側実装** — ファイルsystemを触る層はここに置かない）。
+ * ページ/静的ファイルの提供者（**shell 側実装** — ファイルシステムを触る層はここに置かない）。
  * Web 資産が無い環境（素の kexe 起動など）は 501 を返す実装を入れる（Swift `missingBuild()` 相当）。
  */
 interface PresentationStaticProvider {
@@ -19,14 +19,16 @@ interface PresentationStaticProvider {
 }
 
 /**
- * ルータ + 読み取り API（state JSON・onair 射影・urls・SSE・Cookie 昇格・404 同型）。
- * [state] への書き込みはしない（R1）。R2 で POST ハンドラを増やす場所でもある
- * （PresentationState を触る全経路がサーバスレッドに直列化される前提で動く）。
+ * ルータ + 全 API ハンドラ（読み取り・書き込み・SSE・Cookie 昇格・レート制限・404 同型）。
+ * [PresentationState] への書き込みはすべてここの経路（= サーバスレッドに直列化される）。
+ * [ratePerMin] / [subtitleRatePerMin] は直近 60 秒窓の上限（TS/Swift と同じ env 既定。shell が env から渡す）。
  */
 class PresentationApi(
     val state: PresentationState,
     val port: Int,
     private val statics: PresentationStaticProvider,
+    private val ratePerMin: Int = RATE_PER_MIN_DEFAULT,
+    private val subtitleRatePerMin: Int = SUBTITLE_RATE_PER_MIN_DEFAULT,
 ) {
     companion object {
         /** healthz body。Swift は "ok konpetools (swift)\n" — Kotlin は意図的に (kotlin) にする
@@ -39,12 +41,21 @@ class PresentationApi(
         /** 404 同型の**唯一の出所**（文言・ステータスはセッション存在漏洩防御と検査の byte 契約なので増やさない）。 */
         const val NOT_FOUND_BODY: String = "このページはありません\n"
 
+        /** 投稿レート制限の既定（10 件/分・TS/Swift `RATE_LIMIT_PER_MIN` と同じ）。 */
+        const val RATE_PER_MIN_DEFAULT: Int = 10
+
+        /** 字幕は 1/4 秒おき。投稿と同じ 10/分では即詰みなので別バケット（キーに ":sub" を付ける）。 */
+        const val SUBTITLE_RATE_PER_MIN_DEFAULT: Int = 240
+
         /** Cookie に昇格するのは display / host のみ。参加者とマイクは URL トークンのまま。 */
         private val COOKIE_NAME: Map<PresentationRole, String> = mapOf(
             PresentationRole.DISPLAY to "rt_d",
             PresentationRole.HOST to "rt_h",
         )
     }
+
+    /** レート制限バケット（キー = クライアント IP（字幕は `+":sub"`）→ 直近 60 秒の受付時刻）。Swift `rateHits` と同じ。 */
+    private val rateHits = HashMap<String, MutableList<Long>>()
 
     /**
      * リクエストをルーティングする（入口）。[PresentationHTTP.responseBytes] / [PresentationHTTP.sseHeadBytes]
@@ -105,14 +116,15 @@ class PresentationApi(
         }
     }
 
-    /** /api/p/:token/(comments|questions|onair)。R1 は onair（GET）だけ。 */
+    /** /api/p/:token/(comments|questions|onair)。 */
     private fun participantAPI(req: PresentationHTTPRequest, method: String, seg: List<String>): PresentationHTTPReply {
         if (seg.size != 3) return notFound()
         val token = seg[1]
-        return require(req, listOf(PresentationRole.PARTICIPANT), false, token) { _ ->
+        return require(req, listOf(PresentationRole.PARTICIPANT), false, token) {
             when {
+                method == "POST" && seg[2] == "comments" -> postItem(PresentationItemKind.COMMENT, req)
+                method == "POST" && seg[2] == "questions" -> postItem(PresentationItemKind.QUESTION, req)
                 method == "GET" && seg[2] == "onair" -> json(PresentationJSONEncode.encode(state.padState()))
-                // TODO(P2-A R2): POST comments / questions（rate limit + PresentationValidate + addItem）
                 else -> notFound()
             }
         }
@@ -120,8 +132,7 @@ class PresentationApi(
 
     private fun micAPI(req: PresentationHTTPRequest, method: String, seg: List<String>): PresentationHTTPReply {
         if (method != "POST" || seg != listOf("m", "subtitle")) return notFound()
-        // TODO(P2-A R2): POST /api/m/subtitle（relay 専用・状態に載せない。別バケット rate limit）
-        return notFound()
+        return require(req, listOf(PresentationRole.MIC), false, null) { postSubtitle(req) }
     }
 
     private fun displayAPI(req: PresentationHTTPRequest, method: String, seg: List<String>): PresentationHTTPReply {
@@ -135,16 +146,29 @@ class PresentationApi(
             return require(req, listOf(PresentationRole.DISPLAY), true, null) { role -> sseReply(req, role) }
         }
         if (seg == listOf("d", "qr.svg") && method == "GET") {
-            return require(req, listOf(PresentationRole.DISPLAY), true, null) { qrNotImplemented() }
+            // `<img>` はヘッダを付けられないので `?t=` を認める
+            return require(req, listOf(PresentationRole.DISPLAY), true, null) { qrReply(req) }
         }
-        // TODO(P2-A R2): share/signal・share/report（上映側書き込み）
+        if (seg == listOf("d", "share", "signal") && method == "POST") {
+            return require(req, listOf(PresentationRole.DISPLAY), false, null) { shareSignal(req, PresentationRole.DISPLAY) }
+        }
+        if (seg == listOf("d", "share", "report") && method == "POST") {
+            return require(req, listOf(PresentationRole.DISPLAY), false, null) { shareReport(req) }
+        }
         return notFound()
     }
 
     private fun hostAPI(req: PresentationHTTPRequest, method: String, seg: List<String>): PresentationHTTPReply {
-        // 可変セグメント（topics/questions の id 付きルート）。R1 は 404 同型（認可を含めても顔は同じ）
-        if (seg.size == 3 && seg[1] == "topics" && (method == "PATCH" || method == "DELETE")) return notFound()
-        if (seg.size == 4 && seg[1] == "questions" && seg[3] == "to-topic" && method == "POST") return notFound()
+        // 可変セグメント（トピック / 質問 ID を含むルート）は先行 guard で解決する（Swift と同じ形）
+        if (seg.size == 3 && seg[1] == "topics" && method == "PATCH") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { patchTopic(req, seg[2]) }
+        }
+        if (seg.size == 3 && seg[1] == "topics" && method == "DELETE") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { or404(state.deleteTopic(seg[2])) }
+        }
+        if (seg.size == 4 && seg[1] == "questions" && seg[3] == "to-topic" && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { questionToTopic(seg[2]) }
+        }
         if (seg == listOf("h", "state") && method == "GET") {
             return require(req, listOf(PresentationRole.HOST), false, null) {
                 json(PresentationJSONEncode.encode(state.hostState()))
@@ -158,9 +182,38 @@ class PresentationApi(
         }
         if (seg == listOf("h", "qr.svg") && method == "GET") {
             // 司会用 QR: /api/d/qr.svg を引くと司会が上映トークンを持つことになり認可の分離が崩れる
-            return require(req, listOf(PresentationRole.HOST), true, null) { qrNotImplemented() }
+            return require(req, listOf(PresentationRole.HOST), true, null) { qrReply(req) }
         }
-        // TODO(P2-A R2): topics POST/PATCH/DELETE・onair・control・theme・idle-note・export・share/*
+        if (seg == listOf("h", "topics") && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { postTopic(req) }
+        }
+        if (seg == listOf("h", "onair") && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { postOnair(req) }
+        }
+        if (seg == listOf("h", "control") && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { postControl(req) }
+        }
+        if (seg == listOf("h", "theme") && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { postTheme(req) }
+        }
+        if (seg == listOf("h", "idle-note") && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { postIdleNote(req) }
+        }
+        if (seg == listOf("h", "export") && method == "GET") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { exportReply() }
+        }
+        if (seg == listOf("h", "share", "start") && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { shareStart(req) }
+        }
+        if (seg == listOf("h", "share", "signal") && method == "POST") {
+            return require(req, listOf(PresentationRole.HOST), false, null) { shareSignal(req, PresentationRole.HOST) }
+        }
+        if (seg == listOf("h", "share", "stop") && method == "POST") {
+            // やめては冪等（司会タブが落ちた後の整理でも 200）。off を止められるのは司会だけ
+            return require(req, listOf(PresentationRole.HOST), false, null) {
+                json("{\"ok\":true,\"share\":${PresentationJSONEncode.encode(state.stopShare())}}")
+            }
+        }
         return notFound()
     }
 
@@ -208,36 +261,283 @@ class PresentationApi(
         return on(role)
     }
 
-    // MARK: - 応答の定型（同じ文言とステータスを 1 箇所に寄せる）
+    // MARK: - レート制限（投稿・字幕のみ。TS/Swift と同じ「直近 60 秒」）
 
-    private fun json(body: String, status: Int = 200) = PresentationHTTPReply(
-        status, listOf("content-type" to "application/json"),
-        PresentationReplyBody.Bytes(body.encodeToByteArray()),
-    )
+    /** 戻り true で 429。字幕はキーに `":sub"` を足した別バケット。**サーバスレッド専用**（Swift rateLimited の 1:1）。 */
+    private fun rateLimited(ip: String, cap: Int): Boolean {
+        val nowMs = state.now()
+        val recent = (rateHits[ip] ?: mutableListOf()).filter { nowMs - it < 60_000 }.toMutableList()
+        if (recent.size >= cap) {
+            rateHits[ip] = recent
+            return true
+        }
+        recent.add(nowMs)
+        rateHits[ip] = recent
+        if (rateHits.size > 2000) {
+            val stale = rateHits.filterValues { times -> times.all { nowMs - it >= 60_000 } }.keys.toList()
+            for (key in stale) rateHits.remove(key)
+        }
+        return false
+    }
 
-    private fun text(body: String) = PresentationHTTPReply(
-        200, listOf("content-type" to "text/plain; charset=UTF-8"),
-        PresentationReplyBody.Bytes(body.encodeToByteArray()),
-    )
+    // MARK: - 参加者
 
-    private fun notFound() = PresentationHTTPReply(
-        404, listOf("content-type" to "text/plain; charset=UTF-8"),
-        PresentationReplyBody.Bytes(NOT_FOUND_BODY.encodeToByteArray()),
-    )
+    private fun postItem(kind: PresentationItemKind, req: PresentationHTTPRequest): PresentationHTTPReply {
+        if (rateLimited(PresentationHTTP.clientIP(req), ratePerMin)) {
+            return json("{\"error\":\"少し置いてからどうぞ\"}", status = 429)
+        }
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val textResult = if (kind == PresentationItemKind.COMMENT) {
+            PresentationValidate.comment(body["text"])
+        } else {
+            PresentationValidate.question(body["text"])
+        }
+        val text = when (textResult) {
+            is PresentationValidated.Ok -> textResult.value
+            is PresentationValidated.Ng -> return ng(textResult.error)
+        }
+        // 検証は 1 回だけ呼ぶ（結果を保持して分岐。以前は同じ呼出を 2 回書いていた — Swift レビュー#8）
+        val nicknameResult = PresentationValidate.nickname(body["nickname"])
+        val nickname = when (nicknameResult) {
+            is PresentationValidated.Ok -> nicknameResult.value
+            is PresentationValidated.Ng -> return ng(nicknameResult.error)
+        }
+        val item = state.addItem(kind, text, nickname)
+        return json("{\"ok\":true,\"id\":${PresentationJSONEncode.string(item.id)}}", status = 201)
+    }
 
-    /** QR（SVG）生成はまだ無い（CoreImage 相当は R3 の移植）。**失敗時と同一の 501 顔**で出す。 */
-    private fun qrNotImplemented(): PresentationHTTPReply =
-        json("""{"error":"QR を生成できない"}""", status = 501)
+    // MARK: - マイク（字幕・P22）
 
-    /// `/d/<t>` → Cookie 昇格 + /d へ 302。http で運用するので Secure は付けない（Swift と同じ判断）。
-    private fun promote(cookie: String, token: String, location: String) = PresentationHTTPReply(
-        302,
-        listOf(
-            "location" to location,
-            "set-cookie" to "$cookie=$token; Path=/; HttpOnly; SameSite=Lax",
-        ),
-        PresentationReplyBody.Bytes(ByteArray(0)),
-    )
+    /** サーバは字幕を**状態として持たない**。relay で上映へ流すだけ（ring/snapshot/export に出ない）。 */
+    private fun postSubtitle(req: PresentationHTTPRequest): PresentationHTTPReply {
+        if (rateLimited(PresentationHTTP.clientIP(req) + ":sub", subtitleRatePerMin)) {
+            return json("{\"error\":\"少し置いてからどうぞ\"}", status = 429)
+        }
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val text = when (val r = PresentationValidate.subtitle(body["text"])) {
+            is PresentationValidated.Ok -> r.value
+            is PresentationValidated.Ng -> return ng(r.error)
+        }
+        // 司会が字幕をとめているあいだは中継しない。マイクには 200（認識は走り続ける。届かないだけ）
+        if (!state.session.control.subtitles) return json("{\"ok\":true,\"relayed\":false}")
+        val isFinal = body["final"] == PresentationJSON.Bool(true)
+        val payload = PresentationJSON.Obj(
+            linkedMapOf(
+                "text" to PresentationJSON.Str(text),
+                "final" to PresentationJSON.Bool(isFinal),
+            ),
+        )
+        state.relay(PresentationEvent.SUBTITLE, payload)
+        return json("{\"ok\":true,\"relayed\":true}")
+    }
+
+    // MARK: - 司会: 議題 / onair
+
+    private fun postTopic(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val title = when (val r = PresentationValidate.topicTitle(body["title"])) {
+            is PresentationValidated.Ok -> r.value
+            is PresentationValidated.Ng -> return ng(r.error)
+        }
+        // TS の `body.detail ?? ""`: 省略も null も空文字
+        val detailSource = body["detail"].let {
+            if (it == null || it == PresentationJSON.Null) PresentationJSON.Str("") else it
+        }
+        val detail = when (val r = PresentationValidate.topicDetail(detailSource)) {
+            is PresentationValidated.Ok -> r.value
+            is PresentationValidated.Ng -> return ng(r.error)
+        }
+        return json(PresentationJSONEncode.encode(state.addTopic(title, detail)), status = 201)
+    }
+
+    private fun patchTopic(req: PresentationHTTPRequest, id: String): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val patch = PresentationTopicPatch()
+        // TS と同じ「キーが存在したら validate」。null の title は必須項目なので 422 になる
+        body["title"]?.let { value ->
+            when (val r = PresentationValidate.topicTitle(value)) {
+                is PresentationValidated.Ok -> patch.title = r.value
+                is PresentationValidated.Ng -> return ng(r.error)
+            }
+        }
+        body["detail"]?.let { value ->
+            when (val r = PresentationValidate.topicDetail(value)) {
+                is PresentationValidated.Ok -> patch.detail = r.value
+                is PresentationValidated.Ng -> return ng(r.error)
+            }
+        }
+        return or404(state.patchTopic(id, patch))
+    }
+
+    private fun postOnair(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        if (body["kind"] == PresentationJSON.Null) {
+            state.setOnair(null) // 待機に戻す
+            return json("{\"ok\":true}")
+        }
+        val kindStr = (body["kind"] as? PresentationJSON.Str)?.value
+        val onairKind = kindStr?.let { PresentationOnairKind.fromRaw(it) }
+            ?: return ng("kind は topic / question / toc / null")
+        // 目次は 1 件を指さない。`id` は形だけ（onairView が toc 一覧に解決する）
+        if (onairKind == PresentationOnairKind.TOC) {
+            return or404(state.setOnair(PresentationOnairRef(PresentationOnairKind.TOC, "toc")))
+        }
+        val id = (body["id"] as? PresentationJSON.Str)?.value ?: return ng("id が要る")
+        return or404(state.setOnair(PresentationOnairRef(onairKind, id)))
+    }
+
+    private fun questionToTopic(id: String): PresentationHTTPReply =
+        when (val r = state.questionToTopic(id)) {
+            is PresentationValidated.Ok -> json(PresentationJSONEncode.encode(r.value), status = 201)
+            is PresentationValidated.Ng -> json("{\"error\":${PresentationJSONEncode.string(r.error)}}", status = 404)
+        }
+
+    private fun postControl(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        (body["paused"] as? PresentationJSON.Bool)?.let {
+            return json(PresentationJSONEncode.encode(state.setPaused(it.value)))
+        }
+        (body["subtitles"] as? PresentationJSON.Bool)?.let {
+            return json(PresentationJSONEncode.encode(state.setSubtitles(it.value)))
+        }
+        (body["clap"] as? PresentationJSON.Bool)?.let {
+            // 押しっぱなしの更新 ping（1 秒ごと）は同じ値で飛んでくる。setClap は変化したときだけ配信
+            state.touchClap()
+            return json(PresentationJSONEncode.encode(state.setClap(it.value)))
+        }
+        (body["hide"] as? PresentationJSON.Str)?.let {
+            state.hideItem(it.value)
+            return json("{\"ok\":true}")
+        }
+        if (body["clear"] == PresentationJSON.Bool(true)) {
+            state.clearScreen()
+            return json("{\"ok\":true}")
+        }
+        return ng("paused / clap / hide / clear のいずれか")
+    }
+
+    private fun postTheme(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val theme = body["theme"]?.themeValue ?: return ng("theme は dark / light")
+        return json("{\"theme\":${PresentationJSONEncode.encode(state.setTheme(theme))}}")
+    }
+
+    private fun postIdleNote(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val note = when (val r = PresentationValidate.idleNote(body["note"])) {
+            is PresentationValidated.Ok -> r.value
+            is PresentationValidated.Ng -> return ng(r.error)
+        }
+        return json("{\"idleNote\":${PresentationJSONEncode.string(state.setIdleNote(note))}}")
+    }
+
+    /** 唯一の保存。これで議事録を落とす（`JSON.stringify(…, null, 2)` と同じ 2 空格インデント + 添付ファイル名）。 */
+    private fun exportReply(): PresentationHTTPReply {
+        val stamp = exportStamp(state.now())
+        val pretty = PresentationJSONEncode.pretty(state.autosaveJSON())
+        return PresentationHTTPReply(
+            200,
+            listOf(
+                "content-type" to "application/json; charset=utf-8",
+                "content-disposition" to "attachment; filename=\"lt-system-$stamp.json\"",
+            ),
+            PresentationReplyBody.Bytes(pretty.encodeToByteArray()),
+        )
+    }
+
+    // MARK: - 画面共有（司会 ⇄ 上映のリレー。映像は WebRTC 直結で、ここを流れるのは SDP/candidate だけ）
+
+    /** 相手を叩く経路なので body の `to` は信用しない。司会→上映 / 上映→司会の 2 本に固定。 */
+    private fun peerOf(role: PresentationRole): String =
+        if (role == PresentationRole.HOST) "display" else "host"
+
+    private fun shareStart(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val kindStr = (body["kind"] as? PresentationJSON.Str)?.value
+        if (kindStr != "screen" && kindStr != "camera") return ng("kind は screen / camera")
+        val current = state.session.share.state
+        val busy = current == PresentationShareState.CONNECTING || current == PresentationShareState.LIVE
+        // 二重押し（誤タップ）は今の共有を守って断る。司会タブをリロードした後の再接続だけ resume を認める
+        if (busy && body["resume"] != PresentationJSON.Bool(true)) {
+            return json(
+                "{\"error\":\"共有中です。やめてからもう一度\",\"share\":${PresentationJSONEncode.encode(state.session.share)}}",
+                status = 409,
+            )
+        }
+        val share = state.setShare(
+            PresentationSharePatch(
+                state = PresentationShareState.CONNECTING,
+                kind = PresentationShareKind.fromRaw(kindStr),
+                label = PresentationValidate.label(body["label"]),
+            ),
+        )
+        return json("{\"ok\":true,\"share\":${PresentationJSONEncode.encode(share)}}")
+    }
+
+    private fun shareSignal(req: PresentationHTTPRequest, from: PresentationRole): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.SHARE_MAX_BODY) ?: return ng("signal が不正")
+        val type = (body["type"] as? PresentationJSON.Str)?.value ?: ""
+        if (type !in presentationShareSignalTypes || body["to"] != PresentationJSON.Str(peerOf(from))) {
+            return ng("signal が不正")
+        }
+        state.touchShare() // 生きていれば証拠になる。状態は変えない（高頻度を ring に載せない）
+        // 中身は見ない。sdp/candidate は**存在するキーだけ**透過する（TS の undefined は JSON.stringify で落ちる）
+        val payload = LinkedHashMap<String, PresentationJSON>()
+        payload["from"] = PresentationJSON.Str(from.rawValue)
+        payload["type"] = PresentationJSON.Str(type)
+        body["sdp"]?.let { payload["sdp"] = it }
+        body["candidate"]?.let { payload["candidate"] = it }
+        state.relay(PresentationEvent.SIGNAL, PresentationJSON.Obj(payload))
+        return json("{\"ok\":true}")
+    }
+
+    /** 上映からの報告。**初フレームが出たときだけ live**（黒枠で嘘を作らない）。error も上映が出す。 */
+    private fun shareReport(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val body = readJSON(req, PresentationHTTP.MAX_BODY) ?: return badJson()
+        val raw = (body["state"] as? PresentationJSON.Str)?.value
+        if (raw != "live" && raw != "error") return ng("state は live / error")
+        // 司会が既にやめた後の報告は捨てる（live 扱いにすると黒枠が残り続ける）
+        if (state.session.share.state == PresentationShareState.OFF) {
+            return json("{\"error\":\"共有は始まっていない\"}", status = 409)
+        }
+        val share = state.setShare(PresentationSharePatch(state = PresentationShareState.fromRaw(raw)))
+        return json("{\"ok\":true,\"share\":${PresentationJSONEncode.encode(share)}}")
+    }
+
+    // MARK: - URL / QR
+
+    /** QR に載る base。`--resume` でも「その回の base」が入っている。空のときだけリクエストの origin に落ちる。 */
+    private fun baseUrlOf(req: PresentationHTTPRequest): String {
+        if (state.session.baseUrl.isNotEmpty()) return state.session.baseUrl
+        val host = req.header("host")
+        if (!host.isNullOrEmpty()) return "http://$host"
+        return "http://localhost:$port"
+    }
+
+    private fun urlsOf(req: PresentationHTTPRequest): PresentationURLs = urlsOfBase(baseUrlOf(req))
+
+    private fun urlsOfBase(base: String): PresentationURLs {
+        val t = state.session.tokens
+        return PresentationURLs(
+            base = base,
+            local = "http://127.0.0.1:$port",
+            participant = "$base/p/${t.p}",
+            display = "$base/d/${t.d}",
+            host = "$base/h/${t.h}",
+            mic = "$base/m/${t.m}",
+        )
+    }
+
+    /** QR はサーバが SVG で生成する（フロントに QR ライブラリを入れない — band 制限）。 */
+    private fun qrReply(req: PresentationHTTPRequest): PresentationHTTPReply {
+        val svg = presentationQRSvg(urlsOf(req).participant)
+            ?: return json("{\"error\":\"QR を生成できない\"}", status = 501)
+        return PresentationHTTPReply(
+            200,
+            listOf("content-type" to "image/svg+xml", "cache-control" to "no-store"),
+            PresentationReplyBody.Bytes(svg.encodeToByteArray()),
+        )
+    }
 
     // MARK: - SSE
 
@@ -277,27 +577,84 @@ class PresentationApi(
         )
     }
 
-    // MARK: - URL
+    // MARK: - 応答の定型（同じ文言とステータスを 1 箇所に寄せる。P11-9 と同じ形の事故防止）
 
-    /** QR に載る base。`--resume` でも「その回の base」が入っている。空のときだけリクエストの origin に落ちる。 */
-    private fun baseUrlOf(req: PresentationHTTPRequest): String {
-        if (state.session.baseUrl.isNotEmpty()) return state.session.baseUrl
-        val host = req.header("host")
-        if (!host.isNullOrEmpty()) return "http://$host"
-        return "http://localhost:$port"
+    private fun json(body: String, status: Int = 200) = PresentationHTTPReply(
+        status, listOf("content-type" to "application/json"),
+        PresentationReplyBody.Bytes(body.encodeToByteArray()),
+    )
+
+    private fun text(body: String) = PresentationHTTPReply(
+        200, listOf("content-type" to "text/plain; charset=UTF-8"),
+        PresentationReplyBody.Bytes(body.encodeToByteArray()),
+    )
+
+    private fun notFound() = PresentationHTTPReply(
+        404, listOf("content-type" to "text/plain; charset=UTF-8"),
+        PresentationReplyBody.Bytes(NOT_FOUND_BODY.encodeToByteArray()),
+    )
+
+    private fun badJson() = ng("JSON で送って")
+
+    private fun ng(message: String) =
+        json("{\"error\":${PresentationJSONEncode.string(message)}}", status = 422)
+
+    /** 成功時 `{"ok":true}`、失敗時 404 `{error}`（or404 の then 無し）。 */
+    private fun or404(result: PresentationValidated<Boolean>) = when (result) {
+        is PresentationValidated.Ok -> json("{\"ok\":true}")
+        is PresentationValidated.Ng -> json("{\"error\":${PresentationJSONEncode.string(result.error)}}", status = 404)
     }
 
-    private fun urlsOf(req: PresentationHTTPRequest): PresentationURLs = urlsOfBase(baseUrlOf(req))
-
-    private fun urlsOfBase(base: String): PresentationURLs {
-        val t = state.session.tokens
-        return PresentationURLs(
-            base = base,
-            local = "http://127.0.0.1:$port",
-            participant = "$base/p/${t.p}",
-            display = "$base/d/${t.d}",
-            host = "$base/h/${t.h}",
-            mic = "$base/m/${t.m}",
-        )
+    /** JSON ボディを読み、object でなければ null（TS readJson）。上限超過も null。 */
+    private fun readJSON(req: PresentationHTTPRequest, max: Int): Map<String, PresentationJSON>? {
+        if ((req.header("content-length")?.toLongOrNull() ?: 0L) > max) return null
+        val text = try {
+            req.body.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return (parsePresentationJSON(text) as? PresentationJSON.Obj)?.fields
     }
+
+    /// `/d/<t>` → Cookie 昇格 + /d へ 302。http で運用するので Secure は付けない（Swift と同じ判断）。
+    private fun promote(cookie: String, token: String, location: String) = PresentationHTTPReply(
+        302,
+        listOf(
+            "location" to location,
+            "set-cookie" to "$cookie=$token; Path=/; HttpOnly; SameSite=Lax",
+        ),
+        PresentationReplyBody.Bytes(ByteArray(0)),
+    )
+}
+
+/**
+ * export ファイル名のスタンプ（ISO 日付の `:` を抜きミリ秒を落したもの・UTC。
+ * Swift DateFormatter `yyyy-MM-dd'T'HH-mm-ss'Z'` / TS と同じ形）。内部テストから検証する。
+ */
+internal fun exportStamp(epochMillis: Long): String {
+    val secs = floorDiv(epochMillis, 1000L)
+    val days = floorDiv(secs, 86_400L)
+    val sod = secs - days * 86_400 // 0..86399（days は floor 除算なので非負）
+    // Howard Hinnant の civil_from_days（days→y/m/d・UTC）
+    val z = days + 719_468
+    val era = floorDiv(z, 146_097)
+    val doe = z - era * 146_097 // 0..146096
+    val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    val y = yoe + era * 400
+    val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    val mp = (5 * doy + 2) / 153
+    val m = if (mp < 10) mp + 3 else mp - 9
+    val year = if (m <= 2) y + 1 else y
+    val d = doy - (153 * mp + 2) / 5 + 1
+    val hh = sod / 3600
+    val mm = (sod % 3600) / 60
+    fun pad(v: Long, w: Int) = v.toString().padStart(w, '0')
+    return "${pad(year, 4)}-${pad(m, 2)}-${pad(d, 2)}T${pad(hh, 2)}-${pad(mm, 2)}-${pad(sod % 60, 2)}Z"
+}
+
+/** 非負除算の床除算（common stdlib の Long 版 floorDiv を使わず自前で持つ: 1970 前 epoch でも安全）。 */
+private fun floorDiv(a: Long, b: Long): Long {
+    var q = a / b
+    if ((a % b != 0L) && ((a < 0) != (b < 0))) q -= 1
+    return q
 }

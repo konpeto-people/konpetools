@@ -148,6 +148,24 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
 - **未署名 kexe では TCC 権限（アクセシビリティ等）は取れない**（bundle ID+署名 ID 紐付け・kb-signing-tcc と同じ壁）。
   AX/ホットキー系の実機検証はターミナル経由許可か、P3 の .app バンドル（`kn-bundle.sh`）でやる
 - BSD socket: macOS は切断先 send で SIGPIPE 死 → `SO_NOSIGPIPE` + `SO_RCVTIMEO` を各 fd に
+- **CoreImage のカテゴリ由来メソッドは top-level extension として出る（P2-A R2・QR SVG 移植 2026-12-26）**:
+  `CIFilter.filterWithName(...)` / `CIContext.createCGImage(...)` は `import platform.CoreImage.CIFilter`
+  だけでは未解決。**`import platform.CoreImage.filterWithName` / `...createCGImage` を個別 import** して
+  拡張関数として呼ぶ（klib の `dump-metadata-signatures` で `pkg/name|Receiver.objc:selector:` 形式なら
+  top-level extension）。`filterWithName:keysAndValues:` 等は CIFilterGenerator/CIPlugIn.Companion の
+  member extension にも現れるが、使う口は package レベルの方
+- **KVC の `setValue:forKey:` は platform klib に生えない**（Foundation/darwin/objectiveC すべて実測ゼロ）。
+  CIFilter への入力は `CIFilter.filterWithName(name, withInputParameters = mapOf<Any?, Any?>(...))` で
+  一度に渡す（CIQRCodeGenerator なら `inputMessage`（NSData）/ `inputCorrectionLevel`）。
+  map の型は `Map<Any?, *>` に合わせて `mapOf<Any?, Any?>` にしないと引数型不一致
+- `NSData.create(bytes = pin.addressOf(0), length = n.convert<ULong>())` は `@OptIn(BetaInteropApi::class)` 必須。
+  戻りは非 null なので elvis 不要。`CGBitmapContextCreate` の `void*` 引数（klib では `CValuesRef<*>?`）には
+  `pin.addressOf(0)` を**そのまま**渡せる（`reinterpret()` は型パラメータ明示でないと推論失敗・不要）
+- `CGRect` は `cValue<CGRect> { origin.x = 0.0; size.width = ... }` と**入れ子フィールドを直接代入**する
+  （`origin = cValue { ... }` は val に代入しようとして失敗する。`CGRectMake` は C マクロで未生成）
+- CIQRCodeGenerator の行列は `CIContext.context()` + `createCGImage(_:fromRect: extent)` +
+  グレースケール `CGBitmapContextCreate`（bitmapInfo=0 = `CGImageAlphaInfo.none`）でピクセル化。
+  extent はモジュール数+2（内蔵 quiet zone）で左下原点 — 剥がし方・y 反転は Swift `PresentationQR.swift` と同じ（kb-presentation §7）
 
 ## 8. AppKit interop について
 

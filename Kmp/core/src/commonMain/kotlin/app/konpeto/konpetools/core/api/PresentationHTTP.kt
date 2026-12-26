@@ -165,13 +165,19 @@ object PresentationHTTP {
         else -> ""
     }
 
-    /** 完結応答の**完全 byte 列**（HEAD ならヘッダだけ）。ヘッダ順は write() と同じ（ファイル冒頭の byte 契約）。 */
-    fun responseBytes(reply: PresentationHTTPReply, method: String): ByteArray {
-        val payload = (reply.body as PresentationReplyBody.Bytes).bytes
+    /**
+     * 完結応答の**完全 byte 列**（HEAD ならヘッダだけ）。ヘッダ順は write() と同じ（ファイル冒頭の byte 契約:
+     * reply.headers → x-robots-tag → connection: close → content-length →（gzip 時のみ）content-encoding）。
+     * [gzipped] は事前圧縮済み本文（Swift `write()` の gzip 相当・渡したときだけ `content-encoding: gzip` を
+     * content-length の**後ろ**に足す）。圧縮可否の判断（accept-encoding・小さくなるか）は呼び出し側。
+     */
+    fun responseBytes(reply: PresentationHTTPReply, method: String, gzipped: ByteArray? = null): ByteArray {
+        val payload = gzipped ?: (reply.body as PresentationReplyBody.Bytes).bytes
         val head = StringBuilder()
         head.append(statusLine(reply.status))
         appendHeaders(head, reply.headers)
         head.append("content-length: ").append(payload.size).append("\r\n")
+        if (gzipped != null) head.append("content-encoding: gzip\r\n")
         head.append("\r\n")
         val headBytes = head.toString().encodeToByteArray()
         return if (method == "HEAD") headBytes else headBytes + payload

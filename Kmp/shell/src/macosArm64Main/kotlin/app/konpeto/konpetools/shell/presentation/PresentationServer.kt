@@ -21,9 +21,13 @@ class PresentationServer(
     val state: PresentationState,
     val port: Int,
     statics: PresentationStaticProvider,
+    /** 投稿レート制限（/分）。Swift は env `RATE_LIMIT_PER_MIN`。shell 側が env から渡す。 */
+    ratePerMin: Int = PresentationApi.RATE_PER_MIN_DEFAULT,
+    /** 字幕レート制限（/分）。Swift は env `SUBTITLE_RATE_PER_MIN`（別バケット）。 */
+    subtitleRatePerMin: Int = PresentationApi.SUBTITLE_RATE_PER_MIN_DEFAULT,
 ) {
     /** ルータ（応答の正）。結線前後どちらでも参照できるが、route はサーバ内からのみ呼ばれる。 */
-    val api = PresentationApi(state, port, statics)
+    val api = PresentationApi(state, port, statics, ratePerMin, subtitleRatePerMin)
 
     private var engine: HttpServerEngine? = null
     private var frameSubscription: (() -> Unit)? = null

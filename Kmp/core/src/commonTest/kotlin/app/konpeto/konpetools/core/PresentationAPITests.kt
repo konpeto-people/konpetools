@@ -95,10 +95,11 @@ class PresentationAPITests {
             req("GET", "/api"),
             req("GET", "/h/XXXXXXXXXXXXXXXXXXXXXX"),             // 形は正しいが未知のトークン
             req("GET", "/api/d/state", headers = displayHeaders + mapOf("x-rt-token" to "WRONGWRONGWRONGWRONG01")),
-            req("POST", "/api/h/topics", headers = hostHeaders, body = "{}"),   // R2 stub
-            req("POST", "/api/p/${LtGoldenTokens.P}/comments", body = "{}"),    // R2 stub
-            req("POST", "/api/m/subtitle", headers = mapOf("x-rt-token" to LtGoldenTokens.M), body = "{}"), // R2 stub
-            req("DELETE", "/api/h/topics/t_a1b2c3d4e5f6", headers = hostHeaders), // R2 stub
+            req("POST", "/api/h/state", headers = hostHeaders, body = "{}"),   // 読み取りルートに POST は無い
+            req("GET", "/api/h/topics", headers = hostHeaders),                // topics に GET は無い
+            req("POST", "/api/p/${LtGoldenTokens.D}/comments", body = "{}"),   // 上映トークンを参加者枠に流用できない
+            req("POST", "/api/m/subtitle", body = "{}"),                       // トークン無し
+            req("DELETE", "/api/d/state", headers = displayHeaders),           // DELETE を受ける上映ルートは無い
             req("GET", "/api/h/state", headers = displayHeaders),               // ロール違いも 404
         )
         for (r in cases) assertEquals(expected, full(r), "${r.method} ${r.path}")
@@ -233,11 +234,19 @@ class PresentationAPITests {
     // MARK: - QR・静的・broadcast 関門
 
     @Test
-    fun qrNotImplementedSameFaceBothRoles() {
-        // body の UTF-8 byte 数 = 10 + 3 + 21 + 2 = 36（「を生成できない」7 字 × 3 byte）
-        val expected = "HTTP/1.1 501 Not Implemented\r\ncontent-type: application/json\r\nx-robots-tag: noindex, nofollow\r\nconnection: close\r\ncontent-length: 36\r\n\r\n{\"error\":\"QR を生成できない\"}"
-        assertEquals(expected, full(req("GET", "/api/d/qr.svg", query = mapOf("t" to LtGoldenTokens.D))))
-        assertEquals(expected, full(req("GET", "/api/h/qr.svg", headers = hostHeaders)))
+    fun qrSvgLiveBothRoles() {
+        // R2 で QR は実装済み（CIQRCodeGenerator・Swift と同じ生成器）。
+        // **SVG の byte 一致は契約しない**（中身の正しさは Vision 復号検査 check-qr-decode / check-api が正）
+        for (r in listOf(
+            req("GET", "/api/d/qr.svg", query = mapOf("t" to LtGoldenTokens.D)),
+            req("GET", "/api/h/qr.svg", headers = hostHeaders),
+        )) {
+            val reply = api.route(r)
+            assertEquals(200, reply.status, r.path)
+            val body = full(r)
+            assertTrue(body.contains("content-type: image/svg+xml"), r.path)
+            assertTrue(body.endsWith("</svg>"), r.path)
+        }
     }
 
     @Test

@@ -44,6 +44,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$KEXE" "$APP/Contents/MacOS/$APP_NAME"
 chmod +x "$APP/Contents/MacOS/$APP_NAME"
 
+# --- 1b) フロント成果物（コミット済み Resources/PresentationWeb・Swift .app と同経路）---
+# 無いと --lt-serve で /p /m /d /h が 501（missingBuild）になる。署名前にコピーすること（A R2 引き継ぎ）
+[ -d "$REPO/Resources/PresentationWeb" ] && ditto "$REPO/Resources/PresentationWeb" "$APP/Contents/Resources/PresentationWeb"
+
 # --- 2) Info.plist（LSUIElement 常駐型。キー構成は本番 Resources/Info.plist 踏襲）---
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
