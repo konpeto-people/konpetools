@@ -95,6 +95,16 @@ object PresentationServe {
         resumePath(args)?.let { resume(state, it, base.url) }
 
         val server = PresentationServer(state, port, BundleWebStaticProvider())
+
+        // 60 秒ごとの autosave（唯一の保存。終了と同じ経路・同じファイル）。
+        // env AUTOSAVE があればそれが絶対（0 で off / <path> で書き先）。
+        // 注意: addTimer はサーバスレッド起動時に確定するため **start() 前**に積むこと
+        // （PresentationServer.addTimer の不変条件。P2 実走スモークでクラッシュ確認済みの再発防止）
+        val autosaveFile = autosavePath()
+        if (autosaveFile != null) {
+            server.addTimer(PresentationDefaults.AUTOSAVE_EVERY_MS) { save(state, autosaveFile) }
+        }
+
         try {
             server.start()
         } catch (e: HttpListenException) {
@@ -103,13 +113,6 @@ object PresentationServe {
         } catch (e: Throwable) {
             err("プレゼンツールサーバ起動失敗: ${e.message ?: e}\n")
             exitProcess(1)
-        }
-
-        // 60 秒ごとの autosave（唯一の保存。終了と同じ経路・同じファイル）。
-        // env AUTOSAVE があればそれが絶対（0 で off / <path> で書き先）
-        val autosaveFile = autosavePath()
-        if (autosaveFile != null) {
-            server.addTimer(PresentationDefaults.AUTOSAVE_EVERY_MS) { save(state, autosaveFile) }
         }
 
         // SIGINT / SIGTERM 受け付け（K/N には DispatchSource が無いので signal() + 輪番起床で拾う）

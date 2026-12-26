@@ -6,6 +6,7 @@
 package app.konpeto.konpetools.shell
 
 import app.konpeto.konpetools.core.api.BatteryDisplay
+import app.konpeto.konpetools.shell.presentation.PresentationServe
 
 /// 起動スモーク（P2 足場）: 3 モジュール（:core :bind :ui）を 1 つの実行ファイルに
 /// 結線して link が通ることを証明する口。`:core` の純関数を実際に呼んで
@@ -13,6 +14,10 @@ import app.konpeto.konpetools.core.api.BatteryDisplay
 /// 持たないため、実 API 参照は各体の P2 ラウンド 1（`bind/system` facade・
 /// `ui/components` 化）が入った時点で結線シームに置き換える。
 fun main(args: Array<String>) {
+    // --lt-serve は GUI と独立のサーバモード（A 結線依頼どおり。exitProcess で終わるため返らない）
+    if ("--lt-serve" in args) {
+        PresentationServe.run(args.toList()) // Nothing を返す（exitProcess で終わる）
+    }
     println("konpe-shell: bootstrap ok")
     // :core 解決の証左 — 純ロジックを shell 側から呼ぶ（本番ではバッテリー表示がここを通る）
     println("konpe-shell: core probe BatteryDisplay.duration(75)=${BatteryDisplay.duration(75)}")
