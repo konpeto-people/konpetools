@@ -136,6 +136,13 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
   `AXIsProcessTrustedWithOptions` に新オプション `kAXTrustedCheckOptionTargetBundleIdentifier`
   （ターゲット bundle ID 単位の信頼確認）。出典: Apple dev news oqng0zjk / Apple forums 860570 /
   recall.ai ブログ（2026-12-13）
+- **K/N 産 .app からの AX「書き込み」が 27.3 実機で動作（2026-12-26・ユーザー確認）**。
+  `KonpeShell.app`（demo ID・ad-hoc）がオーバーライド許可を得た状態で、⌘←→↑/4 隅タイル
+  （`AXUIElementSetAttributeValue` の position/size）が実窓を動かし、履歴窓からの貼り出しで
+  CGEvent ⌘V 自動送出も実動作。**読み取り + TCC 取得に続き書き込み側でも P3 前提が証明**
+  （自己照射 SIGTRAP のため「他アプリの窓だけ操る」実運用設計はそのまま妥当）。
+  ad-hoc 再ビルドは署名 ID が変わりうるので、**実機で許可した binaries は作り直さない**
+  （作り直したら再許可になる。恒久解は本番署名への P3 差し替えまで）
 - `staticCFunction` はコールバック引数の `const void*` が `CPointer<out CPointed>?`（通常関数の out 側は `CValuesRef<*>?`）。
   シグネチャ 1 個のズレは `C function signature element mismatch` で黙殺される。キャプチャ不可 → 状態は file-scope `AtomicInt`
 - pass-by-value C 構造体は `cValue<T> {}`（`EventHotKeyID` 等）。alloc 実体をそのまま渡せない
