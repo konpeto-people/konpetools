@@ -2,6 +2,7 @@
 
 package app.konpeto.konpetools.ui.demo
 
+import app.konpeto.konpetools.core.api.Tile
 import app.konpeto.konpetools.ui.components.HistoryPanel
 import app.konpeto.konpetools.ui.components.KeySymbols
 import app.konpeto.konpetools.ui.components.ArrowKeys
@@ -12,6 +13,7 @@ import app.konpeto.konpetools.ui.components.MenuLiveEntry
 import app.konpeto.konpetools.ui.components.MenuNode
 import app.konpeto.konpetools.ui.components.MenuSubmenu
 import app.konpeto.konpetools.ui.components.SettingsFormWindow
+import app.konpeto.konpetools.ui.components.TileIcons
 import app.konpeto.konpetools.ui.components.StatusItemHost
 import platform.AppKit.*
 import platform.Foundation.NSBundle
@@ -76,6 +78,10 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
     /// `--selftest` / `--gui-selftest` の menucheck がトグルして検査する。
     internal var demoBatteryVisible: Boolean = true
 
+    /// P2-V デモ状態: クリック口付きライブ行（permission-demo）の直近値。
+    /// onClick で反転する（menuV 検査が「発火→反転→再評価でタイトル変化」を検証）。
+    internal var demoPermissionGranted: Boolean = false
+
     /// 起動完了。単一インスタンスガード → ステータスメニュー → 監視 → 検証用終了フック。
     override fun applicationDidFinishLaunching(notification: NSNotification) {
         val bundleId = NSBundle.mainBundle.bundleIdentifier
@@ -116,7 +122,7 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             DemoLog.line(
                 "gui-selftest: settingsVisible=${settingsWindow.isVisible()} " +
                     "historyVisible=${historyWindow.isVisible()} " +
-                    "（設定窓=タブ2+GridView4行 / 履歴窓=テーブル5行）",
+                    "（設定窓=タブ5・履歴窓=テーブル5行）",
             )
             // ラウンド 2/3 指摘の機械検査: フォームが tab view 内に収まっているか +
             // tabView がタイトルバー下に余白を持って収まるか + 録音ボタンの表示（⌥⌘U）が
@@ -207,6 +213,11 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             // 組めるので検査本体は構造検証。**⌘← のグリフ描画とアイコン実表示は実機目視**。
             val menuR7Ok = checkMenuR7(this)
             DemoLog.line("gui-selftest menuR7: => ${if (menuR7Ok) "PASS" else "FAIL"}")
+            // P2-V 検査: 自作アイコン（tileIcon/battery）構造 + KVC visible 焼込み read-back +
+            // クリック口付きライブ行。headless と同一関数（checkMenuV）。
+            // **画像の実描画（メニューでの見え）は実機目視**・自己宣言は構造と値の到達まで。
+            val menuVOk = checkMenuV(this)
+            DemoLog.line("gui-selftest menuV: => ${if (menuVOk) "PASS" else "FAIL"}")
         }
     }
 
@@ -271,26 +282,30 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
                 },
             ),
             // R7 デモ: タイル風 submenu（Swift の「その他…」タイル submenu 相当の部品形の実演）。
-            // SF Symbol アイコン + 矢印 keyEquivalent（ArrowKeys）— 実結線では onClick の位置に
-            // tiling.applyTile(id) が来る（司会結線例は P1-REPORT §16）。
+            // P2-V でアイコンを SF Symbol → **自作 tileIcon（画像口）**へ更新
+            // （Swift makeTileItem の `item.image = tileIcon(...)` と同じ口・visible 焼込み込み）。
+            // 実結線では onClick の位置に tiling.applyTile(id) が来る（司会結線例は P1-REPORT §16）。
             MenuSubmenu(
                 title = "タイルデモ…",
                 symbolName = "square.split.2x1",
                 items = listOf(
                     MenuEntry(
-                        title = "左半分", id = "tile-demo-left", symbolName = "rectangle.lefthalf.inset.filled",
+                        title = "左半分", id = "tile-demo-left",
+                        image = TileIcons.tileIcon(Tile.LEFT_HALF),
                         keyEquivalent = ArrowKeys.LEFT,
                         keyEquivalentModifierMask = NSEventModifierFlagCommand,
                         onClick = { tileDemoApplied = "left" },
                     ),
                     MenuEntry(
-                        title = "右半分", id = "tile-demo-right", symbolName = "rectangle.righthalf.inset.filled",
+                        title = "右半分", id = "tile-demo-right",
+                        image = TileIcons.tileIcon(Tile.RIGHT_HALF),
                         keyEquivalent = ArrowKeys.RIGHT,
                         keyEquivalentModifierMask = NSEventModifierFlagCommand,
                         onClick = { tileDemoApplied = "right" },
                     ),
                     MenuEntry(
-                        title = "最大化", id = "tile-demo-max", symbolName = "rectangle.fill",
+                        title = "最大化", id = "tile-demo-max",
+                        image = TileIcons.tileIcon(Tile.MAXIMIZED),
                         keyEquivalent = ArrowKeys.UP, // R8: ↑=F700 の item 実値検証も兼ねる
                         keyEquivalentModifierMask = NSEventModifierFlagCommand,
                         onClick = { tileDemoApplied = "max" },
@@ -304,6 +319,21 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             MenuLiveEntry(
                 id = "battery-demo",
                 titleProvider = { if (demoBatteryVisible) "バッテリー 87%（デモ）" else "" },
+            ),
+            // P2-V デモ: クリック口付きライブ行（司会結線要件・Swift の
+            // 「貼付権限: 許可済/未許可（クリックで設定）」行のデモ相当。
+            // タイトル再評価と action 発火の両立を menuV 検査が検証する）。
+            MenuLiveEntry(
+                id = "permission-demo",
+                titleProvider = {
+                    if (demoPermissionGranted) "貼付権限: 許可済" else "貼付権限: 未許可（クリックで設定）"
+                },
+                onClick = {
+                    demoPermissionGranted = !demoPermissionGranted
+                    DemoLog.line(
+                        "menu action: permission-demo → granted=$demoPermissionGranted（実結線ではシステム設定誘導）",
+                    )
+                },
             ),
             MenuDivider,
             // 終了: terminate: 直結（情報タブのボタンが selector 直結経路を維持している）。

@@ -34,18 +34,33 @@ sealed interface MenuNode
 /// 実行項目 1 本。`keyEquivalent` / `keyEquivalentModifierMask` は AppKit 準拠の生値
 /// （ローカルショートカット = アプリ前面時のみ有効。グローバルは shell/system/B の領域）。
 /// ファンクションキー文字（矢印など）の表記は [ArrowKeys] を使う（R7 対応・検証済み）。
+///
+/// 呼び出し形は 2 種とも通る（実結線で両方が書かれているため・両対応）:
+/// - 第 3 位置引数形（R1 契約）: `MenuEntry(title, id, { item -> ... }, keyEquivalent = ...)`
+/// - 末尾ラムダ形（Kotlin 慣用）: `MenuEntry(title, id, keyEquivalent = ...) { item -> ... }`
+///   （Kotlin の末尾ラムダは「最後の仮引数が関数型」でのみ書けるため、末尾に
+///   [onClickTrailing] を置いている。実効ハンドラは [effectiveOnClick]）
 class MenuEntry(
     val title: String,
     val id: String,
-    val onClick: (NSMenuItem) -> Unit,
+    val onClick: (NSMenuItem) -> Unit = {},
     val keyEquivalent: String = "",
     val keyEquivalentModifierMask: ULong = 0uL,
     /// SF Symbol アイコン（任意・R7）。指定時は template 画像として載る
-    /// （メニューハイライトで自動反転）。**macOS 27 では AppKit がメニュー画像を既定で
-    /// 隠し、宣言口（preferredImageVisibility）は本 K/N 環境から結線不能**のため
-    /// 描画されない（[MenuIconCapabilities] 参照・P1-REPORT §16 の実測記録）。
+    /// （メニューハイライトで自動反転）。macOS 27 の既定画像抑制には
+    /// [MenuImageVisibility]（runtime setter 焼込み）で対抗する（P2-V・§17）。
     val symbolName: String? = null,
-) : MenuNode
+    /// 自作 template 画像（P2-V・Swift `makeTileItem` の `item.image = tileIcon(...)` 相当）。
+    /// [TileIcons] の間取りミニ図や [BatteryIcon] を想定。載せる際に
+    /// `preferredImageVisibility = .visible` を runtime で焼込む
+    /// （成否は [MenuImageVisibility] の read-back 検証で正直に判定）。
+    val image: NSImage? = null,
+    /// 末尾ラムダ形の受け口（上の KDoc 参照）。指定時は [onClick] より優先。
+    val onClickTrailing: ((NSMenuItem) -> Unit)? = null,
+) : MenuNode {
+    /// 実効ハンドラ（末尾形が渡っていればそれを、無ければ第 3 位置引数形を使う）。
+    internal val effectiveOnClick: (NSMenuItem) -> Unit get() = onClickTrailing ?: onClick
+}
 
 /// 区切り線。
 object MenuDivider : MenuNode
@@ -55,17 +70,30 @@ object MenuDivider : MenuNode
 class MenuSubmenu(
     val title: String,
     val symbolName: String? = null,
+    /// 自作 template 画像（P2-V・[MenuEntry.image] と同じ口。親項目に載る）。
+    val image: NSImage? = null,
     val items: List<MenuNode>,
 ) : MenuNode
 
-/// ライブ情報行（action なし・タイトルは `menuNeedsUpdate` 直前に再評価）。
+/// ライブ情報行（タイトルは `menuNeedsUpdate` 直前に再評価）。
+/// 呼び出し形は [MenuEntry] と同じ理由で 2 種対応:
+/// - `MenuLiveEntry(id = ..., titleProvider = { ... })`（R7 契約）
+/// - 末尾ラムダ形 `MenuLiveEntry("id") { title }`（司会 style・末尾=タイトル供給）
 class MenuLiveEntry(
     val id: String,
-    /// 表示文字列供給。**null または空文字列ならそのライブ行は非表示**（hidden）
-    /// （Swift BatteryModule の `visible=false` で行ごと消す挙動に寄せた・R7）。
-    /// 再評価は rebuild 時と `menuNeedsUpdate`（メニューを開く直前）に行われる。
-    val titleProvider: () -> String?,
-) : MenuNode
+    val titleProvider: () -> String? = { null },
+    /// クリック口（P2-V・司会結線要件）。既定 null = 従来どおり action なしで
+    /// AppKit が自動 disabled にする情報専用行。非 null のときは action が付き、
+    /// **タイトル再評価（menuNeedsUpdate）と action 発火が両立**する（再評価は
+    /// title/hidden しか触らず action/target を保持するため・Swift の
+    /// 「貼付権限: …（クリックで設定）」行的な使い方）。
+    val onClick: ((NSMenuItem) -> Unit)? = null,
+    /// タイトル供給の末尾ラムダ形受け口。指定時は [titleProvider] より優先。
+    val titleProviderTrailing: (() -> String?)? = null,
+) : MenuNode {
+    /// 実効タイトル供給（末尾形優先）。
+    internal val effectiveProvider: () -> String? get() = titleProviderTrailing ?: titleProvider
+}
 
 /// メニューの `keyEquivalent` に載せるファンクションキー文字（R7・マッピング訂正 R8）。
 /// AppKit はメニューのキー表記を私的領域（U+F700 台）の文字で受け取り、描画時に
@@ -91,45 +119,41 @@ object ArrowKeys {
 }
 
 /// SF Symbol を menu 項目の template アイコンとして載せる（R7・MenuEntry/MenuSubmenu 共用）。
-///
-/// **macOS 27 の落とし穴（Swift kb-menu-icons 実測・2026-12-19）**: 27 では AppKit が
-/// メニュー項目画像を既定で隠す。`preferredImageVisibility = .visible`（NSInteger 引数の
-/// setter `setPreferredImageVisibility:`・`v@:q`）の宣言が必要だが、**本 K/N 2.4.21 環境では
-/// 結線不能**と R7 で実測確定した（詳細 P1-REPORT §16。全経路の実測記録）:
-/// - platform klib はプロパティを未導出（klib の SDK が古い）
-/// - KVC `setValue:forKey:` も未導出（`NSKeyValueCoding` 系は klib に一切無い）
-/// - C 関数 pointer を Kotlin から呼べない（`staticCFunction` 結果の直接 call / `.invoke`
-///   不可・`objc_msgSend` は変引数マッピング皆無で NSInteger を載せられない）
-/// - NSInvocation 口は発火まで組めるが、**NSInteger 引数を native memory に書けない**
-///   （`LongVar` の `.value` 代入は未導出形・`writeBits` intrinsic は全定数引数でも
-///   codegen assertion でリンク失敗）
-/// → `image` 代入自体は残す（macOS 26 以前では表示される・klib が口を持ち次第有効になる
-/// 前方互換コード）。27 では AppKit が隠すため [MenuIconCapabilities] によりcaller が
-/// 「アイコンが見える OS か」を判定できる。
+/// 載せたら必ず [MenuImageVisibility] で可視宣言も行う（下の [applyImageIcon] 経由）。
 private fun applySymbolIcon(item: NSMenuItem, symbolName: String) {
     item.image = NSImage.imageWithSystemSymbolName(symbolName, accessibilityDescription = item.title)
     item.image?.template = true // ハイライト（青背景）で自動反転（Swift template 画像と同じ）
+    MenuImageVisibility.applyVisible(item)
 }
 
-/// メニューアイコン可視性の runtime 能力（R7・正直判定）。
+/// 自作 template 画像を menu 項目に載せる（P2-V・Swift `makeTileItem` の
+/// `item.image = tileIcon(...)` + `preferredImageVisibility = .visible` 相当）。
 ///
-/// macOS 27 では AppKit がメニュー項目画像を既定で隠し、`preferredImageVisibility` を
-/// K/N から宣言できない（上の `applySymbolIcon` の実測記録参照）。よって
-/// **27 以降では `symbolName` を載せてもアイコンは描画されない**（画像代入自体は行うので、
-/// OS が方針を変えたり klib が口を持ち次第、そのまま表示される）。
-/// 「アイコン無しでも成立するタイトル」で UI を組むこと（Swift 側のタイル図柄は
-/// 元々 `tileDiagram` 自作描画であり SF Symbol 依存ではない・AppDelegate 283-304 参照）。
+/// **macOS 27 の落とし穴と对策の歴史（正直記録・P1-REPORT §16 → §17）**:
+/// 27 では AppKit がメニュー項目画像を既定で隠す。宣言には NSInteger 引数の setter
+/// `setPreferredImageVisibility:`（`v@:q`）が必要で、platform klib はこれを未導出
+/// （R7 実測・不変）。R7 で「結線不能」とした NSInvocation のプリミティブ引数書き込みは、
+/// **`kotlinx.cinterop.value` import 漏れが原因の誤診**だった（P2-V で訂正・実測）。
+/// [MenuImageVisibility] が NSInvocation で直接発火し、KVC `valueForKey:` で読み戻す。
+/// 成否・実描画は `menuV` 検査と実機目視で判定する（自己宣言は「値が届いた」まで）。
+private fun applyImageIcon(item: NSMenuItem, image: NSImage) {
+    image.template = true // メニューハイライトで自動反転（Swift tileDiagram/battery と同じ）
+    item.image = image
+    MenuImageVisibility.applyVisible(item)
+}
+
+/// メニューアイコン可視性の runtime 能力（R7 導入・P2-V で更新）。
+///
+/// macOS 27 では AppKit がメニュー項目画像を既定で隠す。klib は宣言口を未導出だが、
+/// [MenuImageVisibility]（NSInvocation + KVC）が runtime 経由で `visible` を焼込める
+/// （P2-V・成否は read-back 検査で正直判定）。26 以前は隠されないので焼込み不要。
 object MenuIconCapabilities {
     /// 実 OS が `preferredImageVisibility` setter を持つか（= 隠し方針の新 OS か）。
-    /// true のとき本環境ではアイコンは描画されない（宣言口が無い）。
-    val osHidesMenuImages: Boolean get() = menuImageVisibilitySetterExists
+    val osHidesMenuImages: Boolean get() = MenuImageVisibility.supported
 
-    /// true なら `symbolName` のアイコンが実際に見える見込み（macOS 26 以前）。
-    val iconsVisible: Boolean get() = !menuImageVisibilitySetterExists
-
-    private val menuImageVisibilitySetterExists: Boolean by lazy {
-        NSMenuItem().respondsToSelector(sel_registerName("setPreferredImageVisibility:"))
-    }
+    /// true なら画像項目が「隠されない OS」で見える（macOS 26 以前）。27 以降は
+    /// [MenuImageVisibility] の runtime 焼込みに依存する（read-back で検証可能）。
+    val iconsVisible: Boolean get() = !MenuImageVisibility.supported
 }
 
 /// 宣言（`MenuNode` ツリー）から NSMenu を組み立てるコントローラ。
@@ -165,9 +189,9 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
             is MenuEntry -> {
                 // selector は項目ごと一意（同一 name 再登録はハンドラ表の差し替えで冪等）。
                 selectorSeq += 1
-                val entry = node
+                val handler = node.effectiveOnClick // 末尾ラムダ形が優先（MenuEntry KDoc 参照）
                 val sel = installTargetAction(this, "konpeMenu$selectorSeq:") { sender ->
-                    (sender as? NSMenuItem)?.let { entry.onClick(it) }
+                    (sender as? NSMenuItem)?.let { handler(it) }
                 }
                 val item = NSMenuItem(title = node.title, action = sel, keyEquivalent = node.keyEquivalent)
                 item.target = this // trampoline → ハンドラ表 → onClick（TargetAction.kt 参照）
@@ -176,6 +200,7 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
                     item.keyEquivalentModifierMask = node.keyEquivalentModifierMask
                 }
                 if (node.symbolName != null) applySymbolIcon(item, node.symbolName)
+                if (node.image != null) applyImageIcon(item, node.image)
                 parent.addItem(item)
                 byId[node.id] = item
             }
@@ -183,6 +208,7 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
             is MenuSubmenu -> {
                 val parentItem = NSMenuItem(title = node.title, action = null, keyEquivalent = "")
                 if (node.symbolName != null) applySymbolIcon(parentItem, node.symbolName)
+                if (node.image != null) applyImageIcon(parentItem, node.image)
                 val submenu = NSMenu(title = node.title)
                 // submenu も同一コントローラが delegate を持つ（ライブ行を submenu に置ける）
                 submenu.delegate = this
@@ -191,12 +217,24 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
                 parent.addItem(parentItem)
             }
             is MenuLiveEntry -> {
-                // action なし = AppKit が自動で disabled にする情報専用行。
+                // action なし = AppKit が自動で disabled にする情報専用行。onClick が
+                // 付いた行は trampoline action を持つ（P2-V・再評価と発火の両立）。
+                // K/N では NSMenuItem.action が val（生成時引数で渡す・実測）。
                 // 初期の表示/非表示も今の provider 値で決めておく（開く前から空なら隠す）。
-                val item = NSMenuItem(title = node.titleProvider() ?: "", action = null, keyEquivalent = "")
+                val onClick = node.onClick
+                var liveSel: SelRef = null
+                if (onClick != null) {
+                    selectorSeq += 1
+                    val entry = onClick
+                    liveSel = installTargetAction(this, "konpeMenuLive$selectorSeq:") { sender ->
+                        (sender as? NSMenuItem)?.let { entry(it) }
+                    }
+                }
+                val item = NSMenuItem(title = node.effectiveProvider() ?: "", action = liveSel, keyEquivalent = "")
                 item.representedObject = node.id
+                if (liveSel != null) item.target = this
                 item.setHidden(item.title.isNullOrEmpty()) // isHidden は getter 名。K/N は setHidden(x)
-                liveEntries += item to node.titleProvider
+                liveEntries += item to node.effectiveProvider
                 parent.addItem(item)
             }
         }

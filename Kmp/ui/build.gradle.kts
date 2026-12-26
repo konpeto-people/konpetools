@@ -15,4 +15,16 @@ kotlin {
             }
         }
     }
+
+    sourceSets {
+        named("macosArm64Main") {
+            dependencies {
+                // P2-V で core 依存を追加（タイル間取り図が core の Tile.unit を単一データ源に
+                // するため）。依存方向は ui → core の一方向のみ（D-7 の境界は維持。core は
+                // OS 非依存のまま）。P1 の「:core 非依存」はデモ足場の制約で、結線本体が
+                // 実データ型を扱う P2 では境界を跨ぐ型が要る。
+                implementation(project(":core"))
+            }
+        }
+    }
 }

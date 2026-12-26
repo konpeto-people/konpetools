@@ -801,3 +801,146 @@ menucheck liveRow 空→hidden=true 非空→表示=true = true
 
 **ユーザー実機確認（1 行）**: メニュー「その他…」で `右半分 ⌘→`・`右上 1/4 ⌃⌘→`・
 （デモの）`最大化 ⌘↑` と**矢印グリフが揃って表示される**こと（F1/F2 表記が消えていれば OK）。
+
+---
+
+## 17. P2-V C ラウンド（2026-12-26・見た目一致: tileIcon 移植 / KVC visible / 設定窓 5 タブ / BatteryIcon / ライブ行 onClick）
+
+対象: Swift 旧アプリとの見た目一致（`doc/plan-kmp-visual-parity.md` の V1〜V5）。
+新規 `TileIcons.kt` / `BatteryIcon.kt` / `MenuImageVisibility.kt`、更新 `MenuKit.kt` /
+`SettingsFormWindow.kt` / `KeyRecorder` 照合 / demo 3 点 / `shell/uimods/SettingsModule.kt`。
+`:ui` に core 依存を追加（tileIcon が core `Tile.unit` を単一データ源にするため。
+方向は ui → core の一方向・D-7 境界は不変）。
+
+### 17-1. KVC visible 焼込み — **§16「結線不能」の訂正（本ラウンド最大の発見）**
+
+§16 で「NSInvocation の NSInteger 引数を native memory に書けない」としたのは
+**`kotlinx.cinterop.value`（Var の `.value` 演算子）の import 漏れが原因の誤診**だった。
+import 込みなら `LongVar.value = 1L` → `inv.setArgument(arg.ptr, 2L)` → `invoke()` が
+compile/link/発火まで通る。**`setPreferredImageVisibility:`(1) を K/N から直接発火でき、
+KVC `valueForKey:` での読み戻しも 1 を返す**（selftest 実測）:
+
+```
+menuV kvc supported=true readBack=1(期待1・setter無しOSはn/a) item画像=true = true
+```
+
+- 読み戻しは `performSelector(valueForKey:)` の**object 返り**限定（void 返りを performSelector
+  すると ARC が id と誤読して SIGSEGV — §5-3 の教訓のまま。書き込み側は NSInvocation 一択）
+- `NSNumber` ファクトリ（numberWithInt 等）は本 klib で未導出。プリミティブ direct 形で
+  足りるため不要。object スロットへの Kotlin 値 auto-boxing は保証を確認できないので、
+  保険として作っていた KVC 書き込み経路（applyViaKvc）は**削除**した（危険経路を残さない）
+- `MenuIconCapabilities` は判定口として維持（`supported=true` = 画像隠し OS）
+
+### 17-2. TileIcons（Swift AppDelegate 246-353 の移植）
+
+数値 1:1（22×15・枠 lw1.3 alpha0.8・field inset2.2・gap1.3・活性0.95/非活性0.28・
+格子=半分2列/4隅2×2/最大化1×1/1・2/3系3列）。塗るセルは core `Tile.unit` から算出
+（unit 表の二重管理なし）。
+
+- **落とし穴**: `-initWithSize:flipped:drawingHandler:` は constructor 未導出
+  （候補に出るのは `NSImage(size)` / `NSImage(cgImage,size)` 等のみ・司会ビルドでも赤確認）。
+  **クラスファクトリ `NSImage.imageWithSize(size, flipped, drawingHandler)` が導出**されて
+  いてこれが通る（selector `+imageWithSize:flipped:drawingHandler:` は klib 実測済）。
+  lockFocus bitmap 版も compile は通る（フォールバックとして記録。Swift コメント
+  「bitmap/drawingHandler とも実機表示確認済」に対応）
+- drawingHandler 版は**生成時に描画しない**ので headless（`--selftest`）でも安全に生成できる
+- 実ピクセルの見えは実機目視（自己宣言は構造まで）:
+
+```
+menuV tileIcon 22x15=22.0x15.0 template=true 格子(半分2/隅2x2/max1x1/2of3=3col)=true = true
+```
+
+### 17-3. BatteryIcon（BatteryCenter 349-417 の移植・純関数）
+
+`BatteryIcon.icon(percent, isCharging)` — 34(+10)×20・+極/薄塗りバー(0.45)/枠(0.6 lw1.4)/
+数字素描き（「100」のみ 10pt）まで数値 1:1。⚡ は `bolt.fill` を
+`drawInRect(rect, fromRect, operation, fraction 0.85)` の**全形**で描画。
+
+- 列挙子導出形の实测（`NS_OPTIONS` vs `NS_ENUM` で形が違う）:
+  - `NS_OPTIONS` 系（compositing）= **`型名.定数名` コンパニオンメンバ形**
+    （`NSCompositingOperation.NSCompositingOperationSourceOver`）。トップレベル名は未解決
+  - `NS_ENUM` 系（`NSScrollerStyleLegacy`・`NSGridCellPlacementLeading`）= トップレベル定数。
+    ただし `NSGridCellPlacement` に X/Y サフィックスは無い（行中央は `NSGridCellPlacementCenter`）
+- `%` 数字描画: NSString の drawing は `platform.AppKit` の**トップレベル extension**
+  （`sizeWithAttributes` / `drawAtPoint(_:withAttributes:)`）で compile 可
+- 微差（正直記録）: `systemFont(ofSize:weight:.bold)` は未導出 → `boldSystemFontOfSize` 使用
+- 装配（ステータスアイテム反映・percent 供給）は B/司会。`BatteryIcon` 自体は入力のみの純関数
+
+```
+menuV batteryIcon 充電=44.0x20.0(期待44x20) 非充電=34.0x20.0(期待34x20) template=true/true = true
+```
+
+### 17-4. 設定窓 5 タブ化（Swift SettingsWindow.swift の正に一致）
+
+タブ順/文言/行構成/サイズを正に合わせた: 「クリップボード履歴 / タイルショートカット /
+メニューバー表示 / プレゼンツール / ヘルプ」・窓 580×550・tabView 540×470・
+**statusLabel はタブ共通の最下行**（window 直下 frame・Swift の stack 最下を frame 写し）。
+タイル tab は 4 列表組み（アイコン+ラベル+録音+既定/解除・列幅 115/105/76）+
+legacy スクロールバー常時 + ドラッグ復元チェック。履歴 tab の「既定に戻す」ボタンは
+**正に無いので廃止**（`resetShortcut()` 口自体は互換維持）。
+recorder は**窓レベル単一スロット**（Swift の static recording 相当。`beginRecording` が
+旧録音を止めてから新録音）。録音失敗ロールバック（commit が false を返す契約）と
+状態行文言も正の 1:1。`SettingsFormTarget` の追加口（タイル/バッテリー/プレゼン/ヘルプ）は
+**既定実装付き**なので ShellApplication の `by settingsModule` 委譲は無変換で通る。
+
+実測（`--gui-selftest`・前回までの検査すべて維持）:
+
+```
+gui-selftest: settingsVisible=true historyVisible=true （設定窓=タブ5・履歴窓=テーブル5行）
+gui-selftest layout: ... formInsideTab=true tabClip=false tab上余白=16px
+  tabViewFrame y=64 h=470 contentH=550 tabs=5 録音ボタン='⌥⌘U' cps=[2325 2318 55] 表示不変=true
+```
+
+K/N 制約（実測・正との差分として正直記録）:
+- **`NSView.flipped` は final で override 不能**（Swift の `FlippedDocumentView` が作れない）
+  → documentView は非 flipped の NSView + 開くたび `scrollTilingToTop()`（clipView の
+  scrollToPoint + reflectScrolledClipView。`NSScrollView.contentView` は**関数**導出）
+- `NSMenuItem.action` は val（K/N）→ action は生成時引数で渡す
+- `installTargetAction` の lambda 内で `it` は `Any?`（stepper 等は明示 cast）
+- apply ブロック内で `target` プロパティが結線口 `target` を遮蔽する（`this@` 明示が必要）
+
+### 17-5. KeyRecorder 照合（変更なしで一致が確認できた項目）
+
+`ShortcutRecorder.swift` と突き合わせ: プレースホルダ「ショートカットを記録」/ 録音中
+「キーを押してください…（Esc で中止）」/ Esc=onCancel（onChange を通さない）/ 修飾単体・
+⌥⌃⌘ なしは採らない / 表示は ⌃⌥⇧⌘ 順 + キー記号（F700 台→グリフ変換表済み）。
+未結線の注記: Swift は録音中に `HotKeyCenter.suspendAll()` でグローバルホットキーを退避する —
+本 K/N 結線では B の facade が無く**退避なし**（録音中に ⌘← 等を押すと発火側の挙動は
+facade 結線まで実機依存・§17-7 の facade 待ちに含まれる）。
+
+### 17-6. MenuLiveEntry.onClick（司会結線要件）+ 呼び出し形両対応
+
+`MenuLiveEntry(id, titleProvider, onClick=null)` — onClick 付き行は trampoline action を持ち、
+`menuNeedsUpdate` の再評価（title/hidden のみ更新）と**発火が両立**する。検査:
+
+```
+menuV liveClick action付与=true 発火→反転=true 再評価タイトル'許可済'=true 原状復帰=true = true
+```
+
+司会が ShellApplication（WIP）で `MenuEntry(title, id) { ... }` / `MenuLiveEntry(id) { title }` の
+**末尾ラムダ形**で書いていた（Kotlin は末尾仮引数が関数型のときだけ書ける）。ShellApplication は
+触れない方針のため、こちらに末尾形の受け口（`onClickTrailing` / `titleProviderTrailing`・
+指定時優先）を追加して両形 compile とした（第 3 位置引数形=R1 契約もそのまま通る）。
+
+### 17-7. 未達・負債（正直記録）
+
+1. **タイル/履歴のグローバルホットキー再登録**は B の HotKeyCenter facade 未結線。
+   録音→保存（AppSettings per-id ユーザー上書き）と行表示反映まで。実発火は B 側の再読取待ち
+2. `settingsModuleSelfTest()` は拡張済み（タイル per-id 往復/解除/プレゼン/フラグ 13 検査）だが、
+   **Main.kt（司会）に呼び出し口が無い**ため本ラウンドでは未実行（`:shell:build` 緑=型チェックまで）
+3. ヘルプ行は「設定から言える行」の暫定版（司会 helpLinesProvider 差し替え前提）
+4. タイルキー表のラベル/既定表示は SettingsModule 内蔵ミラー（実データ源は B の TilingModule）。
+   **`tilingRowsOverride` 注入口**を用意して重複を局所化済み（司会が結線すれば解消）
+5. autostart 失敗時の「チェック押し戻し+エラー文言」は facade が Unit のため未実装
+6. 画像の実ピクセル（tileIcon/battery のメニュー表示・5 タブの目視外観）は**実機確認待ち**
+
+### 17-8. 検証連鎖（本ラウンド実測）
+
+`:ui:build` 緑（BUILD SUCCESSFUL 2m3s・`:shell:build` 同時緑）→ `--selftest` PASS(exit 0・
+menuV 4 項 + 既存全検査) → `scripts/kn-bundle.sh Debug adhoc` → `--gui-selftest`
+（overlay/choose/search/cellEmphasis/resignKey/menuR7 維持 + **menuV PASS**・tabs=5 実測）→
+`touch /tmp/konpe-ui-demo-quit` → pgrep 消滅（終了クリーン）→ `:shell:build` 緑維持。
+
+**ユーザー実機確認（4 行）**: ①メニューのタイル項目に間取りミニ図が出る（KVC visible 効果）
+②バッテリー項目の数字入りアイコン（充電中 ⚡ 込み）③設定窓 5 タブのレイアウト（タイル tab
+スクロール上詰め含む）④「贴付権限」相当のライブ行がクリックで動くこと。

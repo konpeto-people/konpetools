@@ -2,19 +2,24 @@
 
 package app.konpeto.konpetools.ui.demo
 
+import app.konpeto.konpetools.core.api.Tile
 import app.konpeto.konpetools.ui.components.ArrowKeys
+import app.konpeto.konpetools.ui.components.BatteryIcon
 import app.konpeto.konpetools.ui.components.HistoryPanel
 import app.konpeto.konpetools.ui.components.KeyRecorder
 import app.konpeto.konpetools.ui.components.KeySymbols
 import app.konpeto.konpetools.ui.components.MenuController
+import app.konpeto.konpetools.ui.components.MenuImageVisibility
 import app.konpeto.konpetools.ui.components.SettingsFormWindow
 import app.konpeto.konpetools.ui.components.TERMINATE_SEL
+import app.konpeto.konpetools.ui.components.TileIcons
 import app.konpeto.konpetools.ui.components.installTargetAction
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.plus
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.value
 import platform.AppKit.*
 import platform.Foundation.NSStringFromSelector
@@ -142,6 +147,12 @@ internal fun runSelfTest(): Boolean {
     val menuOk = checkMenuR7(delegate)
     ok = ok && menuOk
 
+    // 8) P2-V 検査: 自作アイコン（tileIcon/battery）/ KVC visible 焼込み read-back /
+    //    クリック口付きライブ行。headless で生成できる形に留める（drawingHandler 版は
+    //    生成時に描画しない）。*実際の見え* は gui-selftest + 実機目視（自己宣言範囲は正直記録）
+    val menuVOk = checkMenuV(delegate)
+    ok = ok && menuVOk
+
     DemoLog.line("selftest: ${if (ok) "PASS" else "FAIL"}")
     return ok
 }
@@ -219,6 +230,94 @@ internal fun checkMenuR7(delegate: DemoDelegate): Boolean {
     val liveOk = ctrl != null && batt != null && hiddenEmpty && shownAgain
     DemoLog.line("menucheck liveRow 空→hidden=$hiddenEmpty 非空→表示=$shownAgain = $liveOk")
     ok = ok && liveOk
+    return ok
+}
+
+/// P2-V メニュー/アイコン検査（headless と `--gui-selftest` で共用）。3 項:
+/// a) **自作アイコン生成**: [TileIcons]/[BatteryIcon] は lazy drawingHandler 版なので
+///    描画コンテキスト無しで生成できる。非 null・template・キャンバスサイズ（22×15 /
+///    34(+10)×20）と格子割り対応（半分2列・4隅2×2・最大化1×1・2/3 系3列）を検証。
+///    **実ピクセルの見えは実機目視**（headless では rasterize しない）。
+/// b) **KVC visible 焼込み read-back**: image 口経由で `preferredImageVisibility=1` が
+///    NSMenuItem に届いているか（NSInvocation 発火 → KVC `valueForKey:` 読み戻し）。
+///    setter を持たない旧 OS では焼込み不要なので n/a=true（正直ログに分岐を出す）。
+/// c) **クリック口付きライブ行**: `action 発火 → Kotlin コールバック到達 → 状態反転 →
+///    menuNeedsUpdate 再評価でタイトル追従`（司会結線要件・貼付権限行相当）。
+internal fun checkMenuV(delegate: DemoDelegate): Boolean {
+    val menu = delegate.buildStatusMenu()
+    var ok = true
+
+    // a) 自作アイコン構造（生成だけ・描画は lazy）
+    val tile = TileIcons.tileIcon(Tile.LEFT_TWO_THIRDS)
+    val tSize = tile.size.useContents { Pair(width, height) }
+    val gridOk = TileIcons.tileGrid(Tile.LEFT_HALF) == (2 to 1) &&
+        TileIcons.tileGrid(Tile.TOP_LEFT) == (2 to 2) &&
+        TileIcons.tileGrid(Tile.MAXIMIZED) == (1 to 1) &&
+        TileIcons.tileGrid(Tile.LEFT_TWO_THIRDS) == (3 to 1)
+    val tileOk = tile.template && tSize.first == TileIcons.WIDTH && tSize.second == TileIcons.HEIGHT && gridOk
+    DemoLog.line(
+        "menuV tileIcon 22x15=${tSize.first}x${tSize.second} template=${tile.template} " +
+            "格子(半分2/隅2x2/max1x1/2of3=3col)=$gridOk = $tileOk",
+    )
+    ok = ok && tileOk
+
+    val battCharging = BatteryIcon.icon(87, isCharging = true)
+    val cSize = battCharging.size.useContents { Pair(width, height) }
+    val battIdle = BatteryIcon.icon(null, isCharging = false)
+    val iSize = battIdle.size.useContents { Pair(width, height) }
+    val battOk = battCharging.template && battIdle.template &&
+        cSize == Pair(BatteryIcon.BASE_WIDTH + BatteryIcon.BOLT_ZONE, BatteryIcon.HEIGHT) &&
+        iSize == Pair(BatteryIcon.BASE_WIDTH, BatteryIcon.HEIGHT)
+    DemoLog.line(
+        "menuV batteryIcon 充電=${cSize.first}x${cSize.second}(期待44x20) 非充電=${iSize.first}x${iSize.second}(期待34x20) " +
+            "template=${battCharging.template}/${battIdle.template} = $battOk",
+    )
+    ok = ok && battOk
+
+    // b) KVC visible 焼込み read-back（image 口で組み立てた項目・「タイルデモ…」子）
+    var tileChild: NSMenuItem? = null
+    for (i in 0L until menu.numberOfItems) {
+        val sub = menu.itemAtIndex(i)?.submenu ?: continue
+        for (j in 0L until sub.numberOfItems) {
+            val it = sub.itemAtIndex(j) ?: continue
+            if ((it.representedObject as? String) == "tile-demo-left") tileChild = it
+        }
+    }
+    val supported = MenuImageVisibility.supported
+    val readBack = tileChild?.let { MenuImageVisibility.readBack(it) }
+    val kvcOk = (supported && tileChild != null && readBack == 1L) || (!supported && tileChild != null)
+    DemoLog.line(
+        "menuV kvc supported=$supported readBack=$readBack(期待1・setter無しOSはn/a) " +
+            "item画像=${tileChild?.image != null} = $kvcOk",
+    )
+    ok = ok && kvcOk
+
+    // c) クリック口付きライブ行: 発火 → 反転 → 再評価タイトル追従 → 原状復帰
+    val perm = (0L until menu.numberOfItems).mapNotNull { menu.itemAtIndex(it) }
+        .firstOrNull { (it.representedObject as? String) == "permission-demo" }
+    val hasAction = perm?.action != null
+    val before = delegate.demoPermissionGranted
+    var invoked = false
+    if (perm != null && perm.action != null) {
+        // trampoline は id 返り（@@:@）。performSelector は object 返り前提なので安全
+        //（void 返り performSelector の SIGSEGV 教訓 §5-3 とは別枠・TargetAction 参照）
+        (perm.target as? NSObject)?.performSelector(perm.action!!, withObject = perm)
+        invoked = delegate.demoPermissionGranted != before
+    }
+    (menu.delegate as? MenuController)?.menuNeedsUpdate(menu)
+    val wantText = if (delegate.demoPermissionGranted) "許可済" else "未許可"
+    val titleOk = perm?.title?.contains(wantText) == true
+    // 検査で反転した状態は戻す（デモ初期値への汚染を残さない）
+    if (invoked && perm?.action != null) {
+        (perm.target as? NSObject)?.performSelector(perm.action!!, withObject = perm)
+    }
+    val liveClickOk = perm != null && hasAction && invoked && titleOk &&
+        delegate.demoPermissionGranted == before
+    DemoLog.line(
+        "menuV liveClick action付与=$hasAction 発火→反転=$invoked 再評価タイトル'$wantText'=$titleOk " +
+            "原状復帰=${delegate.demoPermissionGranted == before} = $liveClickOk",
+    )
+    ok = ok && liveClickOk
     return ok
 }
 
