@@ -680,3 +680,83 @@ UpdateModule.kt` のみ（B 領分）。ui の消費者側（uimods / ClipboardM
 **ユーザー実機確認（1 行）**: ⌥⌘V で履歴を開いた状態で**別のアプリやデスクトップを
 クリック**（または別の窓を前面化）→ **履歴窓が自然に消える**こと
 （Esc・再⌥⌘V・行選択で閉じるは従来どおり）。
+
+## 16. P2 ラウンド 7（2026-12-26・メニュー側残件: submenu / 矢印 keyEquivalent / ライブ行 hidden）
+
+### 追加 API（`MenuKit.kt`・後方互換: 既存引数・既存型すべて不変）
+
+- `MenuSubmenu(title:, symbolName: = null, items:)` … サブメニューノード（Swift AppDelegate
+  の「その他…」タイル submenu 相当の入れ子）。submenu 内のライブ行も同一コントローラの
+  `menuNeedsUpdate` で再評価される（submenu にも delegate を張る）。R1 からの `MenuGroup` は
+  デモの全使用箇所を `MenuSubmenu` へ移したので**未使用化したが削除していない**（public 互換）。
+- `MenuEntry(..., symbolName: String? = null)` … SF Symbol を template 画像として載せる。
+- `ArrowKeys.LEFT/UP/RIGHT/DOWN` … ファンクションキー文字定数（U+F702〜F705・`\u` エスケープ
+  構築で mojibake チェーン非依存・§8 と同じ作法）。`keyEquivalent` に載せると AppKit が
+  グリフ（←）＋mask（⌘）で「⌘←」と描画する。
+- `MenuLiveEntry(id:, titleProvider: () -> String?)` … provider が **null/空文字でライブ行
+  ごと hidden**（Swift BatteryModule の `visible=false` 相当）。rebuild 時と `menuNeedsUpdate`
+  （メニュー開直前）に再評価。既存の呼び出し側（ShellApplication の battery 行・返り String）は
+  そのまま互換。
+- `MenuIconCapabilities.osHidesMenuImages / iconsVisible` … 下記 OS 27 問題の正直判定口。
+
+### macOS 27「メニュー画像隠し」— K/N 2.4.21 では結線不能と実測確定（正直記録）
+
+Swift 側の教訓（kb-menu-icons・2026-12-19 実機空白事件）どおり `preferredImageVisibility =
+.visible`（setter `setPreferredImageVisibility:`・encoding `v@:q`・NSMenu.h 実測）を宣言しようと
+し、**全経路が閉じていることを一本ずつ実測した**:
+
+1. platform klib にプロパティ無し（klib の SDK が 27 より古い）→ `item.preferredImageVisibility=` はコンパイル不可
+2. KVC 逃げ: **`setValue:forKey:` が klib に一切無い**（Foundation/darwin klib を IR 文字列で全検索。
+   `NSKeyValueCoding` 系ゼロ・`valueForKey` は observers 系の名残のみ）
+3. runtime trampoline 逃げ: `class_addMethod` で生やした IMP から実 setter を叩く形は、
+   **C 関数 pointer を Kotlin から呼べない**ため IMP 内部で破綻
+   （`staticCFunction` 結果の直接 call も `.invoke` も不可・プローブで全 candidate 不一致を確認。
+   `objc_msgSend` は変引数マッピングが無く 1 個目の変引数位置が SEL 扱いなので NSInteger を載せられない。
+   `class_getMethodImplementation` の返りも呼べない）
+4. NSInvocation 逃げ（ObjC オブジェクトのみで成立する唯一の任意 selector 発火口）:
+   `methodSignatureForSelector`（Any? で返る→キャスト可）・`invocationWithMethodSignature`・
+   `target`/`selector`/`setArgument`/`invoke` までは導出あり。だが **NSInteger 引数を
+   native memory に書けない**:
+   - `LongVar`（kotlinx.cinterop に実在）は `.value` 代入が未導出形（`LongVarOf<Long>` に
+     `value` 無し・`pointed.value` 代入・`place`・pinned `LongArray.addressOf().pointed.value=` すべて不可）
+   - 唯一の直書き口 `kotlinx.cinterop.writeBits` は **intrinsic が codegen で
+     `extractConstUnsignedInt` assertion**（全引数定数の最小プローブでも `link...Executable` が
+     AssertionError で落ちる・K/N 2.4.21 実測。`readBits` も同経路のため不使用）
+   - `memScoped` は block 必須形のみ・`arena{}` ヘルパ無し・`MemScope` に scoped free 口
+     （`destroy`/`clear`）も無い（この stdlib の実測形）
+5. `@ObjCAction` は Kotlin サブクラスにしか生やせず、実 OS の `NSMenuItem` プロパティには
+   届かない（performance メモ: 過去ラウンドで確認ずみ）
+
+→ **結論: この環境では 27 でメニューアイコンを描画する手段が無い**。`image`/`template` の
+代入は残す（macOS 26 以前ではそのまま見える・klib が口を持った瞬間に効く前方互換コード）。
+`MenuIconCapabilities.osHidesMenuImages`（`respondsToSelector("setPreferredImageVisibility:")` の
+lazy 判定）で caller が「アイコンが見えない OS」を判定できる。**タイトル文字だけで成立する
+UI を組むこと**（Swift 側のタイル図柄 `tileIcon` は元々 SF Symbol ではなく `tileDiagram` の
+自作描画。メニュー表示の正はタイトル＋キー表記であり、本ラウンドの自己宣言はそこまで）。
+
+### 検査（新: `menucheck` 3 項・headless `--selftest` と `--gui-selftest` で共用 `checkMenuR7`）
+
+```
+menucheck submenu title='タイルデモ…' items=3(期待3) 親アイコン=true = true
+menucheck arrow keyEquivalent cps=[f702](期待 f702=U+F702 ←) len=1 mask⌘=true 子アイコン=true = true
+menucheck liveRow 空→hidden=true 非空→表示=true = true
+gui-selftest menuR7: => PASS
+```
+
+- submenu: `representedObject` で子を引きにいく構造検査（「その他…」相当の入れ子・items 数・
+  親項目の `image` 代入確認）
+- 矢印: **自己宣言できるのは「U+F702 が生値のまま NSMenuItem に渡っている＋mask=⌘」まで**。
+  「⌘←」グリフ描画とアイコン実表示は AppKit の描画仕事 → 実機目視
+- ライブ行: `demoBatteryVisible=false → menuNeedsUpdate → isHidden=true`、`true → 再評価で
+  復活＋タイトル復元`（メニュー開直前と同一経路）
+
+### 検証連鎖（ラウンド 7）
+
+`:ui:build` 緑 → `--selftest` PASS(exit 0) → bundle → `gui-selftest`:
+overlay / choose / search / cellEmphasis / historyResignKey（既存全検査維持）+ **menuR7 PASS**
+→ sentinel 終了 OK。**`:shell:build 緑**（今ラウンドは B の UpdateModule WIP も通った。
+ui 公開 API 後方互換 = ShellApplication 既存呼び出しそのまま可をビルドで担保）。
+
+**ユーザー実機確認（1 行）**: メニューバーの KD アイコン →「タイルデモ…」に**矢印付きキー表記
+（⌘←・⌘→）が表示される**ことと、「バッテリー 87%（デモ）」行の表示（アイコンは macOS 27 では
+上記のとおり既定で隠れる — 隠れていればむしろ OS 挙動どおり）。

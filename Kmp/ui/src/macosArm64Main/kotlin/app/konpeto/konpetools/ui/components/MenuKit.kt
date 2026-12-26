@@ -9,6 +9,7 @@ import platform.AppKit.NSStatusBar
 import platform.AppKit.NSStatusItem
 import platform.AppKit.NSVariableStatusItemLength
 import platform.darwin.NSObject
+import platform.darwin.sel_registerName
 
 /// ## メニュー出稿の部品（P2・C の shell 結線用 public 面）
 ///
@@ -17,40 +18,115 @@ import platform.darwin.NSObject
 /// メニュー出稿思想: モジュールは項目の宣言だけでメニューに載れる）。
 ///
 /// - `MenuEntry` … 実行項目 1 本。`onClick` がそのまま action（`installTargetAction` 経由）。
-///   `id` は `representedObject` にも載る Dispatch/追跡キー。
+///   `id` は `representedObject` にも載る Dispatch/追跡キー（Swift `makeTileItem` の
+///   representedObject=id → キー表を引いて発火、と同じ口）。
 /// - `MenuDivider` … 区切り線。
-/// - `MenuGroup` … サブメニュー（children を再帰構築）。ラジオ系は `onClick(item)` の
-///   `item.menu` 経由で兄弟の state を切り替える（Swift 側 radioGroup と同じ流儀）。
+/// - `MenuSubmenu` … サブメニュー（items を再帰構築）。Swift AppDelegate の
+///   「その他…」タイル submenu（120-140 行）相当の入れ子を表現できる。
 /// - `MenuLiveEntry` … 情報専用行（action なし = 自動 disabled）。`menuNeedsUpdate` 直前に
-///   `titleProvider` でタイトルだけ更新する（打鍵数・件数などのライブ行）。
+///   `titleProvider` でタイトルと表示/非表示を再評価する（空 → 行ごと隠す・R7）。
+///
+/// 矢印などのファンクションキー文字を `keyEquivalent` に載せられる（[ArrowKeys]）。
 
 /// メニュー項目の宣言ノード。
 sealed interface MenuNode
 
 /// 実行項目 1 本。`keyEquivalent` / `keyEquivalentModifierMask` は AppKit 準拠の生値
 /// （ローカルショートカット = アプリ前面時のみ有効。グローバルは shell/system/B の領域）。
+/// ファンクションキー文字（矢印など）の表記は [ArrowKeys] を使う（R7 対応・検証済み）。
 class MenuEntry(
     val title: String,
     val id: String,
     val onClick: (NSMenuItem) -> Unit,
     val keyEquivalent: String = "",
     val keyEquivalentModifierMask: ULong = 0uL,
+    /// SF Symbol アイコン（任意・R7）。指定時は template 画像として載る
+    /// （メニューハイライトで自動反転）。**macOS 27 では AppKit がメニュー画像を既定で
+    /// 隠し、宣言口（preferredImageVisibility）は本 K/N 環境から結線不能**のため
+    /// 描画されない（[MenuIconCapabilities] 参照・P1-REPORT §16 の実測記録）。
+    val symbolName: String? = null,
 ) : MenuNode
 
 /// 区切り線。
 object MenuDivider : MenuNode
 
-/// サブメニュー。
-class MenuGroup(
+/// サブメニュー（R7・`MenuGroup` の発展としてアイコン対応。入れ子に `MenuSubmenu` を
+/// 置けば多段にもなる）。Swift の「その他…」タイル submenu 相当。
+class MenuSubmenu(
     val title: String,
-    val children: List<MenuNode>,
+    val symbolName: String? = null,
+    val items: List<MenuNode>,
 ) : MenuNode
 
 /// ライブ情報行（action なし・タイトルは `menuNeedsUpdate` 直前に再評価）。
 class MenuLiveEntry(
     val id: String,
-    val titleProvider: () -> String,
+    /// 表示文字列供給。**null または空文字列ならそのライブ行は非表示**（hidden）
+    /// （Swift BatteryModule の `visible=false` で行ごと消す挙動に寄せた・R7）。
+    /// 再評価は rebuild 時と `menuNeedsUpdate`（メニューを開く直前）に行われる。
+    val titleProvider: () -> String?,
 ) : MenuNode
+
+/// メニューの `keyEquivalent` に載せるファンクションキー文字（R7）。
+/// AppKit はメニューのキー表記を私的領域（U+F7xx）の文字で受け取り、描画時に
+/// グリフ（←↑→↓）へ変換する。**表示は AppKit 描画の仕事**なので、文字列としては
+/// 生コードが不変であること selftest（`menucheck`）で検証する（K/N は `\u` エスケープ
+/// 構築で mojibake チェーン非依存・P1 §8 と同じ作法）。
+object ArrowKeys {
+    /// ← （NSLeftArrowFunctionKey = U+F702）。
+    const val LEFT = "\uF702"
+
+    /// ↑ （NSUpArrowFunctionKey = U+F703）。
+    const val UP = "\uF703"
+
+    /// → （NSRightArrowFunctionKey = U+F704）。
+    const val RIGHT = "\uF704"
+
+    /// ↓ （NSDownArrowFunctionKey = U+F705）。
+    const val DOWN = "\uF705"
+}
+
+/// SF Symbol を menu 項目の template アイコンとして載せる（R7・MenuEntry/MenuSubmenu 共用）。
+///
+/// **macOS 27 の落とし穴（Swift kb-menu-icons 実測・2026-12-19）**: 27 では AppKit が
+/// メニュー項目画像を既定で隠す。`preferredImageVisibility = .visible`（NSInteger 引数の
+/// setter `setPreferredImageVisibility:`・`v@:q`）の宣言が必要だが、**本 K/N 2.4.21 環境では
+/// 結線不能**と R7 で実測確定した（詳細 P1-REPORT §16。全経路の実測記録）:
+/// - platform klib はプロパティを未導出（klib の SDK が古い）
+/// - KVC `setValue:forKey:` も未導出（`NSKeyValueCoding` 系は klib に一切無い）
+/// - C 関数 pointer を Kotlin から呼べない（`staticCFunction` 結果の直接 call / `.invoke`
+///   不可・`objc_msgSend` は変引数マッピング皆無で NSInteger を載せられない）
+/// - NSInvocation 口は発火まで組めるが、**NSInteger 引数を native memory に書けない**
+///   （`LongVar` の `.value` 代入は未導出形・`writeBits` intrinsic は全定数引数でも
+///   codegen assertion でリンク失敗）
+/// → `image` 代入自体は残す（macOS 26 以前では表示される・klib が口を持ち次第有効になる
+/// 前方互換コード）。27 では AppKit が隠すため [MenuIconCapabilities] によりcaller が
+/// 「アイコンが見える OS か」を判定できる。
+private fun applySymbolIcon(item: NSMenuItem, symbolName: String) {
+    item.image = NSImage.imageWithSystemSymbolName(symbolName, accessibilityDescription = item.title)
+    item.image?.template = true // ハイライト（青背景）で自動反転（Swift template 画像と同じ）
+}
+
+/// メニューアイコン可視性の runtime 能力（R7・正直判定）。
+///
+/// macOS 27 では AppKit がメニュー項目画像を既定で隠し、`preferredImageVisibility` を
+/// K/N から宣言できない（上の `applySymbolIcon` の実測記録参照）。よって
+/// **27 以降では `symbolName` を載せてもアイコンは描画されない**（画像代入自体は行うので、
+/// OS が方針を変えたり klib が口を持ち次第、そのまま表示される）。
+/// 「アイコン無しでも成立するタイトル」で UI を組むこと（Swift 側のタイル図柄は
+/// 元々 `tileDiagram` 自作描画であり SF Symbol 依存ではない・AppDelegate 283-304 参照）。
+object MenuIconCapabilities {
+    /// 実 OS が `preferredImageVisibility` setter を持つか（= 隠し方針の新 OS か）。
+    /// true のとき本環境ではアイコンは描画されない（宣言口が無い）。
+    val osHidesMenuImages: Boolean get() = menuImageVisibilitySetterExists
+
+    /// true なら `symbolName` のアイコンが実際に見える見込み（macOS 26 以前）。
+    val iconsVisible: Boolean get() = !menuImageVisibilitySetterExists
+
+    private val menuImageVisibilitySetterExists: Boolean by lazy {
+        NSMenuItem().respondsToSelector(sel_registerName("setPreferredImageVisibility:"))
+    }
+}
 
 /// 宣言（`MenuNode` ツリー）から NSMenu を組み立てるコントローラ。
 /// 自分が `NSMenuDelegate` になり、ライブ行の更新を肩代わりする。
@@ -60,7 +136,8 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
     val menu: NSMenu = NSMenu()
 
     /// ライブ行の実体と再評価クロージャ（rebuild のたび作り直し）。
-    private val liveEntries: MutableList<Pair<NSMenuItem, () -> String>> = mutableListOf()
+    /// provider の返りが null/空文字 → 行ごと hidden（[MenuLiveEntry] の KDoc 参照）。
+    private val liveEntries: MutableList<Pair<NSMenuItem, () -> String?>> = mutableListOf()
 
     /// selector 連番（項目ごとに一意な trampoline selector を振る）。
     private var selectorSeq: Int = 0
@@ -94,34 +171,42 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
                 if (node.keyEquivalentModifierMask != 0uL) {
                     item.keyEquivalentModifierMask = node.keyEquivalentModifierMask
                 }
+                if (node.symbolName != null) applySymbolIcon(item, node.symbolName)
                 parent.addItem(item)
                 byId[node.id] = item
             }
             is MenuDivider -> parent.addItem(NSMenuItem.separatorItem())
-            is MenuGroup -> {
+            is MenuSubmenu -> {
                 val parentItem = NSMenuItem(title = node.title, action = null, keyEquivalent = "")
+                if (node.symbolName != null) applySymbolIcon(parentItem, node.symbolName)
                 val submenu = NSMenu(title = node.title)
                 // submenu も同一コントローラが delegate を持つ（ライブ行を submenu に置ける）
                 submenu.delegate = this
-                for (child in node.children) addNode(child, submenu, byId)
+                for (child in node.items) addNode(child, submenu, byId)
                 parentItem.submenu = submenu
                 parent.addItem(parentItem)
             }
             is MenuLiveEntry -> {
                 // action なし = AppKit が自動で disabled にする情報専用行。
-                // ライブ行も id で引ける（byId に入れないと開閉後にタイトル更新できないため不要、
-                // 更新は liveEntries 側で行う）。
-                val item = NSMenuItem(title = node.titleProvider(), action = null, keyEquivalent = "")
+                // 初期の表示/非表示も今の provider 値で決めておく（開く前から空なら隠す）。
+                val item = NSMenuItem(title = node.titleProvider() ?: "", action = null, keyEquivalent = "")
                 item.representedObject = node.id
+                item.setHidden(item.title.isNullOrEmpty()) // isHidden は getter 名。K/N は setHidden(x)
                 liveEntries += item to node.titleProvider
                 parent.addItem(item)
             }
         }
     }
 
-    /// メニューを開く直前: ライブ行のタイトルを再評価して書き換える。
+    /// メニューを開く直前: ライブ行のタイトルを再評価し、null/空文字なら行ごと隠す。
+    /// （Swift BatteryModule の `visible=false` でメニュー行を出さない挙動と同じ・R7。
+    /// 空のときタイトルは空文字を代入する — 次回に非表示→表示へ戻る際の見切れ防止）
     override fun menuNeedsUpdate(menu: NSMenu) {
-        for ((item, provider) in liveEntries) item.title = provider()
+        for ((item, provider) in liveEntries) {
+            val text = provider()
+            item.title = text ?: ""
+            item.setHidden(text.isNullOrEmpty())
+        }
     }
 }
 

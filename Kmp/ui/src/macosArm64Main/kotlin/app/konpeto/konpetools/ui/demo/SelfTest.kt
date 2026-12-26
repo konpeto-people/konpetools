@@ -5,6 +5,7 @@ package app.konpeto.konpetools.ui.demo
 import app.konpeto.konpetools.ui.components.HistoryPanel
 import app.konpeto.konpetools.ui.components.KeyRecorder
 import app.konpeto.konpetools.ui.components.KeySymbols
+import app.konpeto.konpetools.ui.components.MenuController
 import app.konpeto.konpetools.ui.components.SettingsFormWindow
 import app.konpeto.konpetools.ui.components.TERMINATE_SEL
 import app.konpeto.konpetools.ui.components.installTargetAction
@@ -136,7 +137,73 @@ internal fun runSelfTest(): Boolean {
     // 6) 表示文字列の符号化往復（実機反馈ラウンド 2・「⌥⌘U」→「で発U」の mojibake 再発検査）
     ok = checkStringEncoding() && ok
 
+    // 7) MenuKit R7 検査: submenu 構造 / 矢印ファンクションキー keyEquivalent / ライブ行 hidden
+    val menuOk = checkMenuR7(delegate)
+    ok = ok && menuOk
+
     DemoLog.line("selftest: ${if (ok) "PASS" else "FAIL"}")
+    return ok
+}
+
+/// R7 メニュー検査（headless と `--gui-selftest` で共用）。生 GUI 不要の構造検査 3 項:
+/// a) `MenuSubmenu`（「タイルデモ…」）が実 NSMenu として items=3 + 親項目に SF Symbol アイコン、
+/// b) 矢印 keyEquivalent: `ArrowKeys.LEFT`（U+F702）が NSMenuItem の生文字列として不変
+///    （codepoint 検証・mojibake チェーン非依存）。mask=⌘。**表示（⌘← グリフ）は AppKit の
+///    描画仕事**なので実機目視（自己宣言できるのは「生値が不変に渡っている」まで・正直記録）
+/// c) `MenuLiveEntry` の空→hidden 切替（Swift battery visible=false 相当）。
+internal fun checkMenuR7(delegate: DemoDelegate): Boolean {
+    val menu = delegate.buildStatusMenu()
+    var ok = true
+
+    // a) submenu 構造（id で child を引いて親 item を特定・「その他…」相当の入れ子）
+    var tileParent: NSMenuItem? = null
+    var tileSub: NSMenu? = null
+    for (i in 0L until menu.numberOfItems) {
+        val it = menu.itemAtIndex(i) ?: continue
+        val sub = it.submenu ?: continue
+        val hasChild = (0L until sub.numberOfItems).any { j ->
+            (sub.itemAtIndex(j)?.representedObject as? String) == "tile-demo-left"
+        }
+        if (hasChild) {
+            tileParent = it
+            tileSub = sub
+            break
+        }
+    }
+    val n = tileSub?.numberOfItems?.toLong() ?: -1L
+    val structOk = tileParent != null && n == 3L && tileParent!!.image != null
+    DemoLog.line(
+        "menucheck submenu title='${tileParent?.title}' items=$n(期待3) 親アイコン=${tileParent?.image != null} = $structOk",
+    )
+    ok = ok && structOk
+
+    // b) 矢印 keyEquivalent（U+F702 が生値で不変 + mask + アイコン）
+    val left = tileSub?.let { s ->
+        (0L until s.numberOfItems).mapNotNull { s.itemAtIndex(it) }
+            .firstOrNull { (it.representedObject as? String) == "tile-demo-left" }
+    }
+    val ke = left?.keyEquivalent ?: ""
+    val cps = codePoints(ke)
+    val maskOk = (left?.keyEquivalentModifierMask ?: 0uL) == platform.AppKit.NSEventModifierFlagCommand
+    val arrowOk = cps == "f702" && ke.length == 1 && maskOk && left?.image != null
+    DemoLog.line(
+        "menucheck arrow keyEquivalent cps=[$cps](期待 f702=U+F702 ←) len=${ke.length} mask⌘=$maskOk 子アイコン=${left?.image != null} = $arrowOk",
+    )
+    ok = ok && arrowOk
+
+    // c) ライブ行: 空→hidden、非空→表示（menuNeedsUpdate = メニュー開直前と同一経路）
+    val batt = (0L until menu.numberOfItems).mapNotNull { menu.itemAtIndex(it) }
+        .firstOrNull { (it.representedObject as? String) == "battery-demo" }
+    val ctrl = menu.delegate as? MenuController
+    delegate.demoBatteryVisible = false
+    ctrl?.menuNeedsUpdate(menu)
+    val hiddenEmpty = batt?.isHidden() == true
+    delegate.demoBatteryVisible = true
+    ctrl?.menuNeedsUpdate(menu)
+    val shownAgain = batt?.isHidden() == false && batt.title?.contains("バッテリー") == true
+    val liveOk = ctrl != null && batt != null && hiddenEmpty && shownAgain
+    DemoLog.line("menucheck liveRow 空→hidden=$hiddenEmpty 非空→表示=$shownAgain = $liveOk")
+    ok = ok && liveOk
     return ok
 }
 

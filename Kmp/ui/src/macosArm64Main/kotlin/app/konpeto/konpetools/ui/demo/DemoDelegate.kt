@@ -4,12 +4,13 @@ package app.konpeto.konpetools.ui.demo
 
 import app.konpeto.konpetools.ui.components.HistoryPanel
 import app.konpeto.konpetools.ui.components.KeySymbols
+import app.konpeto.konpetools.ui.components.ArrowKeys
 import app.konpeto.konpetools.ui.components.MenuController
 import app.konpeto.konpetools.ui.components.MenuDivider
 import app.konpeto.konpetools.ui.components.MenuEntry
-import app.konpeto.konpetools.ui.components.MenuGroup
 import app.konpeto.konpetools.ui.components.MenuLiveEntry
 import app.konpeto.konpetools.ui.components.MenuNode
+import app.konpeto.konpetools.ui.components.MenuSubmenu
 import app.konpeto.konpetools.ui.components.SettingsFormWindow
 import app.konpeto.konpetools.ui.components.StatusItemHost
 import platform.AppKit.*
@@ -67,6 +68,13 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
 
     /// このアプリに届いた keyDown の累計（デモ: 録音部品の動作が見える生きている行）。
     private var keyDownCount: Long = 0L
+
+    /// R7 デモ状態: タイルデモ submenu の直近発火 id（検査・ログ用）。
+    internal var tileDemoApplied: String? = null
+
+    /// R7 デモ状態: battery ライブ行の可见フラグ（false → provider が空文字 → 行が hidden）。
+    /// `--selftest` / `--gui-selftest` の menucheck がトグルして検査する。
+    internal var demoBatteryVisible: Boolean = true
 
     /// 起動完了。単一インスタンスガード → ステータスメニュー → 監視 → 検証用終了フック。
     override fun applicationDidFinishLaunching(notification: NSNotification) {
@@ -194,6 +202,11 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
                 "gui-selftest historyResignKey: $resignKeyReport " +
                     "=> ${if (resignKeyOk) "PASS" else "FAIL"}",
             )
+            // P2 R7 検査: メニュー側（MenuSubmenu / 矢印 keyEquivalent / ライブ行 hidden）。
+            // headless `--selftest` と同一関数（checkMenuR7）。メニューは window server 無しで
+            // 組めるので検査本体は構造検証。**⌘← のグリフ描画とアイコン実表示は実機目視**。
+            val menuR7Ok = checkMenuR7(this)
+            DemoLog.line("gui-selftest menuR7: => ${if (menuR7Ok) "PASS" else "FAIL"}")
         }
     }
 
@@ -241,9 +254,10 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             ),
             MenuDivider,
             // submenu デモ: 表示モード 3 択（sender.menu の兄弟を radio に切り替える）。
-            MenuGroup(
+            // R7 で MenuGroup → MenuSubmenu（同じ入れ子 + アイコン対応）。
+            MenuSubmenu(
                 title = "表示モード…",
-                children = listOf("標準", "ミニマル", "プレゼン").mapIndexed { index, label ->
+                items = listOf("標準", "ミニマル", "プレゼン").mapIndexed { index, label ->
                     MenuEntry(
                         title = label, id = "mode-$index",
                         onClick = { item ->
@@ -256,8 +270,39 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
                     )
                 },
             ),
+            // R7 デモ: タイル風 submenu（Swift の「その他…」タイル submenu 相当の部品形の実演）。
+            // SF Symbol アイコン + 矢印 keyEquivalent（ArrowKeys）— 実結線では onClick の位置に
+            // tiling.applyTile(id) が来る（司会結線例は P1-REPORT §16）。
+            MenuSubmenu(
+                title = "タイルデモ…",
+                symbolName = "square.split.2x1",
+                items = listOf(
+                    MenuEntry(
+                        title = "左半分", id = "tile-demo-left", symbolName = "rectangle.lefthalf.inset.filled",
+                        keyEquivalent = ArrowKeys.LEFT,
+                        keyEquivalentModifierMask = NSEventModifierFlagCommand,
+                        onClick = { tileDemoApplied = "left" },
+                    ),
+                    MenuEntry(
+                        title = "右半分", id = "tile-demo-right", symbolName = "rectangle.righthalf.inset.filled",
+                        keyEquivalent = ArrowKeys.RIGHT,
+                        keyEquivalentModifierMask = NSEventModifierFlagCommand,
+                        onClick = { tileDemoApplied = "right" },
+                    ),
+                    MenuEntry(
+                        title = "最大化", id = "tile-demo-max", symbolName = "rectangle.fill",
+                        onClick = { tileDemoApplied = "max" },
+                    ),
+                ),
+            ),
             // ライブ表示行（action なし = 自動 disabled の情報行。menuNeedsUpdate で更新）。
             MenuLiveEntry(id = "keycount", titleProvider = { "打鍵数: $keyDownCount（局所イベント監視）" }),
+            // R7 ライブ行デモ: 空 → 行ごと hidden（Swift BatteryModule の visible=false 相当）。
+            // 切替は demoBatteryVisible（--selftest / gui-selftest がトグルして検査する）。
+            MenuLiveEntry(
+                id = "battery-demo",
+                titleProvider = { if (demoBatteryVisible) "バッテリー 87%（デモ）" else "" },
+            ),
             MenuDivider,
             // 終了: terminate: 直結（情報タブのボタンが selector 直結経路を維持している）。
             MenuEntry(
