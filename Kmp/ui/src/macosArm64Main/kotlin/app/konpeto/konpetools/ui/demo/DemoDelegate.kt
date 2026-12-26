@@ -117,6 +117,28 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             // P2 R2 検査: 履歴窓が Swift 版と同じオーバーレイ（borderless+nonactivating の
             // NSPanel / 透明 / floating / hudWindow ガラス）になっているかの実値ログ。
             DemoLog.line("gui-selftest historyOverlay: ${historyWindow.selfTestReport()}")
+            // P2 R3 検査: 選択→貼り出し受け口（onSelect）と閉じるタイミング。
+            // 正直注記: ダブルクリック／Enter の実打鍵は gui-selftest でシミュレーションできない
+            // ため、Enter monitor・doubleAction と**同一の内部関数 choose(row) を direct call** して
+            // 「呼ばれる→直後に閉じる」の共有中核経路を検証する（打鍵配線自体はselcheck/実機任せ）。
+            var received: String? = null
+            var selectCalls = 0
+            historyWindow.onSelect = { text ->
+                selectCalls++
+                received = text
+            }
+            historyWindow.choose(-1L) // 未選択 = no-op（Swift の guard。呼ばず・閉じず）
+            val noopOk = selectCalls == 0 && historyWindow.isVisible()
+            historyWindow.choose(1L) // 2 行目確定 → 呼び出し + 直後に閉じる（Swift choose→close）
+            val chosenOk =
+                selectCalls == 1 &&
+                received == "ダミー履歴 2 — Kotlin/Native × AppKit interop" &&
+                !historyWindow.isVisible()
+            DemoLog.line(
+                "gui-selftest historyChoose: 空選択no-op=$noopOk(呼び出し=$selectCalls 表示維持) " +
+                    "確定受領='${received ?: "なし"}' 閉じた=${!historyWindow.isVisible()} " +
+                    "=> ${if (noopOk && chosenOk) "PASS" else "FAIL"}",
+            )
         }
     }
 

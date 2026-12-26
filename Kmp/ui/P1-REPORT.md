@@ -440,3 +440,63 @@ sentinel 終了 OK。`:shell:build` は上記司会 WIP 1 行のみが障害（�
 
 **ユーザー再確認（1 行）**: konpeShell 常駐で **⌥⌘V**（デモなら菜单栏から履歴開閉）→
 **画面中央に半透明 HUD ガラス（角丸・タイトルバー無し）の履歴オーバーレイ**が見えていれば OK。
+
+## 12. P2 ラウンド 3（2026-12-26・選択→貼り出しの受け口 onSelect）
+
+### 部品 API（`components/HistoryPanel` に追加・既存 API は不変）
+
+```kotlin
+/// 選択確定の受け口。Enter / ダブルクリックで確定すると選択行テキストを渡す。
+/// 部品は onSelect を呼んだ**直後に orderOut で閉じる**（Swift choose: selectAndSend→close と同じ順序。
+/// ⌘V 送出の小遅延（Swift +0.06s）と貼り出し/送出/保存は結線側の責務 — 部品は送出しない）
+var onSelect: ((text: String) -> Unit)? = null
+
+/// 選択行確定の共通経路（Enter monitor・doubleAction・検証 direct call が同一関数）。
+/// 行範囲外（未選択 -1・件数超）は no-op で閉じない（Swift guard と同じ門番）。
+fun choose(row: Long)
+```
+
+- **Enter**: 局所キー監視（`installEnterMonitor`）。**この panel が key のときだけ** kVK_Return(36) を
+  飲んで `choose(selectedRow)`。それ以外のキー／他窓が key のときは素通し（↑↓ は table の
+  native キーバインドへ）。監視は構築時 1 回張り・visible/key で毎回ガードなので張り替えない
+  （Swift の open/close 張替と挙動等価・取り逃しバグなし）
+- **ダブルクリック**: `tbl.doubleAction = installTargetAction("konpeHistoryDoubleClicked:")` →
+  `choose(clickedRow)`（Swift `doubleClicked` と同じ）
+- **フォーカス**: open/showFront 時に `makeFirstResponder(table)`（Swift は検索欄。部品は table。
+  開いてすぐ ↑↓ が効く）
+- **閉じ统一**: `closeIfKey` を performClose → **orderOut** に修正（borderless に閉じるボタン無し。
+  Swift close() と同じ）。`HistoryRowSource` / `HistoryRowSourceFn` は**無変更**
+
+### 結線例（司会向け・ShellApplication 1 行）
+
+```kotlin
+// 閉じる処理は部品内（onSelect 直後に orderOut）。shell 側は貼り出しだけ:
+historyPanel.onSelect = { text -> clipboard.selectAndSend(text) } // ClipboardModule.selectAndSend 済み
+```
+
+Swift と同じ「閉じきってから ⌘V」になる: `selectAndSend` は書き込み＋⌘V スケジュール（小遅延）を
+して即戻る → 部品が orderOut → 遅延切れた ⌘V は前面の別アプリに届く。
+
+### 検査（`--gui-selftest`）と正直注記
+
+```
+gui-selftest historyChoose: 空選択no-op=true(呼び出し=1 表示維持)
+  確定受領='ダミー履歴 2 — Kotlin/Native × AppKit interop' 閉じた=true => PASS
+```
+- 空選択 `choose(-1)` → onSelect 呼ばれず・閉じず（判定は検査時点の呼び出し回数で実施。ログの
+  「呼び出し=1」は後続の choose(1) 後の値）
+- 確定 `choose(1)` → onSelect が正しいテキストで 1 回呼ばれ、**直後に panel が閉じている**
+- **正直注記**: ダブルクリック／実 Enter 打鍵は gui-selftest でシミュレーションできないため、
+  検証は**同一内部関数 `choose(row)` の direct call**。打鍵→choose の配線（Enter monitor の key
+  ガード・doubleAction selector）は構造同一＋selcheck/実機任せ
+- headless `--selftest` 追加: 窓未構築の `choose(0)` は no-op（クラッシュせず・onSelect 非発火）
+
+### 検証連鎖（ラウンド 3）
+
+`:ui:build` 緑 → `--selftest` PASS(exit 0・新検査込み) → bundle codesign OK →
+`gui-selftest historyChoose … PASS` → sentinel 終了 OK →
+**:shell:build 緑**（司会が ClipboardModule を `HistoryRowSourceFn` 経由へ修正済み。
+既存 API 非変更のまま onSelect が乗ったことの証明）。
+
+**ユーザー実機確認（1 行）**: ⌥⌘V で履歴オーバーレイを開き、**行をダブルクリック / Enter**
+→ パネルが閉じて**カーソル位置にそのテキストが貼られる**（権限無ければ貼付板に入る）こと。

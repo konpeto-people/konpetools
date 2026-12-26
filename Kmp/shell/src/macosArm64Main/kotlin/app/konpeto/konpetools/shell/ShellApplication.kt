@@ -97,6 +97,9 @@ class ShellApplication(
             registerGlobalShortcut()
             // クリップボード記録開始（メイン RunLoop Timer・D-5 のポーリング）
             clipboard.onHistoryChanged = { historyPanel.refresh() }
+            // 選択確定→貼り出し（閉じる処理は部品内。Swift と同じ順序:
+            // selectAndSend（書込+⌘V 小遅延）→ 部品 orderOut → 遅延切れ ⌘V が前面アプリへ）
+            historyPanel.onSelect = { text -> clipboard.selectAndSend(text) }
             clipboard.start()
         } catch (t: Throwable) {
             launchError = t.message ?: t.toString()

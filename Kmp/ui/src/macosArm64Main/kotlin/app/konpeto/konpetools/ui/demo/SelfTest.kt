@@ -107,6 +107,15 @@ internal fun runSelfTest(): Boolean {
     DemoLog.line("datacheck clampCount = $clampOk")
     ok = ok && clampOk
 
+    // 4d) 選択受け口: 窓未構築の choose は no-op（クラッシュせず・onSelect 呼ばれず）
+    var chosenText: String? = null
+    val hp = HistoryPanel(DummyHistorySource())
+    hp.onSelect = { chosenText = it }
+    hp.choose(0L)
+    val chooseNoopOk = chosenText == null
+    DemoLog.line("datacheck choose(window未構築)=no-op = $chooseNoopOk")
+    ok = ok && chooseNoopOk
+
     // 6) 表示文字列の符号化往復（実機反馈ラウンド 2・「⌥⌘U」→「で発U」の mojibake 再発検査）
     ok = checkStringEncoding() && ok
 

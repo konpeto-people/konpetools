@@ -119,6 +119,25 @@ class HistoryPanel(
     private var table: NSTableView? = null
     private var emptyLabel: NSTextField? = null
 
+    /// Enter 局所監視のハンドル（構築後に張る・外さない。installEnterMonitor 参照）。
+    private var enterMonitor: Any? = null
+
+    /// 選択確定の受け口（shell 結線用）。Enter / ダブルクリックで確定すると、
+    /// 選択行のテキストを渡して**その直後に panel を閉じる**（Swift `choose(row:)` と同じ順序:
+    /// selectAndSend → close。⌘V 送出の小遅延は結線側の責務 — 部品は送出しない）。
+    /// null のときは呼ばないが**閉じる動作は同じ**（結線前でもダブルクリックで閉じる）。
+    var onSelect: ((text: String) -> Unit)? = null
+
+    /// 選択行確定の共通経路（Enter キー監視・doubleAction・検証の direct call が同一関数）。
+    /// Swift `choose(row:)` と同じ門番: 行が範囲外（未選択 -1・件数超）は no-op で閉じない。
+    fun choose(row: Long) {
+        val w = window ?: return // 未構築は no-op（初回 open まで窓を作らない方針と同じ）
+        if (row < 0L || row >= source.rowCount().toLong()) return
+        val text = source.textAt(row.toInt())
+        onSelect?.invoke(text) // 結線側（shell）が貼り出し/送出/保存をする。部品は待たない
+        w.orderOut(null) // Swift close() と同じ orderOut（「閉じきってから ⌘V」の土台）
+    }
+
     /// 表示/非表示のトグル（メニュー項目・ショートカット共用）。
     fun toggle() {
         val w = window ?: build().also { window = it }
@@ -129,6 +148,7 @@ class HistoryPanel(
             w.center()
             // Swift open() と同じ: center → makeKeyAndOrderFront、**アプリは activate しない**。
             w.makeKeyAndOrderFront(null)
+            w.makeFirstResponder(table) // ↑↓ の行移動が打鍵すぐ効く（Swift は検索欄。部品は table）
         }
     }
 
@@ -138,12 +158,14 @@ class HistoryPanel(
         val w = window ?: return
         refresh()
         w.makeKeyAndOrderFront(null)
+        w.makeFirstResponder(table)
     }
 
-    /// キーウィンドウなら閉じる（Esc ハンドラ用）。
+    /// キーウィンドウなら閉じる（Esc ハンドラ用）。borderless に閉じるボタンは無いので
+    /// performClose でなく orderOut（Swift close() と同じ）。
     fun closeIfKey() {
         val w = window ?: return
-        if (NSApplication.sharedApplication.keyWindow == w) w.performClose(null)
+        if (NSApplication.sharedApplication.keyWindow == w) w.orderOut(null)
     }
 
     /// 窓が今表示中か（検証・結線側から）。未構築なら false。
@@ -227,6 +249,12 @@ class HistoryPanel(
         tbl.selectionHighlightStyle = NSTableViewSelectionHighlightStyleRegular
         tbl.dataSource = this // NSArrayDataSource 側（下記 override 1 つ）
         tbl.delegate = this   // view-based 描画（セルは NSTextField を直呼び・軽量）
+        // ダブルクリック確定: Swift `tableView.doubleAction = #selector(doubleClicked)` 相当。
+        // 自前 selector は components の installTargetAction（runtime に class_addMethod）。
+        tbl.target = this
+        tbl.doubleAction = installTargetAction(this, "konpeHistoryDoubleClicked:") {
+            choose(table?.clickedRow ?: -1L) // Swift choose(row: tableView.clickedRow)
+        }
         tbl.reloadData()
         if (source.rowCount() > 0) {
             tbl.selectRowIndexes(NSIndexSet.indexSetWithIndex(0uL), byExtendingSelection = false)
@@ -270,7 +298,27 @@ class HistoryPanel(
 
         table = tbl
         emptyLabel = empty
+        installEnterMonitor()
         return panel
+    }
+
+    /// Enter 確定の局所イベント監視（Swift installKeyMonitor のうち Return 相当の部分。
+    /// ↑↓ は table の native キーバインドに素通しする）。**この panel が key のときだけ**
+    /// Enter を飲んで choose する。それ以外のキー／他窓が key のときは素通し。
+    /// 監視は構築時に 1 回だけ張り、窓の閉まいでも外さない（visible/key で毎回ガードするため
+    /// 放置で無害。Swift の open/close 張替と挙動等価・取り逃しバグが無い）。
+    private fun installEnterMonitor() {
+        if (enterMonitor != null) return // 構築は 1 回のみだが、将来の再構築に備え冪等に
+        enterMonitor = NSEvent.addLocalMonitorForEventsMatchingMask(NSEventMaskKeyDown) { event ->
+            val w = window
+            val keyCode = event?.keyCode?.toLong() ?: -1L
+            if (w != null && w.isKeyWindow() && keyCode == RETURN_KEYCODE) {
+                choose(table?.selectedRow ?: -1L) // Swift: kVK_Return → choose(selectedRow)
+                null // Enter を飲み込む（裏の default button 等を発火させない）
+            } else {
+                event // ↑↓・検索入力などはそのまま通す
+            }
+        }
     }
 
     // MARK: - NSArrayDataSourceProtocol（行この数の供給元）
@@ -302,3 +350,6 @@ class HistoryPanel(
 /// NSObject サブクラスの companion に field は持てないので topLevel 定数（P1 の既知陷阱）。
 private const val PANEL_W = 520.0
 private const val PANEL_H = 380.0
+
+/// kVK_Return（Swift の Return 確定と同じキー。テンキー Enter は対象外＝Swift 準拠）。
+private const val RETURN_KEYCODE = 36L

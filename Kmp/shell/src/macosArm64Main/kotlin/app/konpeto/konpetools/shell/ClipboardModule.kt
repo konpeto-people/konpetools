@@ -19,6 +19,9 @@ import platform.CoreGraphics.kCGEventFlagMaskCommand
 import platform.CoreGraphics.kCGHIDEventTap
 import platform.Foundation.NSTimer
 import platform.darwin.NSObject
+import platform.darwin.dispatch_after
+import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_time
 
 private const val TAG_CLIP = "konpe-shell-clip"
 
@@ -108,15 +111,19 @@ class ClipboardModule(
         // 未許可: 送出しない（初回誘導ダイアログの結線は AX タイル結線ラウンドでまとめる）
     }
 
-    /** CGEvent で ⌘V を送出（kCGHIDEventTap）。V=9u。 */
+    /** CGEvent で ⌘V を送出（kCGHIDEventTap）。V=9u。
+     *  Swift PasteEngine と同じ「小遅延後」: selectAndSend 直後だと履歴パネルがまだ key で、
+     *  キーストロークが前面アプリに届かないため 150ms 後に送る（閉じきってから打たれる）。 */
     private fun sendCmdV() {
-        val down = CGEventCreateKeyboardEvent(null, KEYCODE_V, true)
-        val up = CGEventCreateKeyboardEvent(null, KEYCODE_V, false)
-        if (down != null && up != null) {
-            CGEventSetFlags(down, kCGEventFlagMaskCommand)
-            CGEventSetFlags(up, kCGEventFlagMaskCommand)
-            CGEventPost(kCGHIDEventTap, down)
-            CGEventPost(kCGHIDEventTap, up)
+        dispatch_after(dispatch_time(0uL, 150_000_000L), dispatch_get_main_queue()) {
+            val down = CGEventCreateKeyboardEvent(null, KEYCODE_V, true)
+            val up = CGEventCreateKeyboardEvent(null, KEYCODE_V, false)
+            if (down != null && up != null) {
+                CGEventSetFlags(down, kCGEventFlagMaskCommand)
+                CGEventSetFlags(up, kCGEventFlagMaskCommand)
+                CGEventPost(kCGHIDEventTap, down)
+                CGEventPost(kCGHIDEventTap, up)
+            }
         }
     }
 
