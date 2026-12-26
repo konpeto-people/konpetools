@@ -17,6 +17,8 @@ import platform.CoreGraphics.CGEventPost
 import platform.CoreGraphics.CGEventSetFlags
 import platform.CoreGraphics.kCGEventFlagMaskCommand
 import platform.CoreGraphics.kCGHIDEventTap
+import platform.Foundation.NSRunLoop
+import platform.Foundation.NSRunLoopCommonModes
 import platform.Foundation.NSTimer
 import platform.darwin.NSObject
 import platform.darwin.dispatch_after
@@ -55,13 +57,19 @@ class ClipboardModule(
         pollOnce() // load 直後の取りこぼし防止（初回は self フラグ判定で通常 no-op）
         val sel = installTargetAction(this, "konpeClipPoll:") { pollOnce() }
         // 設定のポーリング間隔（散在リテラル禁止: core AppSettings.pollInterval が正）
-        timer = NSTimer.scheduledTimerWithTimeInterval(
+        // D-1 是正（2026-12-27・差分表）: scheduledTimer は default モード専用で、
+        // **メニューを開いている間ポーリングが止まる**回帰があった。正と同じく
+        // common モードへ明示登録する（正 ClipboardHistoryModule:
+        // `RunLoop.main.add(timer, forMode: .common)`）
+        val t = NSTimer.timerWithTimeInterval(
             settings.pollInterval, // 位置引数（K/N 生成のシグネチャに合わせる）
             this,
             sel,
             null,
             true,
         )
+        NSRunLoop.currentRunLoop.addTimer(t, NSRunLoopCommonModes) // main スレッドで install（実績ある導出形）
+        timer = t
         println("$TAG_CLIP started: store=${store.count} 件・interval=${settings.pollInterval}s")
     }
 
@@ -112,10 +120,12 @@ class ClipboardModule(
     }
 
     /** CGEvent で ⌘V を送出（kCGHIDEventTap）。V=9u。
-     *  Swift PasteEngine と同じ「小遅延後」: selectAndSend 直後だと履歴パネルがまだ key で、
-     *  キーストロークが前面アプリに届かないため 150ms 後に送る（閉じきってから打たれる）。 */
+     *  selectAndSend 直後だと履歴パネルがまだ key で、キーストロークが前面アプリに
+     *  届かないため小遅延後に送る。遅延は**正 PasteEngine と同じ 60ms**
+     *  （D-2 是正 2026-12-27・差分表: 移植時 150ms で「Swift と同じ」コメントの誤記だった。
+     *  正 `DispatchQueue.main.asyncAfter(deadline: .now() + 0.06)`）。 */
     private fun sendCmdV() {
-        dispatch_after(dispatch_time(0uL, 150_000_000L), dispatch_get_main_queue()) {
+        dispatch_after(dispatch_time(0uL, 60_000_000L), dispatch_get_main_queue()) {
             val down = CGEventCreateKeyboardEvent(null, KEYCODE_V, true)
             val up = CGEventCreateKeyboardEvent(null, KEYCODE_V, false)
             if (down != null && up != null) {

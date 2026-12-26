@@ -32,8 +32,8 @@
 | # | 正（file:関数） | K/N（file:関数） | 書き方の差 | 区分 | 根拠・推奨 |
 |---|---|---|---|---|---|
 | A-1 | Core `HistoryStore.swift`（Codable/JSONEncoder） | core `HistoryStore.kt`（ISO8601・キー sorted 順の手書き JSON） | 日時保持は Swift `Date` ⇔ epoch ミリ秒。保存 JSON は byte レベル互換を契約化 | 基盤強制 | HistoryItem.kt:9-12「既存ファイルが読めること byte レベルの契約」。→据置 |
-| A-2 | PasteEngine.swift:46-48 `scheduleCmdV`（**0.06s**） | ClipboardModule.kt:117-118 `sendCmdV`（**150ms**） | ⌘V 送出遅延が 60ms ⇔ 150ms。K/N コメント（:115）は「Swift PasteEngine と同じ小遅延」と主張するが実値は 2.5 倍。150ms の実測根拠なし | **理由なし** | →**D-2** |
-| A-3 | ClipboardHistoryModule.swift:40-44（`RunLoop.main.add(…, .common)`） | ClipboardModule.kt:58-64（`scheduledTimerWithTimeInterval` = default mode） | 記録ポーリングタイマーが Swift は common モード（「メニューを開いている間も計時が止まらないよう」とコメント明記）。K/N は default mode で、メニューを開いている間ストップする。K/N は `.common` を知っている（ドラッグ監視 ShellApplication.kt:526・検証連鎖 TilingModule.kt:251-255）ので、寄ることは可能 | **理由なし**（回帰疑い） | →**D-1** |
+| A-2 | PasteEngine.swift:46-48 `scheduleCmdV`（**0.06s**） | ClipboardModule.kt `sendCmdV` | ⌘V 送出遅延が 60ms ⇔ 150ms。K/N コメントは「Swift PasteEngine と同じ小遅延」と主張するが実値は 2.5 倍。150ms の実測根拠なし | **理由なし** | ~~D-2~~ **是正済 2026-12-27**（60ms 化+コメント実値化） |
+| A-3 | ClipboardHistoryModule.swift:40-44（`RunLoop.main.add(…, .common)`） | ClipboardModule.kt（timerWithTimeInterval + `NSRunLoop.addTimer(…, NSRunLoopCommonModes)`） | 記録ポーリングタイマーが Swift は common モード（「メニューを開いている間も計時が止まらないよう」とコメント明記）。K/N は旧 default mode でメニュー開閉中ストップする回帰疑い | **理由なし**（回帰疑い） | ~~D-1~~ **是正済 2026-12-27**（common モード明示登録） |
 | A-4 | PasteEngine.swift:51-52（アクセシビリティ権限の初回誘導ダイアログ・1 セッション 1 回） | ClipboardModule.kt:111（「未許可: 送出しない…初回誘導ダイアログの結線は AX タイル結線ラウンドでまとめる」） | 権限なしユーザーへの初回誘導が K/N 未結線。コメントに明記された**延期負債** | 理由なし（延期明記） | →**D-8**（移植） |
 | A-5 | MacPasteboard.swift:36-40 `writeForPaste`（`setString(text,.string)` + 目印 type に**テキストそのもの**を値として載せる） | MacPasteboardBridge.kt:40-44（`writeObjects(listOf(text))` + 目印 type に定数 `"konpetools"` を載せる） | 自目印 type 名（`app.konpeto.konpetools.self`）は一致。載せる**値**（text ⇔ 定数）と本文の書き口（setString ⇔ writeObjects）が違う。K/N コメントは「値も正直に」と書くが正との差の説明なし。記録スキップ判定は type 実在基準で同挙動のはず（未実測） | **理由なし**（軽微） | →**D-22** |
 | A-6 | Core `HistoryStore.swift`（trim は `CharacterSet.whitespacesAndNewlines`） | core HistoryStore.kt:91-97（`SWIFT_WHITESPACES_AND_NEWLINES` 字母明示） | Kotlin `trim()`（ISWSPACE 全集）だと NBSP・全角空格まで落ちて 1:1 で崩れるため、Swift の字母集合を明示して吸収 | 意図的改善 | 「1:1 のための差分吸収」と明記。→据置 |
@@ -216,8 +216,8 @@ heartbeat 20s/拍手 1s/共有 5s の周期・QR 生成器と癖。
 
 | D-n | 領域 | 内容 | 行 | 優先 | 推奨 |
 |---|---|---|---|---|---|
-| D-1 |  clipboard | 記録ポーリングタイマーを `.common` モード登録へ（正は「メニューを開いている間も計時が止まらないよう」と明記して common。K/N は default mode でメニュー開閉中ストップ。K/N は .common 実装済み） | A-3 | 高 | 次回寄せる |
-| D-2 | clipboard | ⌘V 送出遅延 150ms → 正と同じ 60ms（または 150ms の実測根拠を計って明記）。コメント「Swift PasteEngine と同じ小遅延」を実値に合わせ修正 | A-2 | 高 | 次回寄せる |
+| D-1 |  clipboard | 記録ポーリングタイマーを `.common` モード登録へ（正は「メニューを開いている間も計時が止まらないよう」と明記して common。K/N は default mode でメニュー開閉中ストップ。K/N は .common 実装済み） | A-3 | 高 | **是正済 2026-12-27** |
+| D-2 | clipboard | ⌘V 送出遅延 150ms → 正と同じ 60ms（または 150ms の実測根拠を計って明記）。コメント「Swift PasteEngine と同じ小遅延」を実値に合わせ修正 | A-2 | 高 | **是正済 2026-12-27** |
 | D-3 | ホットキー | 録音開始/終了で `BindHotKeys.suspendAll()/resumeAll()` を結線（facade は現存・HotKeys.kt:172-195。旧根拠「facade が無い」は失効。未結線だと録音中に登録済みホットキーが recorder に届かない） | B-4 | 高 | 次回寄せる |
 | D-4 | 更新 | checkOnce/manualCheck をバックグラウンド化（curl `--max-time 30` の同期実行がメインを固める。presentation funnel の GCD バックグラウンド化を流用可）。併せて正同様「ダイアログ開期中も busy を握る」 span に | U-1, U-2 | 高 | 次回寄せる（本番 Updater 続投のうちは実害潜在） |
 | D-5 | 更新 | 中断残骸掃引: UpdateModule.kt:126 のコメント（「Swift と同じ」）に対する実装が無い。実装するかコメントを「未実装」に改める | U-3 | 中 | 次回寄せる |
