@@ -57,16 +57,19 @@ import platform.posix.sleep
 import platform.posix.time
 import platform.posix.time_tVar
 
-/// デモ ②（P1-B・ラウンド3）: Accessibility API（AXUIElement）で focused window の
+/// デモ ②（P1-B・ラウンド4）: Accessibility API（AXUIElement）で focused window の
 /// position/size を読み取る。**`.app` バンドル内で `open` 起動しても動く**ことと、
-/// `--prompt` で TCC の「アクセスを要求したアプリ」一覧に自分自身を登録することが追加目的。
+/// `--prompt` で許可要求を TCC に記録することが追加目的。
 ///
-/// ラウンド3の背景（実機判明の続き）: macOS 27 では＋ボタンが無いためアプリ側が要求を出す
-/// 必要があるが、**bundling されていない kexe だと TCC が要求主体を登録できない**（最有力）。
-/// 本番 KonpeTools も .app なので許可が取れている。→ `bundle-axdemo.sh` で
-/// `KonpeAxDemo.app`（bundle ID `app.konpeto.konpetools.axdemo`・LSUIElement）に収め、
-/// `open KonpeAxDemo.app --args --prompt` で要求を出す。これは **P3「K/N 産 .app で
-/// TCC 許可が取得できるか」の事前検証**を兼ねる。
+/// ラウンド4で確定（司会調査・macOS 27.3 で AX 許可モデルが分割）:
+/// - 「アクセシビリティ」ペインは**支援技術専用**。一般 AX アプリ（ウィンドウマネージャ等）は
+///   要求してもあの一覧に**一切出ない**（ラウンド3まで「一覧に出ない」の真因。
+///   コード・バンドルのバグではなかった）。
+/// - 一般 AX アプリの許可先は **「システムとアプリ保護のオーバーライド」**。
+///   `prompt=true` のダイアログも 27.3 では出ず、要求は「Recently Requested」に記録されるだけ。
+/// - .app バンドル化（`bundle-axdemo.sh`）は依然として前提（kexe 単体では主体登録不可）。
+///   `open KonpeAxDemo.app --args --prompt` → Override ペインで追加、の順。
+///   これは **P3「K/N 産 .app で TCC 許可が取得できるか」の事前検証**を兼ねる。
 ///
 /// open 起動は stdout が取れないため、全ログは **~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log**
 /// にも書く（C の KonpeUiDemo と同じ流儀。demo-ax.sh はこのファイルを検査する）。
@@ -194,15 +197,23 @@ private fun readAndLeakCheck(args: Array<String>) {
     leakLoop(args.firstOrNull { it.startsWith("leaks:") }?.removePrefix("leaks:")?.toIntOrNull() ?: 1000)
 }
 
-/// アクセシビリティ許可の**要求プロンプト**を出す（ラウンド 2 追加・ラウンド3で .app 経路の主役）。
+/// アクセシビリティ許可の**要求**を出す（ラウンド2追加・ラウンド4で macOS 27.3 実態に合わせ更新）。
 ///
-/// macOS 27 のアクセシビリティ設定は「アクセスを要求したアプリ」しか一覧に出ない（＋ボタン無し）。
-/// `AXIsProcessTrustedWithOptions({ kAXTrustedCheckOptionPrompt: true })` を呼んで
-/// 一覧にエントリを生やす。bundled な .app で呼ぶこと（kexe 直実行は TCC が主体を登録できない疑い）。
+/// macOS 27.3 の実態（司会調査 / WinPin 26C62 実測レポート）:
+/// - `prompt=true` でも**ダイアログは一切出ない**。代わりに要求が「Recently Requested」
+///   （新設定ページの + ボタンの奥）に記録されるだけになる。
+/// - 許可先は「アクセシビリティ」ペイン**ではない**（27.3 で支援技術専用に分家され、
+///   一般 AX アプリは要求してもあの一覧に一切出ない）。許可先は
+///   **「システムとアプリ保護のオーバーライド」（System & App Protection Override）**。
+///   ＋ → Recently Requested / Add App で追加 → Ask First / At Any Time、広域は
+///   Bypass System Protections（パスワード認証）。
+/// → アプリ自身がログで場所を説明する必要がある（extern 参照: grant-help）。
 ///
-/// 引数の CFDictionaryRef は Foundation 辞書から作れないので素の
-/// `CFDictionaryCreateMutable` + `CFDictionaryAddValue` で組む。値は `kCFBooleanTrue`
-/// （CFBoolean 実体。Kotlin Boolean/NSNumber では渡せない）。
+/// 実装: 引数 CFDictionaryRef は Foundation 辞書から作れないので素の
+/// `CFDictionaryCreateMutable` + `CFDictionaryAddValue(kCFBooleanTrue)` で組む。
+/// ※ `kAXTrustedCheckOptionTargetBundleIdentifier`（ターゲット単位信頼）は
+///   platform ApplicationServices klib に**未生成**（kAXTrustedCheckOptionPrompt のみ）。
+///   cinterop .def 追加なしでは使えない → P2 検討（ラウンド4レポート）。
 ///
 /// 注意（TCC）: エントリは**この .app の bundle ID + 署名 ID**に紐付く
 /// （`app.konpeto.konpetools.axdemo`。本番 ID 流用禁止 — kb-signing-tcc / D-2）。
@@ -219,9 +230,11 @@ private fun promptForAccessibility(): Boolean {
     if (trusted) {
         logLine("$TAG すでに信頼済み。そのまま読み取り本編を実行します。")
     } else {
-        logLine("$TAG アクセシビリティ許可を要求しました。システム設定 → プライバシーとセキュリティ →")
-        logLine("$TAG アクセシビリティ の一覧に **KonpeAxDemo**（のトグル）が出るはずです（実機確認待ち）。")
-        logLine("$TAG 出る → ON にして `open KonpeAxDemo.app --args --prompt` 再実行 / 出ない → bundle-axdemo.sh の署名と bundle ID を確認。")
+        logLine("$TAG 要求を記録しました（macOS 27.3 ではダイアログは出ません。これが正常）。")
+        logLine("$TAG 許可先は「アクセシビリティ」ペインではなく")
+        logLine("$TAG **システムとアプリ保護のオーバーライド**（System & App Protection Override）。")
+        logLine("$TAG ＋ から KonpeAxDemo を追加（Recently Requested に出ていればそれを選ぶか、")
+        logLine("$TAG Add App で build/bundle/KonpeAxDemo.app を指定）→ At Any Time か Bypass。")
         logLine("$TAG 詳細は `bash Kmp/bind/scripts/demo-ax.sh --grant-help`")
     }
     return trusted

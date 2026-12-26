@@ -444,7 +444,7 @@ open 起動は stdout が取れないため、全ログを **`~/Library/Logs/Kon
 |---|---|
 | :bind:build / bundle 化（codesign・plutil・verify） | **緑** |
 | open 起動 → ファイルログ → 要求发出（trusted=false）→ 自己終了 | **緑** |
-| **一覧に KonpeAxDemo のトグルが出るか** | **実機待ち**（--prompt の要求が TCC 一覧に出るかの確認自体が本次数の検証対象。ad-hoc 署名の挙動も未確認） |
+| **一覧に KonpeAxDemo のトグルが出るか** | **実機待ち**（--prompt の要求が TCC 一覧に出るかの確認自体が本次数の検証対象。ad-hoc 署名の挙動も未確認）※**ラウンド4で訂正: 「アクセシビリティ」一覧には出ない（27.3 で支援技術専用に分割）。正解は Override ペイン（ラウンド4参照）。** |
 | ON 後の focused window 座標 + リーク再計測 | **実機待ち**（出れば「K/N 産 .app で TCC 許可取得可」= P3 証拠） |
 
 **ユーザー実機手順（1 行・Terminal.app で）**:
@@ -455,3 +455,76 @@ bash Kmp/bind/scripts/bundle-axdemo.sh && bash Kmp/bind/scripts/demo-ax.sh
 
 一覧に出たら `--grant-help` の 3→4（トグル ON → 再実行）へ。緑行
 `focused window (AX 左上原点): x=… y=… w=… h=…` が本ラウンドの最終ゴール。
+
+---
+
+# 実機反馈ラウンド 4（2026-12-26）— macOS 27.3 の AX 許可分割が真因
+
+**確定情報（司会調査・`doc/kb-kotlin-native.md` 登録済み／本機 macOS 27.3（26C62））**:
+27.3 で AX 許可モデルが分割された。
+
+- **「アクセシビリティ」ペインは支援技術（スクリーンリーダー等）専用**。
+  一般 AX アプリ（ウィンドウマネージャ等）は要求しても**あの一覧に一切出ない**
+  ＝ ラウンド2〜3の「一覧に出ない」の**真因**。コード・バンドルのバグではなかった
+  （bundling 自体は依然必要。ラウンド3の .app 化は無駄ではない）。
+- 一般 AX アプリの許可先は **「システムとアプリ保護のオーバーライド」**
+  （System & App Protection Override）。`Add App` で追加可・**ターゲット単位 scoped**
+  （Ask First / At Any Time・初回 24h 一時）。広域は「Bypass System Protections」
+  （全カテゴリ OK + パスワード認証）。
+- `prompt=true` の**ダイアログは 27.3 では出ない**（27.3 実測レポート: WinPin 26C62 検証）。
+  要求は「Recently Requested」（新設定ページの＋の奥）に記録されるだけ。
+  → **アプリ自身がログ/導線で場所を説明する**必要がある。
+- **既存の許可は 27.3 への更新後もすべて保持**される（Apple 公式）。
+
+## A. 対応内容
+
+- `demo-ax.sh --grant-help`: **Override ペイン正解フロー**に全面書き換え
+  （要求 → Override で ＋/Recently Requested or **Add App**（.app パス実値を表示）→
+  Choose Apps（TextEdit・At Any Time 推奨）か Bypass → 起動し直し）。
+  「アクセシビリティ」ペイン案内は廃止し、深いリンクの補足に落とす。
+- `AxDemo.kt`: 「一覧に出るはず」文言を実態に修正（「27.3 ではダイアログは出ない。これが正常」
+  +「許可先は Override ペイン」+ Add App 案内）。
+- `kAXTrustedCheckOptionTargetBundleIdentifier`（ターゲット単位信頼の新オプション）は
+  **platform ApplicationServices klib に未生成**（klib strings 実測: 生成されているのは
+  `kAXTrustedCheckOptionPrompt` のみ）。cinterop .def 追加なしでは使えないため
+  **`--target <bundleId>` モードは作らず**。→ **P2 で `ApplicationServices/HIServices.h` を
+  含む .def 追加時に検討**（自作 carbon.def と同様に extern const が CPointer で生えるはず）。
+
+## B. 深いリンク（Override ペイン直行 URL）の調査結果
+
+- **あり得る（未確定）**: `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility`
+  — **macOS 27.3（26C62）実測レポート（WinPin, 2026-12-18）が「Override ペイン（旧 Accessibility
+  と同一アンカー）に開く」と報告**。grant-help はまずこのリンクを開き、失敗時は旧リンク
+  `com.apple.preference.security?Privacy_Accessibility` へフォールバック。
+- ただし 27.3 では `Privacy_AllFiles` がトップレベルにしか飛ばない報告など**アンカー挙動の
+  退行が複数報告されており、本機での着地は実機確認待ち**（「飞べなければ手動で」と正直に明記済み）。
+- 開発シェルから `open` 自体は exit 0（System Settings が起動する着地面の確認のみ実機待ち）。
+
+## C. 検証結果（HEADLESS）
+
+| 項目 | 結果 |
+|---|---|
+| `:bind:build --no-daemon` | **緑**（警告なし） |
+| `demo-ax.sh --grant-help` | 27.3 フロー表示 + 深いリンク open（exit 0）確認 |
+| `demo-ax.sh`（app 既定経路） | PERMISSION-PENDING 回帰緑。ログ新文言確認: 「要求を記録しました（27.3 ではダイアログは出ません。これが正常）」→ Override ペイン案内 → 即終了 |
+| `--target`（TargetBundleIdentifier） | **未実装**（klib 未生成。上記 A 参照。P2 持ち越し） |
+
+## D. P3（本番 Kotlin 版）への含意
+
+1. **既存の TCC 許可は保持される**（Apple 公式）→ 現行 Swift 版 KonpeTools のアクセシビリティ
+   許可は 27.3 でも無事。**新規インストール/新規 bundle ID は Override ペインの scoped フローが
+   必須**（プロンプトが出ないため、**オンボーディングで「Override ペインを開く + Add App 位置案内」
+   をアプリ自身がやる**設計が必須。grant-help の 1〜5 がそのまま流用できる形にしたい）。
+2. 27.3 のオーバーライドは**ターゲット単位**（Ask First / At Any Time）。本番のウィンドウ
+   タイルing は「対象アプリ（Finder/各アプリ）の操作」なので、**Choose Apps 運用だと対象を
+   増やすたびにユーザー操作が増える**。本番は Bypass（広域）許可を前提に、理由説明文を
+   用意するのが現実的（TidBITS 指摘通り reason string は提供されない仕様）。
+3. 「一覧に出ない」系の調査打ち切り: **許可確認の分岐は OS バージョンで出す文言を変える**
+   （26 以前: Accessibility / 27.0〜27.2: Device Control and Data Access / 27.3+: Override）。
+   P2 の権限オンボーディングに version 分岐として実装すること。
+
+**ユーザー実機手順（1 行）はラウンド3から不変**（手順の中身は `--grant-help` が 27.3 版に更新済み）:
+
+```bash
+bash Kmp/bind/scripts/bundle-axdemo.sh && bash Kmp/bind/scripts/demo-ax.sh
+```

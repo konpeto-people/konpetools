@@ -8,10 +8,11 @@
 #
 # ★必ず **Terminal.app などの GUI ターミナルから実行**すること（kb-signing-tcc と同じ壁）。
 #
-# ラウンド3の要点: kexe 直実行では TCC が要求主体を登録できない（実機反馈の最有力）。
-# KonpeAxDemo.app（bundle ID app.konpeto.konpetools.axdemo・LSUIElement・ad-hoc 署名）を
-# `open --args --prompt` で起動し、要求を TCC に出す。open 起動は stdout が取れないため、
-# アプリは ~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log へ自己ログする（このスクリプトが検査）。
+# ラウンド4要点（macOS 27.3 で許可モデル分割）: 一般 AX アプリの許可先は「アクセシビリティ」
+# ではなく **「システムとアプリ保護のオーバーライド」**。--prompt の要求は Recently Requested に
+# 記録されるだけ（ダイアログは出ない）。.app 化（bundle-axdemo.sh）は依然前提。
+# アプリは ~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log へ自己ログする（open 起動で stdout が
+# 取れないため。このスクリプトが行番号スライスで今回の run だけを検査する）。
 set -euo pipefail
 
 BIND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,29 +27,48 @@ MODE="app"
 if [ "${1:-}" = "--grant-help" ]; then MODE="help"; fi
 if [ "${1:-}" = "--kexe" ]; then MODE="kexe"; fi
 
-# ---- --grant-help: 許可出し手順（ラウンド3・.app 要求先出しフロー）----
+# ---- --grant-help: 許可出し手順（ラウンド4・macOS 27.3 正解フロー）----
+# 27.3 で AX 許可が分割された（司会調査・kb-kotlin-native.md）:
+#   「アクセシビリティ」= 支援技術専用（一般 AX アプリは要求しても一切出ない）
+#   「システムとアプリ保護のオーバーライド」= 一般 AX アプリの許可先（Add App 可・scoped）
+# prompt=true のダイアログは 27.3 では出ない。要求は Recently Requested に記録されるだけ。
 if [ "$MODE" = "help" ]; then
-  echo "■ アクセシビリティ許可の出し方（ラウンド3・.app 経由）"
+  echo "■ AX 許可の出し方（macOS 27.3・System & App Protection Override 経由）"
   echo ""
-  echo "  macOS 27 の設定ペインに＋ボタンは無い。「アクセスを要求したアプリ」だけが一覧に出る。"
-  echo "  kexe 直実行では TCC が要求主体を登録できないため、**.app として要求を出す**。"
+  echo "  27.3 で許可先が分割された。**「アクセシビリティ」ペインは支援技術専用**で、"
+  echo "  ウィンドウマネージャ等の一般 AX アプリは要求してもあの一覧に一切出ない"
+  echo "  （これまで「一覧に出ない」の真因。コード/バンドルのバグではなかった）。"
+  echo "  許可先は **「システムとアプリ保護のオーバーライド」**（英語: System & App Protection Override）。"
   echo ""
   echo "  1. **Terminal.app** でバンドル作成（未作成なら）:"
   echo "       bash Kmp/bind/scripts/bundle-axdemo.sh"
-  echo "  2. 要求を出す（LSUIElement なので Dock にも出ず自動終了する）:"
+  echo "  2. 要求を出す（27.3 では**ダイアログは出ない。要求が Recently Requested に記録されるだけ**で正常）:"
   echo "       open Kmp/bind/build/bundle/KonpeAxDemo.app --args --prompt"
-  echo "       tail -5 ~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log   # trusted=false と出れば要求は出た"
-  echo "  3. システム設定 → プライバシーとセキュリティ → アクセシビリティ →"
-  echo "     一覧に出た **KonpeAxDemo** のトグルを ON"
-  echo "     （※一覧に出るか自体が本次数の実機検証対象。出なければ下記ログと bundle ID/署名を確認）"
-  echo "  4. 再起動不要（アプリは毎回起動し直す形）。再実行:"
+  echo "       tail -3 ~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log   # trusted=false と出れば要求は記録された"
+  echo "  3. オーバーライド設定を開く（下の open で自動で開きます。飛べなければ"
+  echo "       システム設定 → プライバシーとセキュリティ →「システムとアプリ保護のオーバーライド」を手動で）:"
+  echo "       ・**＋** ボタン → **Recently Requested** に KonpeAxDemo が出ていればそれを選択"
+  echo "         （出ていなければ **Add App** で次を選択）:"
+  echo "         $(cd "$BIND_DIR" && pwd)/build/bundle/KonpeAxDemo.app"
+  echo "  4. 付与範囲を選ぶ（スコープはターゲット単位。デモの座標読みには TextEdit で十分）:"
+  echo "       ・**Choose Apps**（推奨・最小権限）→ リストに「テキストエディット」を追加 →"
+  echo "         各アプリのメニューを **At Any Time**（毎回許可作業をしたくなければ）→ 追加"
+  echo "       ・広域（本番相当）は **Override System Protections / Bypass System Protections**"
+  echo "         → 全カテゴリの OK を押して『Allow System & App Protection Override』→ パスワード認証"
+  echo "  5. アプリは**起動し直す**と判定が通る（常駐しないので再起動作業は不要）。再実行:"
   echo "       bash Kmp/bind/scripts/demo-ax.sh"
   echo "     → ログに 'focused window (AX 左上原点): ...' 行が出れば緑"
   echo ""
   echo "  ※ TCC はアプリの bundle ID + 署名 ID に紐付く（app.konpeto.konpetools.axdemo・ad-hoc）。"
   echo "    本番 ID app.konpeto.konpetools は流用禁止（許可が壊れる・kb-signing-tcc/D-2）。"
-  echo "  ※ 設定ペインを開きます..."
-  open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" || true
+  echo "    なお 27.3 の分割で**既存の許可はすべて保持**される（Apple 公式）。本番の既存許可は無事。"
+  echo "  ※ 深いリンク: 27.3/26C62 実測レポート（WinPin）では下リンク1が Override ペインに"
+  echo "    直行できると報告あり。飛べなければ手順 3 の手動移動へ（旧 Accessibility リンクは補足）:"
+  echo "      1) x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+  echo "      2) x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility（旧・着地は実機確認）"
+  echo "  ※ 設定を開きます..."
+  open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility" \
+    || open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" || true
   exit 0
 fi
 
@@ -72,7 +92,7 @@ verdict() {
     return 0
   elif grep -q "trusted=false" "$src" || grep -q "kAXErrorAPIDisabled" "$src"; then
     log "demo-ax: PERMISSION-PENDING（要求はエラーなく出た／権限なしの正常経路）"
-    log "  → 一覧に **KonpeAxDemo** が出たかは**実機確認待ち**。出していれば 'bash Kmp/bind/scripts/demo-ax.sh --grant-help' の 3→4 へ"
+    log "  → macOS 27.3 では 'bash Kmp/bind/scripts/demo-ax.sh --grant-help' の 3〜4（**システムとアプリ保護のオーバーライド** ペインで ＋/Add App → Choose Apps）へ。'アクセシビリティ' ペインには出ません（支援技術専用）"
     return 0
   else
     log "demo-ax: RED（想定外の結果。ログを確認）"
