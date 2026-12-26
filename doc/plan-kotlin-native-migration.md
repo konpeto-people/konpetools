@@ -79,6 +79,8 @@ R2/R8 の Swift 側残クローズは本 series と独立に進めてよい
   ① `check-api.sh` 180 本 → `konpeShell --lt-serve`（kexe 直接起動・stdout を LOG ファイルへ、
   `--port`/`--state` 等の引数口は Swift 版と同一に寄せる）② `check-start.ts` 52 本 → 起動対象を
   konpeShell に。偽 tailscale/pmset 差し替えと fake HOME/UserDefaults 分離は踏襲
+   （**2026-12-26 環境ポリシー: funnel 禁止 — 実 tailscale serve/funnel は検証でも実行しない。**
+   funnel 項目は偽 tailscale スタブのみで決定的に検証し、実機疎通は待機項目に載せない・kb-presentation §2）
   ③ `measure-load.sh` → konpeShell 常駐で Footprint ≤35MB・CPU avg ≤0.2%
   ④ `check-web-artifact.sh` → フロント成果物（`Resources/PresentationWeb`）はそのまま同梱、差分ゼロ
 - **R8 の教訓を Kotlin 側に先行移植**: listen 失敗は `start()` の同期 throw に寄せる
