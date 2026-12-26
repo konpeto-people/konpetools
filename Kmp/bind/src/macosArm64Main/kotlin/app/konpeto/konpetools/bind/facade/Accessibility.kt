@@ -460,9 +460,24 @@ class AxWindowHandle internal constructor(private val element: AXUIElementRef) {
         writeAxValue(element, ATTR_SIZE_NAME, platform.ApplicationServices.kAXValueTypeCGSize, w, h)
 
     /**
+     * 位置+サイズの一発 set（**読み戻しなし・sleep なし**・F2 遅延対策）。正 `TilingCenter.setFrame` の
+     * a0 セット本体と同対応で、メインスレッド同期ハンドラ（Carbon 発火）でも ms レベルで戻る。
+     * 検証リトライは呼び出し側（TilingModule）の非同期検証連鎖が gen ゲートで担う —
+     * 同期 [setFrame] を発火ハンドラ内で使うと読み戻し sleep がイベント列を詰まらせる（F2 の真因）。
+     */
+    fun writeFrameOnce(target: AxRect): AxWriteResult {
+        val pos = setPosition(target.x, target.y) // 位置→サイズの順（setFrame と同じ教訓・サイズ先は clamp バグ）
+        if (pos is AxWriteResult.PermissionDenied) return pos
+        val size = setSize(target.width, target.height)
+        return if (size != AxWriteResult.Ok) size else pos
+    }
+
+    /**
      * 一括適用: **位置→サイズの順**（Swift setFrame の教訓 — サイズ先だと「今の位置から画面に
      * 収まる」clamp が入り縦が足りない枠で確定する実測バグ）。50ms 読み戻して ≤1pt 収束まで
-     * 再適用（既定 3 回まで）。**同期 usleep 版**（R2。連打時の非同期连锁化は R3 検討）。
+     * 再適用（既定 3 回まで）。**同期 usleep 版**（R2）— 発火ハンドラ等のメインブロッカーになる
+     * 場所では使わず [writeFrameOnce] + モジュール側の非同期検証連鎖を使うこと（F2）。
+     * ここは selftest / デモ（bindTilingDemo）/ 診断の確定検証口として残す。
      */
     fun setFrame(target: AxRect, maxAttempts: Int = 3, retryDelayMs: Int = 50): AxFrameApply {
         var attempts = 0

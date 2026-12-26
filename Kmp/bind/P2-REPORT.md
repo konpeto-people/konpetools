@@ -495,3 +495,70 @@ NSRunLoop.currentRunLoop.addTimer(poll, NSRunLoopCommonModes) // .common なら�
 3. 27.3 の設定ペイン再編（§A 注記）は正も同じ URL のため**正と同等の欠点**として残る。実機見た目確認は司会/C。
 4. `openPastePermissionSettings` の実 open は dev で**未実行**（無許可時に設定窓を勝手に開かないため。`--open-paste-settings` で司会環境実行可）。
 5. `:shell:build` は他エージェントの :ui WIP で到達不可（§D）。
+
+---
+
+# P2-V 実機反馈ラウンド 2・F2（2026-12-26）— ⌘→/⌘← 連打後の適用滞留（B タスク）
+
+症状: 連打後、入力をやめてもタイリング変更が暫く続く。報告順=指示どうり（正読解→時計打ち→対策→回帰）。
+
+## A. 正の該当経路（読み取り実測）・結論から
+
+- `HotKeyCenter.handle` → `entry.handler()` は**同期**（Carbon C コールバック＝メインのイベントディスパッチ内で完結）。`fireTiling` → `tiling.apply` も同期。**正にイベントの間引き・合流・破棄は存在しない**。
+- 正が滞留を踏まない理由: `apply` 自体が**一発 set（pos+size 2 write ≈ ms レベル）で即戻る**設計。収束確認は `setFrame` の **asyncAfter(0.05s) 非同期連鎖（≤3 回）**が担い、連鎖は開始時の `setFrameGeneration` を引き継ぐ。途中で新しい apply（**gen++**）が入ると連鎖は「新しいセットで無効化 — 連鎖放棄」で自己消滅（**連打時のちらつき対策・正 M18**）。つまり「古い作業を後に書かない」機構は**正にある**。
+- **K/N 移植漏れが真因**: R2 の `AxWindowHandle.setFrame` は「同期 usleep 版」（KDoc に『連打時の非同期連鎖化は R3 検討』と明記のまま未実施）。applyTile が発火ハンドラ内で **読み戻し不一致毎に 50ms sleep×最大3 + AX 往復 ≈150ms+ を同期ブロック** → Carbon イベントがキューに積み上がり、入力をやめた後も N×150ms 適用が続く＝実症状と一致。
+- 対策は**正の機構（gen ゲート＋非同期検証連鎖）の移植**で解決。新しい破棄・間引きロジックは作っていないので**差分表行きの新設挙動なし**。非同期手段を asyncAfter → **一度限り NSTimer(.common)** に置き換えたのは基盤強制（K/N に dispatch block API なし）— F4 差分表の「基盤強制」区分でよい（新規の設計差ではない）。
+
+## B. 時計打ち（実測ログ・開発シェル=権限なしの到達点）
+
+計測器: `shell/system/TileTimingMain.kt`（新規・二プロセス。的=bindTilingTarget、applyTile と同一系列の AX 呼称を個別 wall-clock 計測）。`demo-tile.sh` 5) 節から実行。
+
+```
+shell-tile-timing op=appHandle ms=0.0
+shell-tile-timing op=focusedWindowHandle ms=33.3   # 初回のみ（AX IPC 初期化の一時コスト・2~3 回目からは 0.0）
+shell-tile-timing op=isFullScreen ms=0.0
+shell-tile-timing op=frame(pos+size) ms=0.0
+shell-tile-timing op=NSScreen.screens ms=0.1
+shell-tile-timing op=applyTile[0 RIGHT_HALF] ms=0.1 # 権限なし no-op 路
+shell-tile-timing op=pump0.35s(verify chain) ms=0.1 result=4 / 534.3 result=4 / 549.2 result=3（外れ値は下記）
+shell-tile-timing op=GC.collect ms=0.0              # GC 仮説は否定（明示 collect は 0ms）
+```
+
+- **AX 通信自体は速い**（失敗 IPC は ~0ms、初回のみ ~30ms の一時初期化）。遅延の本体はコード側 sleep。
+- **外れ値の正直記録**: 権限なし状態で pump（CFRunLoopRunInMode 0.35s）が約 2 回に 1 回 **~550ms**（result=4 HandledSource / 3 TimedOut が混在・3 回再現）。発火してくる source は当プロセス外（HIServices/TCC の未許可リトライ経路と推定されるが**当方領域で正体確定は不能**）。権限あり実機では発生経路が違うため、実機.timing で再確認項目として残す（実機ログに出れば司会へ）。
+- **実 ms（収束・sleep・set）は実機のみで取れる**: 同一 bundle ID バイナリで `tiletiming.kexe` を実行すると ①全呼称の実 ms ②**旧同期 setFrame vs 新連鎖の比較 1 発**（`OLD-sync setFrame(比較)` attempts 付き）③`shell-system-tile: apply … set=…ms` / 連鎖ログ（再適用/連鎖放棄）が出る。
+
+## C. 採用した対策（正へ寄せる・棄却との対比）
+
+| 案 | 採否 | 理由 |
+|---|---|---|
+| 正の gen ゲート＋非同期検証連鎖の**移植**（applyTile=一発 set 即返回） | **採用** | 正に実在（M18）。「古い連鎖が後から窓へ書く」を gen ズレ→Abandoned で排除 = 実質「最新のみ反映」。新設挙動なし |
+| 「適用実行中の新発火は最新 1 件だけ保持」等の**新設キュー/間引き** | 棄却 | apply が ms 級に戻れば滞留自体が消える（N×ms は体感なし）。破棄は正にない挙動で差分表行きになるため不要な限り作らない |
+| Carbon `EnableEventCoalescing`/`SetEventCoalescingMatch` | **棄却（使用不能を実測）** | 27.3 SDK ヘッダに**存在せず**（HIToolbox CarbonEvents.h の coalescing は mouse moved/drag 用の `SetMouseCoalescingEnabled` のみ・ホットキー無関係）。bind の platform.carbon（Carbon/Carbon.h cinterop）にも出ない。カーネル側の発火合流に頼る設計は不可能 |
+| dragWatch の同期 sleep 排除 | **併せて実施** | FullRestore が同期 setFrame（tick の .common 枠を塞ぐ）→ 正同様「一発 set＋検証連鎖」へ。LiveSizeSet は既に単発 `setSize`（正と同形・変更不要を確認） |
+
+実装（`TilingModule.kt`）: `setFrameGeneration`（正と同義）/ `writeFrameOnce`（facade 追加・正 setFrame a0 セット本体相当）/ `frameVerifyDecision`（**純関数**・判定順も正コールバックと同順: gen ズレ→放棄、読み不可→静かな終止、≤1pt→収束、attempt 尽きた→諦め、他→再適用）/ `scheduleFrameVerify`+`frameVerifyTick`（一度限り NSTimer 0.05s・**.common mode**・メインスレッド直発火）。
+正との差分（正直）: ①asyncAfter→NSTimer は基盤強制（上記）②`ApplyReport.landed/attempts` は applyTile で `null/1`（収束観測は連鎖側へ移った。**司会結線側は landed/attempts に依存しないこと**）③正の DiagLog 相当の実行ログを `shell-system-tile: apply … set=…ms` / 連鎖遷移で出す（実機の時間分解ログがこれになる）。
+
+## D. 決定的検査と回帰（2026-12-26）
+
+| 検証 | 結果 |
+|---|---|
+| 連鎖 golden C1〜C6（偽枠注入・headless。C3=gen ズレで古い連鎖が**書かない**、C6=連打後 古い連鎖 Abandoned×2＋最新のみ ReSet） | **全 OK**（tiling-module: GREEN に組み込み） |
+| `demo-tile.sh`（3 selftest=W1〜W10+C1〜C6 / 4 drag-live / **5 tile-timing 新節**） | GREEN / PENDING 正常 / PENDING 正常（失敗 IPC 実測まで） |
+| `:bind:build` / **`:shell:build`** | 緑 / **緑**（前回阻塞の ui WIP と Main.kt convert は着地済み） |
+| demo-facade / demo-update / demo-ax | GREEN / GREEN / PENDING 正常 |
+| shell/system 5 ファイル combine standalone compile | エラー 0 |
+
+## E. 実機待ち
+
+1. **連打症状の解消確認**（ユーザー）— apply が ms 級＋検証連鎖は非同期なので滞留は消えるはず。残れば実機の `shell-system-tile: apply … set=…ms` 連打ログを見る。
+2. **実 ms 取得**: 同一 bundle ID バイナリで `tiletiming.kexe --pid=<的> --rounds=6`（demo-tile.sh 5) と同じ実行。`OLD-sync setFrame(比較)` と新連鎖ログの対比が「1 件あたり内訳 ms」の最終証拠になる）。
+3. 権限なし pump の ~550ms 外れ値（§B）が権限あり実機でも出るか（出れば source の正体を別途追う）。
+
+## F. 変更一覧（F2・B 領域）
+
+- `Kmp/bind/src/.../facade/Accessibility.kt` — `writeFrameOnce`（非阻塞一発 set）追加・`setFrame` 同期版は selftest/デモ/診断専用と明記
+- `Kmp/shell/src/.../shell/system/TilingModule.kt` — gen ゲート・検証連鎖（frameVerifyDecision 純関数+NSTimer 実行側）・applyTile/FullRestore を非阻塞化・実行ログ追加・golden C1〜C6
+- `Kmp/shell/src/.../shell/system/TileTimingMain.kt` — 新規（時間分解計測ホスト・standalone main）
+- `Kmp/bind/scripts/demo-tile.sh` — 5) tile-timing 節追加

@@ -165,3 +165,44 @@ else
   log "drag-live: SKIP（kotlinc-native / klib 未取得＝他パッケージ WIP。着地後に再実行）"
 fi
 rm -rf "$TMP_LIVE"
+
+# --- 5) tile-timing（F2・適用 1 件の時間分解実測の HEADLESS 到達点）---
+# 症状「⌘→/⌘← 連打後、入力をやめても変更が続く」の切り分け計測（TileTimingMain・二プロセス）。
+# 権限なし（開発シェル）: 失敗 IPC の実測 + worst case 注記で `tile-timing: PERMISSION-PENDING`（exit 0）。
+# 権限あり（同一 bundle ID バイナリ・実機）: 全呼称の実 ms + `OLD-sync setFrame 比較` +
+# 検証連鎖ログ（shell-system-tile: apply … set=…ms）がそのまま時間分解になる → `tile-timing: MEASURED`。
+log ""
+log "== 5) tile-timing（F2 適用 1 件の時間分解・HEADLESS 到達点）=="
+TMP_TIMING="$(mktemp -d "${TMPDIR:-/tmp}/demo-tile-timing.XXXXXX")"
+if [ -n "${KONAN_DIR:-}" ] && [ -d "${CORE_KLIB:-/nonexistent}" ] && [ -d "${BIND_KLIB:-}" ]; then
+  cat > "$TMP_TIMING/timingmain.kt" <<'KT'
+import app.konpeto.konpetools.shell.system.tileTimingMain
+fun main(args: Array<String>) = tileTimingMain(args)
+KT
+  if "$KONAN_DIR/bin/kotlinc-native" -library "$CORE_KLIB" -library "$BIND_KLIB" \
+      -produce program -o "$TMP_TIMING/tiletiming" "$TMP_TIMING/timingmain.kt" \
+      "$KMP_DIR/shell/src/macosArm64Main/kotlin/app/konpeto/konpetools/shell/system/TilingModule.kt" \
+      "$KMP_DIR/shell/src/macosArm64Main/kotlin/app/konpeto/konpetools/shell/system/TileTimingMain.kt" \
+      >"$TMP_TIMING/compile.log" 2>&1 && [ -x "$TMP_TIMING/tiletiming.kexe" ]; then
+    : >"$TARGET_LOG"
+    "$TARGET_KEXE" --ttl=40 >"$TARGET_LOG" 2>&1 &
+    TARGET_PID3=$!
+    sleep 3
+    trc=0
+    "$TMP_TIMING/tiletiming.kexe" --pid="$TARGET_PID3" --rounds=6 2>&1 | tee -a "$LOG" || trc=$?
+    kill "$TARGET_PID3" 2>/dev/null || true
+    wait "$TARGET_PID3" 2>/dev/null || true
+    [ "$trc" -eq 0 ] || { log "tile-timing: RED（exit=$trc）"; rm -rf "$TMP_TIMING"; exit 1; }
+    if grep -q "tile-timing: PERMISSION-PENDING" "$LOG"; then
+      log "tile-timing: PERMISSION-PENDING（失敗 IPC の実測まで。実 ms は同一 bundle ID バイナリで実機実行）"
+    else
+      log "tile-timing: MEASURED（実 ms 取得）"
+    fi
+  else
+    grep -E "error" "$TMP_TIMING/compile.log" 2>/dev/null | head -5 | tee -a "$LOG" || true
+    log "tile-timing: SKIP（standalone コンパイル失敗）"
+  fi
+else
+  log "tile-timing: SKIP（kotlinc-native / klib 未取得＝他パッケージ WIP。着地後に再実行）"
+fi
+rm -rf "$TMP_TIMING"

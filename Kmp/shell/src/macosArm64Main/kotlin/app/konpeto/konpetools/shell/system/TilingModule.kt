@@ -21,6 +21,9 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.useContents
 import platform.AppKit.NSScreen
+import platform.Foundation.NSRunLoop
+import platform.Foundation.NSRunLoopCommonModes
+import platform.Foundation.NSTimer
 import platform.osx.PROC_PIDTASKINFO
 import platform.osx.proc_pidinfo
 import platform.osx.proc_taskinfo
@@ -156,15 +159,25 @@ class TilingModule(
             frame
         }
 
-        val apply = handle.setFrame(target)
+        // F2（連打遅れ）: 正 apply と同じ「gen++ → 一発 set（非阻塞）→ 非同期検証連鎖」。
+        // gen++ は走り続けている読み戻しリトライ連鎖の一括無効化（連打時のちらつき対策・正 M18）。
+        // 同期 handle.setFrame をここで呼ぶと読み戻し sleep（最大 3×50ms）が Carbon 発火ハンドラを
+        // 詰まらせ、入力をやめた後も滞留イベントの適用が続く（実症状の真因）。
+        setFrameGeneration += 1
+        val gen = setFrameGeneration
+        val writeStart = elapsedNanos()
+        val writeOnce = handle.writeFrameOnce(target)
+        val writeMs = (elapsedNanos() - writeStart) / 100_000 // 0.1ms 単位
+        if (writeOnce is AxWriteResult.Ok) scheduleFrameVerify(gen, handle, target, attempt = 0)
+        runtimeLog("apply ${tile.name} gen=$gen write=$writeOnce set=${writeMs / 10.0}ms")
         lastTile = TileRecord(pid, prev, appliedTile, destIndex)
         // ドラッグ監視アーム（Swift apply 末尾 startDragWatchIfNeeded と同じ・設定 off なら no-op。
         // write 失敗時も記録は残し arm は試みる — 正と同じ順序）。
         armDragWatch()
         return ApplyReport(
-            tile = tile, target = target, landed = apply.landed, write = apply.result,
-            attempts = apply.attempts,
-            note = when (apply.result) {
+            tile = tile, target = target, landed = null, write = writeOnce,
+            attempts = 1, // 読み戻し収束判定は非同期検証連鎖側（landed はそこでのみ観測）
+            note = when (writeOnce) {
                 is AxWriteResult.Ok -> "適用"
                 is AxWriteResult.PermissionDenied -> "権限なし（27.3 では Override ペイン）"
                 is AxWriteResult.Error -> "書込失敗"
@@ -172,7 +185,9 @@ class TilingModule(
         )
     }
 
-    /** 直近タイルの prevFrame へ戻す（selftest の write→restore・ドラッグ復帰の R3 実装でも再利用）。 */
+    /** 直近タイルの prevFrame へ戻す（selftest の write→restore・診断用）。
+     *  ここは**同期検証版 setFrame**（一回限りの操作で、発火ハンドラ内の連打経路ではない）。
+     *  正は ⌘↑ 復元経路そのものを M19 で廃止済み — メニュー等の常時結線はしないこと。 */
     fun restoreLast(targetPid: Int? = null): ApplyReport? {
         val rec = lastTile ?: return null
         val pid = targetPid ?: rec.pid
@@ -183,6 +198,82 @@ class TilingModule(
 
     /** 前回タイル記録（自己検証・診断用）。 */
     fun lastTileFrame(): AxRect? = lastTile?.frame
+
+    // ==== 読み戻し検証連鎖（F2・正 TilingCenter.setFrame の asyncAfter 連鎖の K/N 対応） ====
+    //
+    // 正の構造（Sources/TilingCenter.swift 精読）: apply/set は**一発 set のみで即戻る**。
+    // 収束確認は `DispatchQueue.main.asyncAfter(0.05)` の連鎖（≤3 回）が担い、連鎖は開始時の
+    // `setFrameGeneration` を引き継ぐ。途中で新しい apply（gen++）が入ったら連鎖は
+    // 「新しいセットで無効化 — 連鎖放棄」で自己消滅する（連打時のちらつき対策・M18）。
+    // K/N では asyncAfter の block API が使えないため、**一度限りの NSTimer（.common mode）**で
+    // 同じ位置（メイン RunLoop・0.05s）に検証を置く。Timer はこの内部連鎖専用で、
+    // 司会の結線義務（ドラッグ監視 Timer）には含まれない。判定本体 [frameVerifyDecision] は
+    // 純関数で、偽枠注入の golden（C1〜C5）で決定的に検証する。
+
+    /** 走り続けている検証連鎖を一括無効化する番号（正 `setFrameGeneration` と同対応・apply ごとにインクリメント）。 */
+    private var setFrameGeneration = 0
+
+    /** [frameVerifyDecision] の純判定結果（AX 実行は [frameVerifyTick] の外側だけが持つ）。 */
+    sealed interface FrameVerifyAction {
+        /** 目標と ≤1pt で収束。連鎖終了（正はログも出さない）。 */
+        data object Converged : FrameVerifyAction
+        /** 途中でも新しい set（gen ズレ）が入った → 古い連鎖は**書かずに**消える（連打で最新のみ反映）。 */
+        data object Abandoned : FrameVerifyAction
+        /** 試行上限（正 attempt<3 gate 相当）。これ以上の再適用は諦める。 */
+        data object GaveUp : FrameVerifyAction
+        /** 窓が消えた等（正の `guard let now else return` 相当・静かな終止）。 */
+        data object FrameUnreadable : FrameVerifyAction
+        /** ズレ残存 → もう一度一発 set して次の検証へ（正の「読戻し≠→再適用」）。 */
+        data class ReSet(val attempt: Int) : FrameVerifyAction
+    }
+
+    /**
+     * 検証連鎖 1 ティックの**純判定**（golden 検証可能・AX なし）。
+     * 判定順は正 setFrame のコールバックと同順: gen ズレ→放棄、読み取り不可→静かな終止、
+     * ≤1pt→収束、attempt 尽きた→諦め、それ以外→再適用（attempt+1）。
+     */
+    fun frameVerifyDecision(
+        chainGen: Int,
+        currentGen: Int,
+        landed: AxRect?,
+        target: AxRect,
+        attempt: Int,
+    ): FrameVerifyAction = when {
+        chainGen != currentGen -> FrameVerifyAction.Abandoned
+        landed == null -> FrameVerifyAction.FrameUnreadable
+        abs(landed.x - target.x) <= 1 && abs(landed.y - target.y) <= 1 &&
+            abs(landed.width - target.width) <= 1 && abs(landed.height - target.height) <= 1 -> FrameVerifyAction.Converged
+        attempt >= FRAME_MAX_ATTEMPTS -> FrameVerifyAction.GaveUp
+        else -> FrameVerifyAction.ReSet(attempt + 1)
+    }
+
+    /** 検証予定をメイン RunLoop（.common mode・メニュー開閉中も飛ぶ）に 0.05s で積む。 */
+    private fun scheduleFrameVerify(gen: Int, handle: AxWindowHandle, target: AxRect, attempt: Int) {
+        val timer = NSTimer.timerWithTimeInterval(FRAME_RETRY_DELAY_SEC, repeats = false, block = { _ ->
+            frameVerifyTick(gen, handle, target, attempt)
+        })
+        NSRunLoop.currentRunLoop.addTimer(timer, NSRunLoopCommonModes)
+    }
+
+    /** 検証連鎖 1 発の実行側（純判定 → AX 実行）。正の asyncAfter コールバック本体相当。 */
+    private fun frameVerifyTick(gen: Int, handle: AxWindowHandle, target: AxRect, attempt: Int) {
+        when (val action = frameVerifyDecision(gen, setFrameGeneration, handle.frame(), target, attempt)) {
+            is FrameVerifyAction.ReSet -> {
+                runtimeLog("setFrame a${attempt + 1} 読戻し不一致 — 再適用（gen=$gen）")
+                handle.writeFrameOnce(target)
+                scheduleFrameVerify(gen, handle, target, action.attempt)
+            }
+            FrameVerifyAction.Abandoned -> runtimeLog("setFrame a$attempt 新しいセットで無効化 — 連鎖放棄")
+            FrameVerifyAction.GaveUp -> runtimeLog("setFrame a$attempt 試行尽きた（target=$target）— 連鎖終了")
+            FrameVerifyAction.FrameUnreadable -> runtimeLog("setFrame a$attempt 読み戻し不可（窓クローズ等）— 連鎖終了")
+            FrameVerifyAction.Converged -> Unit // 正常収束は静か（正「遷移のみログ」）
+        }
+    }
+
+    /** 実行時ログ（正 DiagLog 相当・apply と連鎖の遷移のみ。毎ティックログはない）。 */
+    private fun runtimeLog(message: String) {
+        println("$RUNTIME_LOG_TAG $message")
+    }
 
     // ==== ドラッグ監視・復帰（P2-R4・Swift TilingCenter dragRestore 系の寄せて実装） ====
     //
@@ -441,7 +532,14 @@ class TilingModule(
         when (ev) {
             // 書き込み先は「そのティックの窓」に寄ったハンドル（乗り換え後/forget 後も有効な参照で打つ）
             is DragWatchEvent.LiveSizeSet -> (freshHandleOf(obs) ?: watchedHandle)?.setSize(ev.width, ev.height)
-            is DragWatchEvent.FullRestore -> (freshHandleOf(obs) ?: watchedHandle)?.setFrame(ev.target)
+            is DragWatchEvent.FullRestore -> {
+                // 正は検証リトライ付き setFrame（=gen ゲート付き非同期連鎖）。K/N も同じ形:
+                // 一発 set + 検証連鎖（同期 sleep 版を使うと 0.1s tick の .common 枠を塞ぐ・F2）。
+                val h = freshHandleOf(obs) ?: watchedHandle
+                if (h != null && h.writeFrameOnce(ev.target) is AxWriteResult.Ok) {
+                    scheduleFrameVerify(setFrameGeneration, h, ev.target, attempt = 0)
+                }
+            }
             else -> Unit
         }
         return ev
@@ -542,6 +640,14 @@ class TilingModule(
         /** 司会 Timer の推奨間隔 0.1s（正「ドラッグ中の即時復帰を見るので 0.1s」）。 */
         const val DRAG_WATCH_TICK_SEC = 0.1
 
+        // ---- 読み戻し検証連鎖の閾値（F2・正 setFrame の asyncAfter(0.05)/attempt<3 と同値） ----
+        /** 検証予定の間隔 0.05s（正 `asyncAfter(deadline: .now() + 0.05)`）。秒。 */
+        const val FRAME_RETRY_DELAY_SEC = 0.05
+        /** 再適用上限 3 回（正 `guard attempt < 3 else { return }`）。 */
+        const val FRAME_MAX_ATTEMPTS = 3
+        /** 実行時ログの接頭語（selftest と同一 prefix で grep できるように）。 */
+        const val RUNTIME_LOG_TAG = "shell-system-tile:"
+
         // carbon の定数（keyCode/modifiers 空間）。shell から platform.carbon は透過せず bind 経由で
         // 同じ数値を使うため、実値をここで固定（kVK_LeftArrow=123/Right=124/Up=126/Down=125、
         // cmdKey=256/shiftKey=512/optionKey=2048/controlKey=4096 — Carbon Events.h 実測値）。
@@ -604,9 +710,10 @@ class TilingModule(
             println("shell-system-tile: leak loops=200 resident $before200 -> $after200 diffKB=${(after200 - before200) / 1024} leak=${if (leakOk) "PASS" else "REVIEW"}")
 
             val dragGolden = dragWatchGolden()
-            val ok = goldenRightHalf && cycleOk && leakOk && writeOk && dragGolden
+            val chainGolden = chainVerifyGolden()
+            val ok = goldenRightHalf && cycleOk && leakOk && writeOk && dragGolden && chainGolden
             println("shell-system-tile: ${if (ok) "tiling-module: GREEN" else "tiling-module: RED"}" +
-                "（golden+巡回一致+リーク+ドラッグ遷移。write→restore 実測は bindTilingDemo 対別プロセス側）")
+                "（golden+巡回一致+リーク+ドラッグ遷移+検証連鎖。write→restore 実測は bindTilingDemo 対別プロセス側）")
             return if (ok) 0 else 1
         }
 
@@ -719,6 +826,48 @@ class TilingModule(
             m7.tickDragWatch(DragObservation.Tracked(tileFrame, null), true, true, t(100))
             val e10 = m7.tickDragWatch(DragObservation.Tracked(null, null), true, true, t(600))
             check("W10 追跡窓が読めない（クローズ等）→TargetReleased", e10 is DragWatchEvent.TargetReleased && m7.lastTileFrame() == null, "$e10")
+
+            return ok
+        }
+
+        /**
+         * 読み戻し検証連鎖 golden（F2・正 setFrame 連鎖の純判定 [frameVerifyDecision] を
+         * **偽枠注入で決定的に検証**・AX/Timer なしで動く）。連打時の「最新のみ反映・
+         * 古い連鎖は書かない」は C3（gen ズレ→Abandoned）が担う。
+         */
+        private fun chainVerifyGolden(): Boolean {
+            var ok = true
+            fun check(name: String, cond: Boolean, detail: String = "") {
+                println("shell-system-tile: chain-$name -> ${if (cond) "OK" else "NG"}${if (detail.isEmpty()) "" else "（$detail）"}")
+                if (!cond) ok = false
+            }
+            val m = TilingModule()
+            val target = AxRect(960.0, 30.0, 960.0, 1020.0)
+            val landedOk = AxRect(960.5, 30.5, 960.5, 1020.0)  // ≤1pt 内
+            val landedEdge = AxRect(961.0, 30.0, 960.0, 1020.0) // ちょうど 1pt（収束側）
+            val landedOff = AxRect(962.0, 30.0, 960.0, 1020.0)  // 2pt ズレ
+            check("C1 ズレ 2pt・attempt0 → ReSet(1)（正「読戻し≠→再適用」）",
+                m.frameVerifyDecision(1, 1, landedOff, target, 0) == FrameVerifyAction.ReSet(1))
+            check("C2 収束（≤1pt）→ Converged",
+                m.frameVerifyDecision(1, 1, landedOk, target, 1) == FrameVerifyAction.Converged)
+            check("C2b 境界ちょうど 1pt は収束側（正 ≤1 と同条件）",
+                m.frameVerifyDecision(1, 1, landedEdge, target, 0) == FrameVerifyAction.Converged)
+            check("C3 連打で gen ズレ → Abandoned（古い連鎖は**書かず**に消える＝最新のみ反映）",
+                m.frameVerifyDecision(1, 2, landedOff, target, 0) == FrameVerifyAction.Abandoned)
+            check("C4 試行尽き（attempt=3）でまだズレ → GaveUp（正 attempt<3 gate 相当）",
+                m.frameVerifyDecision(1, 1, landedOff, target, 3) == FrameVerifyAction.GaveUp)
+            check("C5 読み取り不可（窓クローズ等）→ FrameUnreadable（正 guard let 相当）",
+                m.frameVerifyDecision(1, 1, null, target, 0) == FrameVerifyAction.FrameUnreadable)
+            // 連打シミュレーション: apply×3 相当の gen を進め、古い連鎖（gen=1/2）の最終判定が
+            // すべて Abandoned になること＝「滞留连锁が後から窓へ書く」現象の不在を保証
+            val m2 = TilingModule()
+            m2.setFrameGeneration += 3
+            val stale1 = m2.frameVerifyDecision(1, m2.setFrameGeneration, landedOff, target, 0)
+            val stale2 = m2.frameVerifyDecision(2, m2.setFrameGeneration, landedOff, target, 1)
+            val latest = m2.frameVerifyDecision(3, m2.setFrameGeneration, landedOff, target, 0)
+            check("C6 連打後: 古い連鎖 gen=1/2 は Abandoned・最新 gen=3 のみ ReSet（最新反映・古い破棄）",
+                stale1 == FrameVerifyAction.Abandoned && stale2 == FrameVerifyAction.Abandoned &&
+                    latest == FrameVerifyAction.ReSet(1), "$stale1/$stale2/$latest")
 
             return ok
         }
