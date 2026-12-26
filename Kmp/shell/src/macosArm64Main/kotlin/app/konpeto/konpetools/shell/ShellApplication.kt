@@ -12,32 +12,41 @@ import app.konpeto.konpetools.bind.facade.BindHotKeys
 import app.konpeto.konpetools.bind.facade.HotKeyRegisterResult
 import app.konpeto.konpetools.core.api.AppSettings
 import app.konpeto.konpetools.core.api.HistoryStore
+import app.konpeto.konpetools.core.api.Tile
 import app.konpeto.konpetools.shell.system.BatteryModule
 import app.konpeto.konpetools.shell.system.TilingModule
+import app.konpeto.konpetools.shell.system.UpdateModule
 import app.konpeto.konpetools.shell.uimods.PreferencesKeyValueStore
 import app.konpeto.konpetools.shell.uimods.SettingsModule
+import app.konpeto.konpetools.ui.components.ArrowKeys
 import app.konpeto.konpetools.ui.components.HistoryPanel
 import app.konpeto.konpetools.ui.components.MenuController
 import app.konpeto.konpetools.ui.components.MenuDivider
 import app.konpeto.konpetools.ui.components.MenuEntry
 import app.konpeto.konpetools.ui.components.MenuLiveEntry
 import app.konpeto.konpetools.ui.components.MenuNode
+import app.konpeto.konpetools.ui.components.MenuSubmenu
 import app.konpeto.konpetools.ui.components.SettingsFormTarget
 import app.konpeto.konpetools.ui.components.SettingsFormWindow
 import app.konpeto.konpetools.ui.components.StatusItemHost
+import app.konpeto.konpetools.ui.components.installTargetAction
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.AppKit.NSApplication
 import platform.AppKit.NSApplicationActivationPolicy
 import platform.AppKit.NSApplicationDelegateProtocol
 import platform.AppKit.NSEventModifierFlagCommand
+import platform.AppKit.NSEventModifierFlagControl
 import platform.AppKit.NSEventModifierFlagOption
+import platform.AppKit.NSEventModifierFlagShift
 import platform.AppKit.NSPasteboard
 import platform.AppKit.NSStatusItem
 import platform.Foundation.NSNotification
+import platform.Foundation.NSTimer
 import platform.darwin.NSObject
 import platform.darwin.dispatch_after
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_time
+import platform.darwin.sel_registerName
 import platform.posix.fflush
 
 private const val TAG = "konpe-shell"
@@ -61,6 +70,14 @@ class ShellApplication(
     // （Swift AppDelegate.TilingShortcuts と同じ既定・同じ「常に登録」）。設定 OFF ゲートは
     // R3（core に tilingEnabled キーが無い — Swift も常時登録なので既定 true で一致）。
     private val tiling = TilingModule()
+
+    // 更新チェック（B UpdateModule）。demo/dev 版数は checkOnce の guard で fetch 前に no-op。
+    // 本番版数での実行は当面 Swift Updater 続投（K/N 側に本番書き換え経路なし・21ed1fd の設計決定）。
+    // 同期 checkOnce をメイン RunLoop で呼ぶのは dev で no-op のため当面可（UI ストールしうる
+    // 本番運用時はスレッド境界を R4/本番結線で分離 — B report §F の推奨どおり）。
+    private val update = UpdateModule()
+    private var updateFirstTimer: NSTimer? = null
+    private var updateDailyTimer: NSTimer? = null
 
     // クリップボード記録（P2 移植順の先頭）。既定ディレクトリ = Swift 版と同じ
     // Application Support/KonpeTools で、**history.json を共有する**（移行期間の連続性重視。
@@ -125,6 +142,7 @@ class ShellApplication(
             // selectAndSend（書込+⌘V 小遅延）→ 部品 orderOut → 遅延切れ ⌘V が前面アプリへ）
             historyPanel.onSelect = { text -> clipboard.selectAndSend(text) }
             clipboard.start()
+            startUpdateChecks()
         } catch (t: Throwable) {
             launchError = t.message ?: t.toString()
             println("$TAG FAIL: 結線に失敗: $launchError")
@@ -151,7 +169,41 @@ class ShellApplication(
     /** メニュー宣言（C の MenuKit に流すだけ。部品の作り込みは ui/components）。 */
     private fun buildMenuAndStatusItem() {
         val optCmd = NSEventModifierFlagOption or NSEventModifierFlagCommand
+        val cmd = NSEventModifierFlagCommand
+        val cmdCtrl = NSEventModifierFlagCommand or NSEventModifierFlagControl
+        val cmdShift = NSEventModifierFlagCommand or NSEventModifierFlagShift
         val nodes = buildList<MenuNode> {
+            // タイル（Swift AppDelegate と同じ構成: 1/3・2/3 系は既定キー無しで行き着けるよう
+            // 最上位・キー付き 7 個は「その他…」submenu=MenuSubmenu=D-15。アイコンは
+            // macOS 27 の preferredImageVisibility 結線不能により非表示でも正常=MenuKit §16）
+            add(MenuEntry("左 1/3", "menu.tile.leftThird", { applyTileFromMenu(Tile.LEFT_THIRD) }))
+            add(MenuEntry("中央 1/3", "menu.tile.centerThird", { applyTileFromMenu(Tile.CENTER_THIRD) }))
+            add(MenuEntry("右 1/3", "menu.tile.rightThird", { applyTileFromMenu(Tile.RIGHT_THIRD) }))
+            add(MenuEntry("左 2/3", "menu.tile.leftTwoThirds", { applyTileFromMenu(Tile.LEFT_TWO_THIRDS) }))
+            add(MenuEntry("右 2/3", "menu.tile.rightTwoThirds", { applyTileFromMenu(Tile.RIGHT_TWO_THIRDS) }))
+            add(
+                MenuSubmenu(
+                    title = "その他…",
+                    symbolName = "square.grid.2x2",
+                    items = listOf(
+                        MenuEntry("左半分", "menu.tile.left", { applyTileFromMenu(Tile.LEFT_HALF) },
+                            keyEquivalent = ArrowKeys.LEFT, keyEquivalentModifierMask = cmd),
+                        MenuEntry("右半分", "menu.tile.right", { applyTileFromMenu(Tile.RIGHT_HALF) },
+                            keyEquivalent = ArrowKeys.RIGHT, keyEquivalentModifierMask = cmd),
+                        MenuEntry("最大化", "menu.tile.max", { applyTileFromMenu(Tile.MAXIMIZED) },
+                            keyEquivalent = ArrowKeys.UP, keyEquivalentModifierMask = cmd),
+                        MenuEntry("左上 1/4", "menu.tile.topLeft", { applyTileFromMenu(Tile.TOP_LEFT) },
+                            keyEquivalent = ArrowKeys.LEFT, keyEquivalentModifierMask = cmdCtrl),
+                        MenuEntry("右上 1/4", "menu.tile.topRight", { applyTileFromMenu(Tile.TOP_RIGHT) },
+                            keyEquivalent = ArrowKeys.RIGHT, keyEquivalentModifierMask = cmdCtrl),
+                        MenuEntry("左下 1/4", "menu.tile.bottomLeft", { applyTileFromMenu(Tile.BOTTOM_LEFT) },
+                            keyEquivalent = ArrowKeys.LEFT, keyEquivalentModifierMask = cmdShift),
+                        MenuEntry("右下 1/4", "menu.tile.bottomRight", { applyTileFromMenu(Tile.BOTTOM_RIGHT) },
+                            keyEquivalent = ArrowKeys.RIGHT, keyEquivalentModifierMask = cmdShift),
+                    ),
+                ),
+            )
+            add(MenuDivider)
             if (settings.batteryMenuBarEnabled) {
                 // ライブ行: メニューを開く直前に MenuController が再評価する（B BatteryModule）
                 add(MenuLiveEntry("battery") { battery.currentMenuState().buttonText })
@@ -206,6 +258,41 @@ class ShellApplication(
         val failed = results.filterIsInstance<HotKeyRegisterResult.Failed>()
         println("$TAG tiling hotkeys registered=${results.size - failed.size}/${results.size}（一元管理 registeredCount=${BindHotKeys.registeredCount}）")
         failed.forEach { println("$TAG FAIL: tiling hotkey 登録失敗 id=${it.id} status=${it.status}（${it.reason}）") }
+    }
+
+    /** メニューからのタイル適用（Swift makeTileItem→applyTile と同じ。「その他…」経由の実行口）。 */
+    private fun applyTileFromMenu(tile: Tile) {
+        val rep = tiling.applyTile(tile)
+        println("$TAG menu tile ${tile} -> target=${rep.target} landed=${rep.landed} write=${rep.write} note=${rep.note}")
+        fflush(null)
+    }
+
+    /**
+     * 更新チェックの Timer 結線（B UpdateModule・Swift と同じ周期: 起動 10s → 以後 1 日）。
+     * 開発ビルド（版数 "development"）は checkOnce の現行版数 guard で**fetch 前に no-op**
+     （デモで GitHub を叩かない）。auto=true の失敗は静か（Swift と同じ）。
+     * 適用（NSAlert 等 UI）は当面 Swift Updater 続投のため未結線・B の R4 枠。
+     */
+    private fun startUpdateChecks() {
+        // selector は名前同一でよいため handler 内からも sel_registerName で引く
+        // （installTargetAction は名前キーのハンドラ表に再登録するだけ・冪等）
+        val name = "konpeUpdateCheck:"
+        installTargetAction(this, name) { _ ->
+            when (val r = update.checkOnce(auto = true)) {
+                is UpdateModule.CheckResult.Failed -> Unit // dev 版数/通信失敗 — auto は無言
+                else -> println("$TAG update check: $r")
+            }
+            fflush(null)
+            if (updateDailyTimer == null) {
+                updateDailyTimer = NSTimer.scheduledTimerWithTimeInterval(
+                    UpdateModule.CHECK_INTERVAL_SEC.toDouble(), this, sel_registerName(name), null, true,
+                )
+            }
+        }
+        updateFirstTimer = NSTimer.scheduledTimerWithTimeInterval(
+            UpdateModule.STARTUP_DELAY_SEC.toDouble(), this, sel_registerName(name), null, false,
+        )
+        println("$TAG update checks scheduled（10s 後初回・以後 1 日。dev 版数は fetch 前に no-op）")
     }
 
     // MARK: - --clip-selftest（記録ループの自走検査・本番 history.json は触らない）
@@ -274,6 +361,11 @@ class ShellApplication(
         // 内部で画面幾何を使うため、ここでは「モジュール生成済み＋キー全数登録」で担保し、
         // 計算 golden 本体は bind の tiling-module-selftest（HEADLESS 緑）に委ねる）
         check("tilingWired", tiling.id == "window-tiling", tiling.displayName)
+        // Updater: 結線のみ（dev 版数で checkOnce は fetch 前に no-op・Timer 手配済み）
+        check(
+            "updateWired", update.id == "self-update" && updateFirstTimer != null,
+            "first=${updateFirstTimer != null} daily=${updateDailyTimer != null}（dev 版数=fetch 前 no-op）",
+        )
         // 窓の開閉（accessory でも makeKeyAndOrderFront は効う — ui デモ実測の挙動）
         settingsWindow.toggle()
         val sv = settingsWindow.isVisible()
