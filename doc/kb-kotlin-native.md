@@ -115,7 +115,13 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
 - **bundling されていない kexe からの AX 要求は一覧に出ない**（実機反馈: kexe `--prompt` では
   何も出ず）。TCC は主体を .app（bundle ID+署名）として登録するため、`.app にバンドルして
   open 起動`して要求を出すこと（`Kmp/bind/scripts/bundle-axdemo.sh`。※要求の行き先ペインは
-  27.3 では下記の「システムとアプリ保護のオーバーライド」側）。`open` 起動は stdout が
+  27.3 では下記の「システムとアプリ保護のオーバーライド」側）
+- **開発シェルでは `NSPasteboard.general` が空セッション**（`changeCount` 常に 0、
+  `writeObjects` しても上がらない・`pbcopy` も別セッションに当たる。実測）。クリップボードの
+  検証は **.app 化して `open` 起動**して行うこと（`scripts/kn-bundle-shell.sh` →
+  `open KonpeShell.app --args --clip-selftest`。ログは tty でない stdout を
+  `freopen` で `~/Library/Logs/KonpeShell/` へ差し替えて拾う）。TCC の
+  「launchd System domain」の壁と同じ系譜。`open` 起動は stdout が
  取れないので**ログは必ずファイルへ**（~/Library/Logs/…）。`platform.posix` に `ACCESS_DEFAULT`
   は無い（mkdir mode は `0x1C0u` 直書き）
 - **macOS 27.3 で AX 許可モデルが分割された（2026-11-16 アナウンス・確定情報）**。

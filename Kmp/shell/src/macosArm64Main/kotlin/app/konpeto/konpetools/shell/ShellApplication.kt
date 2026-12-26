@@ -11,11 +11,11 @@ package app.konpeto.konpetools.shell
 import app.konpeto.konpetools.bind.facade.BindHotKeys
 import app.konpeto.konpetools.bind.facade.HotKeyRegisterResult
 import app.konpeto.konpetools.core.api.AppSettings
+import app.konpeto.konpetools.core.api.HistoryStore
 import app.konpeto.konpetools.shell.system.BatteryModule
 import app.konpeto.konpetools.shell.uimods.PreferencesKeyValueStore
 import app.konpeto.konpetools.shell.uimods.SettingsModule
 import app.konpeto.konpetools.ui.components.HistoryPanel
-import app.konpeto.konpetools.ui.components.HistoryRowSource
 import app.konpeto.konpetools.ui.components.MenuController
 import app.konpeto.konpetools.ui.components.MenuDivider
 import app.konpeto.konpetools.ui.components.MenuEntry
@@ -29,8 +29,9 @@ import platform.AppKit.NSApplicationActivationPolicy
 import platform.AppKit.NSApplicationDelegateProtocol
 import platform.AppKit.NSEventModifierFlagCommand
 import platform.AppKit.NSEventModifierFlagOption
-import platform.Foundation.NSNotification
+import platform.AppKit.NSPasteboard
 import platform.AppKit.NSStatusItem
+import platform.Foundation.NSNotification
 import platform.darwin.NSObject
 import platform.darwin.dispatch_after
 import platform.darwin.dispatch_get_main_queue
@@ -39,18 +40,14 @@ import platform.posix.fflush
 
 private const val TAG = "konpe-shell"
 
-/// 履歴データソースの暫定実装（P2 の移植順ではクリップボード記録が先頭だが、
-/// clipboard モジュール結線まで**常に 0 件**）。空状態の表示仕様は C が部品側で担保済み。
-private object EmptyHistorySource : HistoryRowSource {
-    override fun rowCount(): Int = 0
-    override fun textAt(index: Int): String = ""
-}
-
 /// 常駐アプリ本体。NSApplication の delegate として、GUI セッション接続が確立した
 /// 直後（applicationDidFinishLaunching）にメニュー・ホットキー・窓を構築する。
 /// `--gui-selftest` では構築結果を自己検査して 2.5s 後に自動終了する（司会・HEADLESS 検証口）。
 @OptIn(ExperimentalForeignApi::class)
-class ShellApplication(private val guiSelfTest: Boolean) : NSObject(), NSApplicationDelegateProtocol {
+class ShellApplication(
+    private val guiSelfTest: Boolean,
+    private val clipSelfTest: Boolean = false,
+) : NSObject(), NSApplicationDelegateProtocol {
 
     // --- 結線するモジュール群（生成順: store → settings → 各部品） ---
     private val prefs = PreferencesKeyValueStore()
@@ -58,11 +55,24 @@ class ShellApplication(private val guiSelfTest: Boolean) : NSObject(), NSApplica
     private val settings: AppSettings get() = settingsModule.settings
     private val battery = BatteryModule()
 
+    // クリップボード記録（P2 移植順の先頭）。既定ディレクトリ = Swift 版と同じ
+    // Application Support/KonpeTools で、**history.json を共有する**（移行期間の連続性重視。
+    // Swift 版と同時起動すると last-writer-wins で競合するため同時運用しないこと）。
+    // --clip-selftest ときだけ /tmp の使い捨て store（本番履歴を汚さない）
+    private val clipboard = ClipboardModule(
+        bridge = MacPasteboardBridge,
+        store = HistoryStore(
+            directory = if (clipSelfTest) "/tmp/konpe-clip-selftest" else HistoryStore.defaultDirectory(),
+            maxCount = settingsModule.settings.maxHistoryCount,
+        ),
+        settings = settingsModule.settings,
+    )
+
     private val menuController = MenuController()
     private val statusHost = StatusItemHost()
 
     private val historyPanel = HistoryPanel(
-        source = EmptyHistorySource,
+        source = clipboard.rowSource, // 実データ供給（0 件なら部品側の空状態表示）
         windowTitle = "貼付履歴",
         titleSuffix = settingsModule.historyTitleSuffix(),
     )
@@ -85,6 +95,9 @@ class ShellApplication(private val guiSelfTest: Boolean) : NSObject(), NSApplica
         try {
             buildMenuAndStatusItem()
             registerGlobalShortcut()
+            // クリップボード記録開始（メイン RunLoop Timer・D-5 のポーリング）
+            clipboard.onHistoryChanged = { historyPanel.refresh() }
+            clipboard.start()
         } catch (t: Throwable) {
             launchError = t.message ?: t.toString()
             println("$TAG FAIL: 結線に失敗: $launchError")
@@ -95,6 +108,11 @@ class ShellApplication(private val guiSelfTest: Boolean) : NSObject(), NSApplica
             // 2.5s 後に自己検査 → 自動終了（terminate: は run() に戻らないので結果はここで印字）
             val whenNano = dispatch_time(0uL, 2_500_000_000L)
             dispatch_after(whenNano, dispatch_get_main_queue()) { runGuiSelfTestAndQuit() }
+        } else if (clipSelfTest) {
+            // 記録タイマーを 1 周走らせてから検査（0.5s 周期 + 余裕）
+            dispatch_after(dispatch_time(0uL, 900_000_000L), dispatch_get_main_queue()) {
+                runClipSelfTestAndQuit()
+            }
         } else {
             println("$TAG ready: メニュー常駐。履歴=⌥⌘V / 設定=⌘, / 終了はメニューから")
             fflush(null)
@@ -151,11 +169,54 @@ class ShellApplication(private val guiSelfTest: Boolean) : NSObject(), NSApplica
         }
     }
 
-    /** 終了 1 経路: ホットキー全解除 → terminate（メニュー項目と同一経路）。 */
+    // MARK: - --clip-selftest（記録ループの自走検査・本番 history.json は触らない）
+
+    /**
+     * 同じプロセス（= 同じペーストボードセッション）で
+     * 「書き込み → ポーリング記録 → 書き戻し（self 目印）→ 再記録されない」までを検証する。
+     * 開発シェルから叩く `pbcopy` は別セッションのペーストボードに当たるため、
+     * 記録ループ自体の検査はプロセス内完結が確実（GUI 実機 E2E はユーザー確認項目のまま残す）。
+     */
+    private fun runClipSelfTestAndQuit() {
+        // 実行ごとに一意マーカー（/tmp store の残数据での偽 PASS を防ぐ）
+        val marker = "kotlin-clip-selftest-${platform.posix.time(null)}"
+        val results = mutableListOf<Pair<String, Boolean>>()
+        fun check(label: String, ok: Boolean, detail: String = "") {
+            results += label to ok
+            println("$TAG selfcheck $label ok=$ok${if (detail.isNotEmpty()) " ($detail)" else ""}")
+        }
+        // 1) 目印なしの素の書き込み → タイマーポーリング（0.5s）で記録されるはず
+        val pb = NSPasteboard.generalPasteboard
+        val cc0 = pb.changeCount
+        pb.clearContents()
+        pb.writeObjects(listOf(marker))
+        val cc1 = pb.changeCount
+        val direct = pb.stringForType("public.utf8-plain-text")
+        println("$TAG clipdiag cc:$cc0->$cc1 direct=$direct record=${MacPasteboardBridge.stringForRecord()} bridgeCc=${MacPasteboardBridge.changeCount}")
+        clipboard.pollOnce() // 周期を待てない場合の保険（timer 周りと二重でも add は冪等）
+        val timerFired = clipboard.rowSource.rowCount()
+        val recorded = clipboard.store.items.any { it.text == marker }
+        check("clipRecorded", recorded, "rows=$timerFired")
+        // 2) 書き戻し（self 目印付き）→ 直後のポーリングで**再記録されない**こと（ループ防止）
+        val before = clipboard.rowSource.rowCount()
+        clipboard.returnToPasteboard(marker)
+        clipboard.pollOnce()
+        check("clipNoSelfLoop", clipboard.rowSource.rowCount() == before, "before=$before")
+        val failed = results.count { !it.second }
+        println(if (failed == 0) "$TAG clip-selftest: PASS (${results.size} 項目)" else "$TAG clip-selftest: FAIL failed=$failed")
+        fflush(null)
+        quit()
+    }
+
+    /** 終了 1 経路: 記録停止・ホットキー全解除 → terminate（メニュー項目と同一経路）。 */
     private fun quit() {
+        clipboard.stop()
         BindHotKeys.unregisterAll()
         NSApplication.sharedApplication.terminate(null)
     }
+
+    /** 自己検査ログ用: 保存先ファイルの表示（Swift 版と同じ history.json を共有していることの確認口）。 */
+    private fun clipboardStoreFileNote(): String = clipboard.store.fileURL
 
     // MARK: - --gui-selftest（司会 HEADLESS 検証口）
 
@@ -174,6 +235,7 @@ class ShellApplication(private val guiSelfTest: Boolean) : NSObject(), NSApplica
         val sv = settingsWindow.isVisible()
         settingsWindow.toggle()
         check("settingsOpenClose", sv && !settingsWindow.isVisible())
+        check("clipboardRunning", clipboard.isRunning, "store=${clipboard.rowSource.rowCount()}件 file=${clipboardStoreFileNote()}")
         historyPanel.toggle()
         val hv = historyPanel.isVisible()
         historyPanel.toggle()
