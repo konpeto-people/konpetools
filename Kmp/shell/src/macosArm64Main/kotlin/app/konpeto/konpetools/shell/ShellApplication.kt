@@ -8,17 +8,19 @@
 // 登録は applicationDidFinishLaunching 以降（本番 Swift と同じタイミング）。
 package app.konpeto.konpetools.shell
 
+import app.konpeto.konpetools.bind.facade.BindAccessibility
 import app.konpeto.konpetools.bind.facade.BindHotKeys
 import app.konpeto.konpetools.bind.facade.HotKeyRegisterResult
 import app.konpeto.konpetools.core.api.AppSettings
 import app.konpeto.konpetools.core.api.HistoryStore
 import app.konpeto.konpetools.core.api.Tile
+import app.konpeto.konpetools.shell.system.AlertCopy
 import app.konpeto.konpetools.shell.system.BatteryModule
 import app.konpeto.konpetools.shell.system.TilingModule
 import app.konpeto.konpetools.shell.system.UpdateModule
 import app.konpeto.konpetools.shell.uimods.PreferencesKeyValueStore
 import app.konpeto.konpetools.shell.uimods.SettingsModule
-import app.konpeto.konpetools.ui.components.ArrowKeys
+import app.konpeto.konpetools.ui.components.BatteryIcon
 import app.konpeto.konpetools.ui.components.HistoryPanel
 import app.konpeto.konpetools.ui.components.MenuController
 import app.konpeto.konpetools.ui.components.MenuDivider
@@ -29,17 +31,23 @@ import app.konpeto.konpetools.ui.components.MenuSubmenu
 import app.konpeto.konpetools.ui.components.SettingsFormTarget
 import app.konpeto.konpetools.ui.components.SettingsFormWindow
 import app.konpeto.konpetools.ui.components.StatusItemHost
+import app.konpeto.konpetools.ui.components.TileIcons
 import app.konpeto.konpetools.ui.components.installTargetAction
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.AppKit.NSAlert
+import platform.AppKit.NSAlertFirstButtonReturn
 import platform.AppKit.NSApplication
 import platform.AppKit.NSApplicationActivationPolicy
 import platform.AppKit.NSApplicationDelegateProtocol
 import platform.AppKit.NSEventModifierFlagCommand
-import platform.AppKit.NSEventModifierFlagControl
 import platform.AppKit.NSEventModifierFlagOption
-import platform.AppKit.NSEventModifierFlagShift
+import platform.AppKit.NSImageLeft
+import platform.AppKit.NSImageOnly
+import platform.AppKit.NSMenu
+import platform.AppKit.NSMenuItem
 import platform.AppKit.NSPasteboard
 import platform.AppKit.NSStatusItem
+import platform.Foundation.NSBundle
 import platform.Foundation.NSNotification
 import platform.Foundation.NSRunLoop
 import platform.Foundation.NSRunLoopCommonModes
@@ -83,6 +91,14 @@ class ShellApplication(
 
     // ドラッグ復帰の監視 Timer（.common mode・armed の間だけ張る。B R4 §E の sync 形）
     private var dragTimer: NSTimer? = null
+
+    // バッテリー独立ステータスアイテム（P2-V V2・正 BatteryCenter の対応口）
+    private val batteryHost = StatusItemHost()
+    private var batteryStatusItem: NSStatusItem? = null
+    private var batteryInfoHealth: NSMenuItem? = null
+    private var batteryInfoPower: NSMenuItem? = null
+    private var batteryLastKey: String? = null
+    private var batteryFallbackTimer: NSTimer? = null
 
     // クリップボード記録（P2 移植順の先頭）。既定ディレクトリ = Swift 版と同じ
     // Application Support/KonpeTools で、**history.json を共有する**（移行期間の連続性重視。
@@ -148,6 +164,7 @@ class ShellApplication(
             historyPanel.onSelect = { text -> clipboard.selectAndSend(text) }
             clipboard.start()
             startUpdateChecks()
+            configureBatteryStatusItem()
         } catch (t: Throwable) {
             launchError = t.message ?: t.toString()
             println("$TAG FAIL: 結線に失敗: $launchError")
@@ -171,71 +188,142 @@ class ShellApplication(
 
     // MARK: - 構築
 
-    /** メニュー宣言（C の MenuKit に流すだけ。部品の作り込みは ui/components）。 */
+    /**
+     * バッテリー独立ステータスアイテム（正 BatteryCenter・P2-V V2）。**メニュー内の行ではなく
+     * メニューバーに separate なアイテム**として出す（正と同じ形。先のメニュー内ライブ行は廃止）。
+     * - variableLength・電池アイコン（% 焼込・C の BatteryIcon が正 1:1 移植）+ " 3:09" 形式 text
+     * - クリックで**情報メニュー**（健康度/充電電力の 2 行のみ・操作項目なし・nil 行は hidden）
+     * - 更新: 正と同型 IOPS 通知（B PowerNotifications）+ 5s フォールバック Timer（B 推奨）。
+     *   changeKey ガードで同一状態の再描画を避ける（正 lastShownKey と同じ役割）
+     */
+    private fun configureBatteryStatusItem() {
+        // 情報メニューの 2 行は直管理（MenuKit のライブ行でなく、正と同じ専用料。nil→hidden）
+        val health = NSMenuItem(title = "", action = null, keyEquivalent = "")
+        val power = NSMenuItem(title = "", action = null, keyEquivalent = "")
+        health.hidden = true
+        power.hidden = true
+        val infoMenu = NSMenu()
+        infoMenu.addItem(health)
+        infoMenu.addItem(power)
+        batteryInfoHealth = health
+        batteryInfoPower = power
+        batteryStatusItem = batteryHost.install(
+            title = "",
+            symbolName = null,
+            accessibilityDescription = "バッテリー",
+            menu = infoMenu,
+        )
+        refreshBatteryStatus()
+        // 正の通知駆動（K/N でも同型が効く実測・B）+ 5s フォールバック（B 報告 §P2-V の推奨）
+        val notified = battery.startPowerNotifications { refreshBatteryStatus() }
+        val sel = installTargetAction(this, "konpeBatteryFallback:") { refreshBatteryStatus() }
+        batteryFallbackTimer = NSTimer.scheduledTimerWithTimeInterval(5.0, this, sel, null, true)
+        println("$TAG battery status item installed・notify=${if (notified) "IOPS" else "poll-only"} fallback=5s")
+    }
+
+    /** バッテリー表示の再評価（正 refresh の対応口・changeKey で無変化時なにもしない）。 */
+    private fun refreshBatteryStatus() {
+        val item = batteryStatusItem ?: return
+        val state = battery.currentMenuState(settingsEnabled = settings.batteryMenuBarEnabled)
+        if (!state.visible) {
+            item.visible = false
+            batteryLastKey = null
+            return
+        }
+        val key = state.changeKey
+        if (key == batteryLastKey) return
+        batteryLastKey = key
+        item.visible = true
+        val button = batteryHost.button ?: return
+        button.image = BatteryIcon.icon(state.percent, state.isCharging)
+        val text = state.buttonText
+        button.imagePosition = if (text.isEmpty()) NSImageOnly else NSImageLeft
+        button.title = if (text.isEmpty()) "" else " $text" // 先頭空白は結線側の演出（正と同じ）
+        batteryInfoHealth?.title = state.healthLine ?: ""
+        batteryInfoHealth?.hidden = state.healthLine == null
+        batteryInfoPower?.title = state.chargePowerLine ?: ""
+        batteryInfoPower?.hidden = state.chargePowerLine == null
+    }
+
+    /** メニュー宣言（C の MenuKit に流すだけ。部品の作り込みは ui/components）。
+     *  P2-V 見た目一致: ラベル・並び・キー表示方針を Swift AppDelegate と一致させた。
+     *  タイル項目は **keyEquivalent 表示なし**（正「実効キー表示をやめた」AppDelegate:201・
+     *  実発火はグローバルホットキー）。アイコン（間取りミニ図）は C の TileIcons+KVC 着地後に
+     *  司会が別コミットで結線（宣言口 image を待つ）。 */
     private fun buildMenuAndStatusItem() {
         val optCmd = NSEventModifierFlagOption or NSEventModifierFlagCommand
-        val cmd = NSEventModifierFlagCommand
-        val cmdCtrl = NSEventModifierFlagCommand or NSEventModifierFlagControl
-        val cmdShift = NSEventModifierFlagCommand or NSEventModifierFlagShift
         val nodes = buildList<MenuNode> {
-            // タイル（Swift AppDelegate と同じ構成: 1/3・2/3 系は既定キー無しで行き着けるよう
-            // 最上位・キー付き 7 個は「その他…」submenu=MenuSubmenu=D-15。アイコンは
-            // macOS 27 の preferredImageVisibility 結線不能により非表示でも正常=MenuKit §16）
-            add(MenuEntry("左 1/3", "menu.tile.leftThird", { applyTileFromMenu(Tile.LEFT_THIRD) }))
-            add(MenuEntry("中央 1/3", "menu.tile.centerThird", { applyTileFromMenu(Tile.CENTER_THIRD) }))
-            add(MenuEntry("右 1/3", "menu.tile.rightThird", { applyTileFromMenu(Tile.RIGHT_THIRD) }))
-            add(MenuEntry("左 2/3", "menu.tile.leftTwoThirds", { applyTileFromMenu(Tile.LEFT_TWO_THIRDS) }))
-            add(MenuEntry("右 2/3", "menu.tile.rightTwoThirds", { applyTileFromMenu(Tile.RIGHT_TWO_THIRDS) }))
+            // タイル（Swift と同じ構成: 1/3・2/3 系は既定キー無しで行き着けるよう最上位、
+            // 残り 7 個は「その他…」submenu=D-15・親にアイコンなし）。間取りミニ図は
+            // C の TileIcons（正 tileIcon の 1:1 移植・KVC visible 焼込みは MenuKit 側）
+            add(MenuEntry("左 1/3", "menu.tile.leftThird", { applyTileFromMenu(Tile.LEFT_THIRD) },
+                image = TileIcons.tileIcon(Tile.LEFT_THIRD)))
+            add(MenuEntry("中央 1/3", "menu.tile.centerThird", { applyTileFromMenu(Tile.CENTER_THIRD) },
+                image = TileIcons.tileIcon(Tile.CENTER_THIRD)))
+            add(MenuEntry("右 1/3", "menu.tile.rightThird", { applyTileFromMenu(Tile.RIGHT_THIRD) },
+                image = TileIcons.tileIcon(Tile.RIGHT_THIRD)))
+            add(MenuEntry("左 2/3", "menu.tile.leftTwoThirds", { applyTileFromMenu(Tile.LEFT_TWO_THIRDS) },
+                image = TileIcons.tileIcon(Tile.LEFT_TWO_THIRDS)))
+            add(MenuEntry("右 2/3", "menu.tile.rightTwoThirds", { applyTileFromMenu(Tile.RIGHT_TWO_THIRDS) },
+                image = TileIcons.tileIcon(Tile.RIGHT_TWO_THIRDS)))
             add(
                 MenuSubmenu(
                     title = "その他…",
-                    symbolName = "square.grid.2x2",
                     items = listOf(
                         MenuEntry("左半分", "menu.tile.left", { applyTileFromMenu(Tile.LEFT_HALF) },
-                            keyEquivalent = ArrowKeys.LEFT, keyEquivalentModifierMask = cmd),
+                            image = TileIcons.tileIcon(Tile.LEFT_HALF)),
                         MenuEntry("右半分", "menu.tile.right", { applyTileFromMenu(Tile.RIGHT_HALF) },
-                            keyEquivalent = ArrowKeys.RIGHT, keyEquivalentModifierMask = cmd),
+                            image = TileIcons.tileIcon(Tile.RIGHT_HALF)),
                         MenuEntry("最大化", "menu.tile.max", { applyTileFromMenu(Tile.MAXIMIZED) },
-                            keyEquivalent = ArrowKeys.UP, keyEquivalentModifierMask = cmd),
+                            image = TileIcons.tileIcon(Tile.MAXIMIZED)),
                         MenuEntry("左上 1/4", "menu.tile.topLeft", { applyTileFromMenu(Tile.TOP_LEFT) },
-                            keyEquivalent = ArrowKeys.LEFT, keyEquivalentModifierMask = cmdCtrl),
+                            image = TileIcons.tileIcon(Tile.TOP_LEFT)),
                         MenuEntry("右上 1/4", "menu.tile.topRight", { applyTileFromMenu(Tile.TOP_RIGHT) },
-                            keyEquivalent = ArrowKeys.RIGHT, keyEquivalentModifierMask = cmdCtrl),
+                            image = TileIcons.tileIcon(Tile.TOP_RIGHT)),
                         MenuEntry("左下 1/4", "menu.tile.bottomLeft", { applyTileFromMenu(Tile.BOTTOM_LEFT) },
-                            keyEquivalent = ArrowKeys.LEFT, keyEquivalentModifierMask = cmdShift),
+                            image = TileIcons.tileIcon(Tile.BOTTOM_LEFT)),
                         MenuEntry("右下 1/4", "menu.tile.bottomRight", { applyTileFromMenu(Tile.BOTTOM_RIGHT) },
-                            keyEquivalent = ArrowKeys.RIGHT, keyEquivalentModifierMask = cmdShift),
+                            image = TileIcons.tileIcon(Tile.BOTTOM_RIGHT)),
                     ),
                 ),
             )
             add(MenuDivider)
-            if (settings.batteryMenuBarEnabled) {
-                // ライブ行: メニューを開く直前に MenuController が再評価する（B BatteryModule）
-                add(MenuLiveEntry("battery") { battery.currentMenuState().buttonText })
-                add(MenuDivider)
-            }
+            // 正「履歴を表示… ⌥⌘V」（ローカル表示。実運用は Carbon グローバルと同値）
             add(
-                MenuEntry("貼付履歴…", "history", { historyPanel.toggle() },
+                MenuEntry("履歴を表示…", "history", { historyPanel.toggle() },
                     keyEquivalent = "v", keyEquivalentModifierMask = optCmd),
             )
+            // 正は ⚙ が OS 自動注入。K/N では SF gearshape を明示（表示は C の KVC visible 待ち）
             add(
                 MenuEntry("設定…", "settings", { settingsWindow.toggle() },
-                    keyEquivalent = ",", /* 既定 mask = ⌘ で表示も ⌘, になる */),
+                    keyEquivalent = ",", symbolName = "gearshape"),
             )
+            // 貼付権限の状態行（正 pastePermissionItem・menuNeedsUpdate で毎回更新=MenuLiveEntry）。
+            // クリックは正 openPastePermissionSettings と同一口（許可済なら内部で no-op）
+            add(
+                MenuLiveEntry("pastePermission",
+                    onClick = { BindAccessibility.openPastePermissionSettings() }
+                ) { BindAccessibility.pastePermissionMenuTitle() },
+            )
+            add(MenuEntry("アップデートを確認…", "update.check") { runManualUpdateCheck() })
+            // プレゼンツール… submenu は A の PresentationToolModule 着地後に司会結線（P2-V V5）
             add(MenuDivider)
             add(
-                MenuEntry("KonpeTools を終了", "quit", { quit() },
+                MenuEntry("終了", "quit", { quit() },
                     keyEquivalent = "q"),
             )
         }
         menuController.rebuild(nodes)
         statusItem = statusHost.install(
-            title = "Konpe",
-            symbolName = "list.clipboard", // SF Symbol。未取得でも title が残る
+            // 正: wrench.and.screwdriver template の画像のみ（squareLength・title なし）。
+            // StatusItemHost は variableLength のため title="" で画像のみに寄せる
+            title = "",
+            symbolName = "wrench.and.screwdriver",
             accessibilityDescription = "KonpeTools",
             menu = menuController.menu,
         )
         println("$TAG status item installed・menuItems=${menuController.menu.numberOfItems}")
+        installEditMenu() // LSUIElement の ⌘C/⌘V 穴埋め（正 installEditMenu 対応・設定窓のテキスト欄対策）
     }
 
     /** グローバルホットキー（履歴トグル）。設定の Carbon 生値、未設定ならシェル既定 ⌥⌘V。 */
@@ -271,6 +359,76 @@ class ShellApplication(
         val failed = results.filterIsInstance<HotKeyRegisterResult.Failed>()
         println("$TAG tiling hotkeys registered=${results.size - failed.size}/${results.size}（一元管理 registeredCount=${BindHotKeys.registeredCount}）")
         failed.forEach { println("$TAG FAIL: tiling hotkey 登録失敗 id=${it.id} status=${it.status}（${it.reason}）") }
+    }
+
+    /**
+     * メニュー「アップデートを確認…」（正 `Updater.checkFromMenu`）。NSAlert の装配は司会、
+     * 文案と結果構造化は B の UpdateModule.manualCheck/AlertCopy（一字 golden）。
+     * 「今アップデート」は **dryRun 既定**（本番適用は Swift Updater 続投の設計決定・21ed1fd）で、
+     * demo では適用スクリプトの計画表示にとどまる。appName は demo 名（本番装い回避・報告正直）。
+     */
+    private fun runManualUpdateCheck() {
+        when (val r = update.manualCheck(appName = "KonpeShell")) {
+            is UpdateModule.ManualCheckResult.Busy -> Unit // 正 guard !isBusy: 何も出さない
+            is UpdateModule.ManualCheckResult.Notice -> showNoticeAlert(r.messageText)
+            is UpdateModule.ManualCheckResult.ConfirmUpdate -> {
+                val alert = NSAlert()
+                alert.messageText = r.messageText
+                alert.informativeText = r.informativeText
+                alert.addButtonWithTitle(AlertCopy.BUTTON_UPDATE_NOW)
+                alert.addButtonWithTitle(AlertCopy.BUTTON_LATER)
+                if (alert.runModal() == NSAlertFirstButtonReturn) {
+                    // demo: 自 bundle への dryRun（本番名は BindUpdate が常時拒否）。適用結果は
+                    // 正と同じ分岐で Failed/Rejected は「アップデートに失敗…」文面
+                    val selfPath = NSBundle.mainBundle.bundlePath ?: ""
+                    when (val a = update.applyUpdate(r.target, selfPath)) {
+                        is UpdateModule.ApplyResult.Failed ->
+                            showNoticeAlert(AlertCopy.applyFailed(a.reason))
+                        is UpdateModule.ApplyResult.Rejected ->
+                            showNoticeAlert(AlertCopy.applyFailed(a.reasons.joinToString("\n")))
+                        else -> println("$TAG update apply(dryRun): $a")
+                    }
+                    fflush(null)
+                } else {
+                    update.markDeclined(r.target.version) // 「あとで」= 同一プロセス中は再通知しない
+                }
+            }
+        }
+    }
+
+    /** 単一「OK」告知（正 NSAlert runModal の対応口）。 */
+    private fun showNoticeAlert(message: String) {
+        val alert = NSAlert()
+        alert.messageText = message
+        alert.addButtonWithTitle(AlertCopy.BUTTON_OK)
+        alert.runModal()
+    }
+
+    /**
+     * 「編集」メインメニュー（正 AppDelegate.installEditMenu）。LSUIElement は放置だと
+     * テキストフィールドで **⌘C/⌘V が効かない**（実機指摘 2026-12-22）ため、設定窓フォーカス中に
+     * 出る最小の編集メニューを張る。target=nil = レスポンダチェーンでテキスト側が受ける。
+     */
+    private fun installEditMenu() {
+        val mainMenu = NSMenu()
+        val editItem = NSMenuItem(title = "編集", action = null, keyEquivalent = "")
+        val edit = NSMenu(title = "編集")
+        // undo:/redo: は NSResponder に公開定数が無い（正と同じ Selector 文字列）
+        val items = listOf(
+            Triple("取り消す", "undo:", "z"),
+            Triple("やり直す", "redo:", "Z"),
+            Triple("カット", "cut:", "x"),
+            Triple("コピー", "copy:", "c"),
+            Triple("ペースト", "paste:", "v"),
+            Triple("すべて選択", "selectAll:", "a"),
+        )
+        for ((title, selName, key) in items) {
+            // K/N 生成名の揺れ（addItemWithTitle）を避け、MenuKit と同じコンストラクタ経由で積む
+            edit.addItem(NSMenuItem(title = title, action = sel_registerName(selName), keyEquivalent = key))
+        }
+        editItem.submenu = edit
+        mainMenu.addItem(editItem)
+        NSApplication.sharedApplication.mainMenu = mainMenu
     }
 
     /** メニューからのタイル適用（Swift makeTileItem→applyTile と同じ。「その他…」経由の実行口）。 */
@@ -436,6 +594,12 @@ class ShellApplication(
             check(
                 "batteryConsistent", if (st.visible) st.buttonText.isNotEmpty() else true,
                 "visible=${st.visible} via=${st.reading.via} percent=${st.percent ?: "-"}",
+            )
+            // P2-V V2: バッテリーは**独立 status item**（正 BatteryCenter）。装配済みで、
+            // item.visible が状態と一致していること（バッテリー無し機は false が正常）
+            check(
+                "batteryStatusItem", batteryStatusItem != null && batteryStatusItem!!.visible == st.visible,
+                "item=${batteryStatusItem != null} itemVisible=${batteryStatusItem?.visible} state=${st.visible}",
             )
         }
         // ログイン時起動: 読み取りのみ（実体化はしない）。本番 label が混ざっていないこと +
