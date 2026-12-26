@@ -33,6 +33,9 @@ import platform.posix.getpid
 ///   focused window / windows 列挙（権限なしなら PermissionDenied が正常経路）。
 /// - LAUNCHAGENT: validate（demo OK / 本番 ID 拒否 / KeepAlive 拒否）+ dry-run（書かない）確認。
 ///   `--write-demo-plist` / `--uninstall-demo-plist` 指定時のみ**demo label**を実ファイルで往返。
+/// - PASTE（P2-V）: 貼付権限状態の実値印字 + 文案/URL 正同一。誘導口の実 open は
+///   `--open-paste-settings` 指定時のみ（設定窓を勝手に開かない）。
+/// - IOPS-NOTIFY（P2-V）: 電源通知源の購読→C トランポリン発火→解除（結線の実走）。
 ///
 /// 終了コード: 全 PASS で 0。`bind-facade: GREEN/RED` 行をスクリプト判定に使う。
 
@@ -151,6 +154,42 @@ fun main(args: Array<String>) {
         val ok = demoProblems.isEmpty() && prodProblems.isNotEmpty() && kaProblems.isNotEmpty() &&
             argProblems.isNotEmpty() && !wroteDespiteDryRun && !prodDry.ok && !prodHard.ok && roundtripOk
         println("$TAG LAUNCHAGENT: ${if (ok) "PASS" else "FAIL"}（校验/dry-run/本番ID拒否${if (args.contains("--write-demo-plist") || args.contains("--uninstall-demo-plist")) "+demo往返" else ""}）")
+        if (ok) pass++ else fail++
+        fflush(null)
+    }
+
+    // ---- 5) PASTE（貼付権限 P2-V）: 状態実値 + 文案 + 誘導 URL（設定窓は**手動フラグ時のみ**開く） ----
+    run {
+        val granted = BindAccessibility.isGrantedForPaste()
+        val title = BindAccessibility.pastePermissionMenuTitle()
+        val expectedTitle = if (granted) "貼付権限: 許可済" else "貼付権限: 未許可（クリックで設定）"
+        val urlOk = BindAccessibility.PASTE_PERMISSION_SETTINGS_URL ==
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        println("$TAG PASTE isGrantedForPaste=$granted（dev は false の実値をそのまま印字） title='$title' URL正同一=$urlOk")
+        var opened = false
+        if (args.contains("--open-paste-settings")) {
+            opened = BindAccessibility.openPastePermissionSettings()
+            println("$TAG PASTE openPastePermissionSettings 実行→opened=$opened（許可済みなら false=正の guard と同じ）")
+        } else {
+            println("$TAG PASTE 誘導口は解決/compile 確認のみ（--open-paste-settings で実 open。無許可時に勝手に設定窓を開かない）")
+        }
+        val ok = urlOk && title == expectedTitle
+        println("$TAG PASTE: ${if (ok) "PASS" else "FAIL"}（状態/文案/URL 正同一）")
+        if (ok) pass++ else fail++
+        fflush(null)
+    }
+
+    // ---- 6) IOPS-NOTIFY（電源通知源 P2-V）: 購読 + C トランポリン発火 + 解除（実走ログ） ----
+    run {
+        var fired = 0
+        val reg = BindPowerNotifications.register { fired += 1 }
+        val active = BindPowerNotifications.isRegistered
+        val firedNow = BindPowerNotifications.testFire() && fired >= 1
+        BindPowerNotifications.unregister()
+        val gone = !BindPowerNotifications.isRegistered
+        val ok = reg && active && firedNow && gone
+        println("$TAG IOPS register=$reg active=$active testFire fired=$fired unregistered=$gone（実イベント発火は実機抜差し待ち・pump 不要の結線検査）")
+        println("$TAG IOPS: ${if (ok) "PASS" else "FAIL"}（source 生成+RunLoop 追加+C callback 結線）")
         if (ok) pass++ else fail++
         fflush(null)
     }

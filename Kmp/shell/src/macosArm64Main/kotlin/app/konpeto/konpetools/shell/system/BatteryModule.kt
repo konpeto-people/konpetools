@@ -1,5 +1,6 @@
 package app.konpeto.konpetools.shell.system
 
+import app.konpeto.konpetools.bind.facade.BindPowerNotifications
 import app.konpeto.konpetools.bind.facade.BindPowerReader
 import app.konpeto.konpetools.bind.facade.PowerReading
 import app.konpeto.konpetools.core.api.BatteryDisplay
@@ -83,6 +84,26 @@ class BatteryModule : Utility {
         )
     }
 
+    // ---- 電源変更通知源（P2-V・正 BatteryCenter.start の IOPS 購読の対応口） ----
+
+    /**
+     * 電源変更通知の購読開始（正と同じ `IOPSNotificationCreateRunLoopSource` +
+     * メイン RunLoop defaultMode・**K/N で実測効き**・P2-V）。プラグ抜差し/充電状態変化で
+     * [onChange] が**メインスレッド**に飛ぶ（正の `DispatchQueue.main.async` と同じ位置）。
+     * 結線側は onChange で [currentMenuState] を再評価し changeKey ガードで書き換える。
+     * **フォールバックポーリング（正の 5s Timer）の Timer 生成は呼び出し側（司会）** —
+     * 結線例は報告 §P2-V。前提: メインスレッドから呼ぶこと（Runloop 追加先がメインのため）。
+     */
+    fun startPowerNotifications(onChange: () -> Unit): Boolean = BindPowerNotifications.register(onChange)
+
+    /** 購読解除（通常は不要・アプリ終了まで購読で正と同運用）。 */
+    fun stopPowerNotifications() {
+        BindPowerNotifications.unregister()
+    }
+
+    /** 購読中か（司会が重複登録を避けるときのゲート）。 */
+    fun isPowerNotificationActive(): Boolean = BindPowerNotifications.isRegistered
+
     companion object {
         const val ID: String = "battery-menubar"
         const val DISPLAY_NAME: String = "バッテリー稼働時間"
@@ -105,7 +126,17 @@ class BatteryModule : Utility {
             val readerOk = r.via == "iops" || r.via == "registry" || r.via == "none"
             // バッテリー有りの実機では text/percent のどちらかが必ず入る。無し機は visible=false。
             val displayOk = if (state.visible) state.buttonText.isNotEmpty() || state.percent != null else !r.hasBattery
-            val ok = coreOk && readerOk && displayOk
+            // P2-V 通知源実走: IOPS source 購読 → C トランポリン経由でハンドラ発火 → 解除
+            // （RunLoop pump とは独立に testFire で結線自体を検証。実イベント発火は実機抜差し待ち）。
+            var fired = 0
+            val modN = BatteryModule()
+            val regOk = modN.startPowerNotifications { fired += 1 }
+            val fireOk = modN.isPowerNotificationActive() && BindPowerNotifications.testFire() && fired >= 1
+            modN.stopPowerNotifications()
+            val unregOk = !BindPowerNotifications.isRegistered
+            println("shell-system-battery: iops-source register=$regOk testFire fired=$fired unregistered=$unregOk（実イベントは実機抜差しで確認）")
+            val notifyOk = regOk && fireOk && unregOk
+            val ok = coreOk && readerOk && displayOk && notifyOk
             println("shell-system-battery: ${if (ok) "battery-module: GREEN" else "battery-module: RED"}")
             return if (ok) 0 else 1
         }

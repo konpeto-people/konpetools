@@ -157,6 +157,54 @@ class UpdateModule(
     fun declinedVersionSnapshot(): String? = declinedVersion
     fun isBusySnapshot(): Boolean = busy.value != 0
 
+    // ---- 手動確認（P2-V・正 `Updater.checkFromMenu` = check(auto:false) の対応口） ----
+
+    /**
+     * 手動確認の結果（正 handle(auto=false) が NSAlert に出した内容の構造化）。
+     * **NSAlert の生成/runModal は司会**。文案は [AlertCopy]、ボタン→動作は [manualCheck] の表どうり。
+     */
+    sealed interface ManualCheckResult {
+        /** チェック/適用進行中（正 `checkFromMenu` の `guard !isBusy` — **ダイアログを出さない**）。 */
+        data object Busy : ManualCheckResult
+        /** 単一「OK」の告知（UpToDate / WaitingAsset / Failed）。ボタン動作なし。 */
+        data class Notice(val messageText: String) : ManualCheckResult
+        /** 2 ボタン確認（UpdateAvailable）: 「今アップデート」→[target] で適用、「あとで」→[markDeclined]。 */
+        data class ConfirmUpdate(
+            val messageText: String,
+            val informativeText: String,
+            val current: String,
+            val target: SelfUpdate.UpdateTarget,
+        ) : ManualCheckResult
+    }
+
+    /**
+     * メニュー「アップデートを確認…」の口（auto=false・**declined スキップせず必ず結果を返す**）。
+     * 司会のボタン動作対応（正 confirmUpdate / handle と同じ）:
+     * - `Notice` → 「OK」→ nothing（閉じるだけ）
+     * - `ConfirmUpdate` → 「今アップデート」→ `applyUpdate(target, …)`（**dryRun 既定・本番名常時拒否の
+     *   安全装置不変**。当面の本番適用は Swift Updater 続投・R3 方針）／「あとで」→ `markDeclined(target.version)`
+     * - `Busy` → 何も出さない
+     * 正との差分（正直）: 正はダイアログ表示中も isBusy を握るが、K/N は同期 return のため
+     * **ダイアログ開期中の busy は握らない**（applyUpdate 側に個別 busy gate あり）。
+     */
+    fun manualCheck(appName: String = AlertCopy.DEFAULT_APP_NAME): ManualCheckResult {
+        if (busy.value != 0) return ManualCheckResult.Busy
+        return when (val r = checkOnce(auto = false)) {
+            is CheckResult.UpToDate -> ManualCheckResult.Notice(AlertCopy.upToDate(appName, r.current))
+            is CheckResult.WaitingAsset -> ManualCheckResult.Notice(AlertCopy.waitingAsset(r.version))
+            is CheckResult.UpdateAvailable -> ManualCheckResult.ConfirmUpdate(
+                messageText = AlertCopy.updateAvailableMessage(r.target.version),
+                informativeText = AlertCopy.updateAvailableInformative(r.current),
+                current = r.current,
+                target = r.target,
+            )
+            is CheckResult.Failed -> ManualCheckResult.Notice(AlertCopy.failed(r.reason))
+            is CheckResult.SkippedDeclined ->
+                // 到達不能（declined スキップは auto=true のみ・compile 網羅用の正直な番地）
+                ManualCheckResult.Notice(AlertCopy.failed("internal: manual で declined スキップは来ない"))
+        }
+    }
+
     companion object {
         const val ID: String = "self-update"
         const val DISPLAY_NAME: String = "自己アップデート"
@@ -223,6 +271,30 @@ class UpdateModule(
             check("assetName 既定一貫（core と同じ命名）", SelfUpdate.assetName(fakeExpectVersion) == fakeAssetName,
                 SelfUpdate.assetName(fakeExpectVersion))
 
+            // ---- P2-V AlertCopy 文面 golden（正 Updater.swift の NSAlert 文案と一字比較） ----
+            check("AlertCopy upToDate（正文案）",
+                AlertCopy.upToDate("KonpeTools", "0.9.0") == "KonpeTools v0.9.0 は最新です。")
+            check("AlertCopy waitingAsset（正文案）",
+                AlertCopy.waitingAsset("9.9.9") == "新バージョン v9.9.9 が見つかりましたが、更新 zip のアップロードがまだ完了していません。少し後に再確認してください。")
+            check("AlertCopy confirm 文面/ボタン（正文案）",
+                AlertCopy.updateAvailableMessage("0.9.1") == "新しいバージョン v0.9.1 があります" &&
+                    AlertCopy.updateAvailableInformative("0.9.0") == "現行 v0.9.0。\nダウンロードして今アップデートしますか？" &&
+                    AlertCopy.BUTTON_UPDATE_NOW == "今アップデート" && AlertCopy.BUTTON_LATER == "あとで" && AlertCopy.BUTTON_OK == "OK")
+            check("AlertCopy failed（正文案）",
+                AlertCopy.failed("理由A") == "アップデート確認に失敗しました。\n理由A")
+            check("AlertCopy applyFailed（正文案・check 失敗と別文案・Updater.swift:174）",
+                AlertCopy.applyFailed("展開失敗") == "アップデートに失敗しました。\n展開失敗\n現行版のまま継続します。")
+            // manualCheck（pure で出せる分: dev guard → Failed 文案の Notice / busy → Busy（無表示））
+            val devManual = UpdateModule(currentVersionProvider = { "development" }).manualCheck()
+            check("manualCheck dev→Notice（失敗理由を必ず返す・auto と違い黙らない）",
+                devManual is UpdateModule.ManualCheckResult.Notice &&
+                    devManual.messageText == AlertCopy.failed("現行版数を特定できません（development）"), "$devManual")
+            val busyMod = UpdateModule(currentVersionProvider = { "0.9.0" })
+            busyMod.busy.value = 1
+            check("manualCheck busy→Busy（正 checkFromMenu guard・ダイアログを出さない）",
+                busyMod.manualCheck() is UpdateModule.ManualCheckResult.Busy)
+            busyMod.busy.value = 0
+
             // ---- 安全装置 ----
             val dryProd = mod.applyUpdateDryProdProbe()
             check("本番パス dryRun でも拒否", dryProd, "installSwap Rejected")
@@ -244,10 +316,23 @@ class UpdateModule(
                 val upd = fake.checkOnce(auto = false)
                 check("fake checkOnce→UpdateAvailable", upd is UpdateModule.CheckResult.UpdateAvailable, "$upd")
                 val target = (upd as? UpdateModule.CheckResult.UpdateAvailable)?.target
+                // manualCheck 結果別文面（fake マニフェストで 4 結果そろう）
+                val mcUpd = fake.manualCheck()
+                check("manualCheck→ConfirmUpdate（正文案・target 付き）",
+                    mcUpd is UpdateModule.ManualCheckResult.ConfirmUpdate &&
+                        mcUpd.messageText == "新しいバージョン v$fakeExpectVersion があります" &&
+                        mcUpd.informativeText.startsWith("現行 v0.9.0。") && mcUpd.target.version == fakeExpectVersion, "$mcUpd")
                 val oldMod = UpdateModule(apiBase = "$fakeBase/releases-old/latest", currentVersionProvider = { "0.9.0" }, verifyTeamId = null, stagedBundleName = fakeStagedName)
                 check("fake old→UpToDate", oldMod.checkOnce(auto = false) is UpdateModule.CheckResult.UpToDate)
+                val mcOld = oldMod.manualCheck()
+                check("manualCheck old→Notice(最新です・正文案)",
+                    mcOld is UpdateModule.ManualCheckResult.Notice && mcOld.messageText == "KonpeTools v0.9.0 は最新です。", "$mcOld")
                 val nozipMod = UpdateModule(apiBase = "$fakeBase/releases-nozip/latest", currentVersionProvider = { "0.9.0" }, verifyTeamId = null, stagedBundleName = fakeStagedName)
                 check("fake nozip→WaitingAsset", nozipMod.checkOnce(auto = false) is UpdateModule.CheckResult.WaitingAsset)
+                val mcNozip = nozipMod.manualCheck()
+                check("manualCheck nozip→Notice(zip まだ・正文案)",
+                    mcNozip is UpdateModule.ManualCheckResult.Notice &&
+                        mcNozip.messageText == AlertCopy.waitingAsset("0.9.5"), "$mcNozip")
 
                 if (target != null) {
                     val dry = fake.applyUpdate(target, fakeTarget, workDir = "$fakeWork/dry", downloadUrlOverride = "$fakeBase/files/$fakeAssetName", dryRun = true)
@@ -314,4 +399,38 @@ class UpdateModule(
             }
         }
     }
+}
+
+/// NSAlert 文面表（P2-V・正 `Sources/Updater.swift` の checkFromMenu/handle/confirmUpdate の
+/// `messageText`/`informativeText`/ボタンを**一字コピー**）。**NSAlert の生成と runModal は司会**、
+/// ここは文面の単一データ源（散在リテラル禁止・AGENTS）。
+/// 正はアプリ名を "KonpeTools" リテラルで埋め込む（Updater.swift:105）。K/N 側は appName 引数に
+/// 開いた（demo の同値は "KonpeShell" になり得る = やむを得ない差として報告済み）。
+object AlertCopy {
+    /** 正の埋め込みアプリ名（本番結線時の既定）。 */
+    const val DEFAULT_APP_NAME: String = "KonpeTools"
+
+    /** UpToDate（手動時のみ表示）。 */
+    fun upToDate(appName: String, current: String): String = "$appName v$current は最新です。"
+
+    /** WaitingAsset（Publish 後・zip upload 前の谷間・D-14）。 */
+    fun waitingAsset(version: String): String =
+        "新バージョン v$version が見つかりましたが、更新 zip のアップロードがまだ完了していません。少し後に再確認してください。"
+
+    /** UpdateAvailable の messageText。 */
+    fun updateAvailableMessage(version: String): String = "新しいバージョン v$version があります"
+
+    /** UpdateAvailable の informativeText。 */
+    fun updateAvailableInformative(current: String): String =
+        "現行 v$current。\nダウンロードして今アップデートしますか？"
+
+    /** Failed（auto では黙る・手動のみ表示）。 */
+    fun failed(reason: String): String = "アップデート確認に失敗しました。\n$reason"
+
+    /** 「今アップデート」後の適用失敗（正 `downloadAndApply` の .failed 文面・check 失敗と別文案）。 */
+    fun applyFailed(reason: String): String = "アップデートに失敗しました。\n$reason\n現行版のまま継続します。"
+
+    const val BUTTON_UPDATE_NOW: String = "今アップデート"
+    const val BUTTON_LATER: String = "あとで"
+    const val BUTTON_OK: String = "OK"
 }

@@ -41,6 +41,7 @@ import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
 import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
+import platform.Foundation.NSURL
 import platform.CoreGraphics.CGPoint
 import platform.CoreGraphics.CGSize
 // 27.3 新シンボル（自作 appservices.def・extern 宣言 + framework リンク）。
@@ -274,6 +275,38 @@ object BindAccessibility {
 
     /** 直近の AX 読み取り失敗コード（null=失敗なし）。デモ/自己検証の分岐用（P2-R2）。 */
     fun lastReadStatus(): Int? = lastStatus
+
+    // ---- 貼付権限（アクセシビリティ）状態 + 誘導（P2-V・正 Swift PasteEngine.isTrustedForPaste /
+    //      AppDelegate.openPastePermissionSettings の対応口。メニュー行そのものと NSAlert は司会） ----
+
+    /** 誘導先のシステム設定 URL（正 `AppDelegate.openPastePermissionSettings` と**同一文字列**）。 */
+    const val PASTE_PERMISSION_SETTINGS_URL: String =
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+
+    /** メニュー行タイトル（正 `AppDelegate.pastePermissionTitle` の文案・行の装配は司会）。 */
+    fun pastePermissionMenuTitle(): String =
+        if (isGrantedForPaste()) "貼付権限: 許可済" else "貼付権限: 未許可（クリックで設定）"
+
+    /**
+     * 貼付権限の状態（正 `PasteEngine.isTrustedForPaste` と同一実体 = `AXIsProcessTrusted()`）。
+     * メニュー行「貼付権限: 許可済 / 未許可（クリックで設定）」の判定に使う（行の装配は司会）。
+     */
+    fun isGrantedForPaste(): Boolean = AXIsProcessTrusted()
+
+    /**
+     * 貼付権限の誘導口（正 `AppDelegate.openPastePermissionSettings` と同じ一連:
+     * 許可済みなら何もしない → ①`AXIsProcessTrustedWithOptions(prompt)` で要求記録
+     * （27.3 ではダイアログが出ず Recently Requested に記録されるだけ・R2 実測）→
+     * ②システム設定の URL を開く）。返り値=設定窓を開いたか。
+     * **27.3 の注意点（正が同じ URL なので踏承）**: この URL の到達ペインは旧「アクセシビリティ」、
+     * 27.3 では「システムとアプリ保護」配下に再編（許可の実体はオーバーライド・kb-signing-tcc/R2 実測）。
+     */
+    fun openPastePermissionSettings(): Boolean {
+        if (isGrantedForPaste()) return false // 正の `guard !isTrustedForPaste else return`
+        requestAccess(prompt = true)          // 正の showPermissionPrompt() 相当（requestAccess が同形）
+        val url = NSURL.URLWithString(PASTE_PERMISSION_SETTINGS_URL) ?: return false
+        return NSWorkspace.sharedWorkspace.openURL(url)
+    }
 
     /** 内部用: 読み書きヘルパー（ファイルスコープ関数）から状態を記録する口（P2-R2）。 */
     internal fun markStatus(code: Int) {

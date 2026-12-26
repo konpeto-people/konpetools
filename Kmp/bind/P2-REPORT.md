@@ -381,3 +381,117 @@ private fun syncDragTimer() {
 - `Kmp/shell/src/.../shell/system/TilingModule.kt` — dragRestoreEnabled 結線口・ドラッグ監視一式・閾値定数・golden W1〜W10
 - `Kmp/shell/src/.../shell/system/DragLiveMain.kt` — 新規（司会結線実演ホスト・standalone main）
 - `Kmp/bind/scripts/demo-tile.sh` — 4) drag-live 節追加
+
+---
+
+# P2-V（見た目完全一致）B ラウンド（2026-12-26・refactor/kotlinMultiPlatform）— 司会結線用 3 口
+
+計画: `doc/plan-kmp-visual-parity.md`。対象=V1 テーブルの「B: 状態 facade / B: 文案」3 項目。
+**メニュー行の装配・NSAlert 生成・RunLoop/Timer 結線は司会**。正 Swift は読み取り照合のみ。
+
+## A. 貼付権限 状態+誘導（`facade/Accessibility.kt` 追記）
+
+正照合: `PasteEngine.swift:67 isTrustedForPaste = AXIsProcessTrusted()` ／ `AppDelegate.swift:505-509 openPastePermissionSettings`（guard !trusted → showPermissionPrompt → URL open）／ `AppDelegate.swift:210-212 pastePermissionTitle`。
+
+| 口 | 正との対応 |
+|---|---|
+| `BindAccessibility.isGrantedForPaste(): Boolean` | `AXIsProcessTrusted()` 同一実体 |
+| `BindAccessibility.pastePermissionMenuTitle(): String` | 「貼付権限: 許可済」/「貼付権限: 未許可（クリックで設定）」一字同一 |
+| `BindAccessibility.PASTE_PERMISSION_SETTINGS_URL` | `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`（正 509 行と**一字同一**） |
+| `BindAccessibility.openPastePermissionSettings(): Boolean` | 正と同じ一連: 許可済→false で何もしない → `requestAccess(prompt=true)`（showPermissionPrompt 相当・`AXIsProcessTrustedWithOptions`）→ `NSWorkspace.sharedWorkspace.openURL(NSURL)`（K/N で openURL 効くこと実測） |
+
+**27.3 注意（正が同じ URL なので踏承・正直記録）**: この URL の到達ペインは 27.3 では旧「アクセシビリティ」から「システムとアプリ保護」配下へ再編済み（R2 実測）。正 Swift も同じ URL を開くので**挙動は正と一致したまま、両者とも 27.3 では意図した一覧に着地しない可能性**がある。実機での見た目確認は司会/C 枠（差し替えるなら正 Swift も同時に直す話）。
+
+検証（dev・権限なしでの実値）:
+```
+bind-facade PASTE isGrantedForPaste=false（dev は false の実値をそのまま印字） title='貼付権限: 未許可（クリックで設定）' URL正同一=true
+bind-facade PASTE: PASS（状態/文案/URL 正同一）
+```
+実 open は `--open-paste-settings` フラグ時のみ（設定窓を勝手に開かない）。
+
+## B. バッテリー変更通知源（新規 `facade/PowerNotifications.kt` + `BatteryModule` 口）
+
+正照合: `BatteryCenter.swift:75-79` = `IOPSNotificationCreateRunLoopSource({context in …Unmanaged.fromOpaque… center.refresh()}, Unmanaged.passUnretained(self))` + メイン RunLoop 追加。
+
+**実測結果: K/N でも正と同型が効く**（代替ポーリングは不要だった）。プローブログ（2026-12-26）:
+```
+source created non-null=true typeID=46
+CFRunLoopAddSource(main, defaultMode) ok
+pump 1.5s result=3   # kCFRunLoopRunTimedOut=無イベント（この機はバッテリーなし=正常）
+```
+自己検証（C トランポリン→ハンドラ発火結線の実走）:
+```
+bind-facade IOPS register=true active=true testFire fired=1 unregistered=true
+shell-system-battery: iops-source register=true testFire fired=1 unregistered=true（実イベントは実機抜差しで確認）
+```
+
+**K/N 実測陷阱（新規・再現勿れ）**:
+- `kotlin.native.ref.StableRef` は **この K/N 2.4.21 で import 解決不可**（Unresolved reference）→ 正の「context で self を回す」は真似できず、**HotKeys と同じ「staticCFunction + ファイルスコープ変数保持」**に差し替え（スロット 1 個・context 未使用）。GC で閉じ Trap 対策は「トップレベル保持」で同じ教訓が効いた
+- `staticCFunction { … }` の無名 lambdas が返す `Unit?` が C の `()->Unit` と型不一致 → 発火本体を別関数にして末尾 `Unit` 明示
+
+口（`BatteryModule`）:
+- `startPowerNotifications(onChange: () -> Unit): Boolean` — 購読開始。**追加先は正と同じメイン RunLoop defaultMode** なので onChange は**メインスレッドで直接**飛ぶ（正の `DispatchQueue.main.async { refresh() }` と同じ位置・K/N では追加ホップなし）。**前提: メインスレッドから呼ぶ／すでに RunLoop が回っている**（Swift の `battery.start()` が NSApplication 起動後なのと同前提）
+- `stopPowerNotifications()` / `isPowerNotificationActive()`
+- `BindPowerNotifications.testFire()` — pump 不要の結線検査口（本番では使わない）
+
+**司会結線例**（ShellApplication・正 BatteryCenter.start 相当）:
+```kotlin
+// applicationDidFinishLaunching（NSApp 起動後）で:
+battery.startPowerNotifications {                       // IOPS: プラグ抜差し/充電変化でメインに飛ぶ
+    val st = battery.currentMenuState()                 // changeKey ガードで無変化時再描画しない（結線側）
+    if (st.changeKey != lastKey) { lastKey = st.changeKey; /* メニュー書き換え */ }
+}
+// フォールバックポーリング（正の 5s Timer・defaultBatteryPollInterval）は司会所有:
+val poll = NSTimer.timerWithTimeInterval(5.0, repeats = true, block = { /* 上の再評価と同じ */ })
+NSRunLoop.currentRunLoop.addTimer(poll, NSRunLoopCommonModes) // .common ならメニュー開閉中も飛ぶ
+```
+
+## C. アップデート手動確認（`UpdateModule.manualCheck()` + `AlertCopy`）
+
+正照合: `Updater.swift:44 checkFromMenu = check(auto:false)`（`guard !isBusy`）・105/111/124 presentNotice（単 OK）・133-138 confirm（2 ボタン）・174 適用失敗 notice。文案は `AlertCopy` に**一字コピー**（golden で一字比較検証済み）。**NSAlert 生成/runModal は司会**。
+
+### 結果→NSAlert→ボタン動作 対応表（manualCheck の返り値）
+
+| ManualCheckResult | NSAlert | ボタン→動作 |
+|---|---|---|
+| `Busy` | **出さない**（正 checkFromMenu guard） | — |
+| `Notice(messageText)` | messageText のみ +「OK」 | OK→閉じるだけ |
+| ↑ UpToDate 文案 | `KonpeTools v0.9.0 は最新です。` | |
+| ↑ WaitingAsset 文案 | `新バージョン v9.9.9 が見つかりましたが、更新 zip のアップロードがまだ完了していません。少し後に再確認してください。` | |
+| ↑ Failed 文案 | `アップデート確認に失敗しました。\n<理由>` | |
+| `ConfirmUpdate(messageText, informativeText, target)` | `新しいバージョン v<ver> があります` / `現行 v<cur>。\nダウンロードして今アップデートしますか？` +「今アップデート」「あとで」 | 今アップデート→`applyUpdate(target,…)`（**dryRun 既定・本番名常時拒否の安全装置不変**）／あとで→`markDeclined(target.version)` |
+| （適用失敗 notice・applyUpdate 経路） | `アップデートに失敗しました。\n<理由>\n現行版のまま継続します。`（正 174・check 失敗と**別文案**） | OK→閉じる |
+
+**manualCheck は declined をスキップせず必ず結果を返す**（auto=true のみ declined で黙る=正と同仕様）。
+正との差分（正直）: 正はダイアログ表示中も isBusy を握るが、K/N は同期 return のため**ダイアログ開期中の busy は握らない**（applyUpdate 側に個別 busy gate あり）。`DEFAULT_APP_NAME="KonpeTools"`（正 105 行の埋め込みリテラル同値）— 司会が demo で "KonpeShell" を渡すと文案もそちらになる（意図した引数化）。
+
+検証: `demo-update.sh` 緑（AlertCopy 5 文案 golden + manualCheck 分岐 5 本込み pass=22 fail=0。ConfirmUpdate/UpToDate/WaitingAsset はフェイクマニフェスト実経路、Failed/busy は pure）。
+
+## D. 検証サマリ（2026-12-26）
+
+| 検証 | 結果 |
+|---|---|
+| `:bind:build` | **緑** |
+| `demo-facade.sh` | **GREEN**（PASTE/IOPS-NOTIFY 新節込み pass=6 fail=0） |
+| `demo-update.sh` | **GREEN**（bind 21 + module 22・AlertCopy/manualCheck 新規 golden 込み） |
+| `demo-tile.sh`（回帰） | tiling-module GREEN（**drag W1〜W10 全 OK**）+ controller/drag-live PERMISSION-PENDING（正常） |
+| `demo-ax.sh`（Accessibility.kt 変更の回帰） | PERMISSION-PENDING（正常） |
+| BatteryModule selftest（standalone・新 iops 節） | GREEN（`iops-source register=true testFire fired=1 unregistered=true`） |
+| system/ 4 ファイル combine standalone compile | **エラー 0**（BatteryModule+TilingModule+UpdateModule+DragLiveMain） |
+| `:shell:build` | 現時点 **:ui の他エージェント WIP で赤**（`ui/components/ProbeTmp.kt:30 NSBitmapImageRep?` 型不一致）。:ui で停止するため :shell まで到達せず——**B 領域の赤ではない**（standalone combine 緑で切り分け）。先の Main.kt:41 `0uL.convert()` は working tree に残存（司会領・未接触） |
+
+## E. 変更一覧（B 領域）
+
+- `Kmp/bind/src/.../facade/Accessibility.kt` — 貼付権限 4 口（isGrantedForPaste/pastePermissionMenuTitle/PASTE_PERMISSION_SETTINGS_URL/openPastePermissionSettings）
+- `Kmp/bind/src/.../facade/PowerNotifications.kt` — **新規**（BindPowerNotifications: IOPS source 購読/testFire/解除）
+- `Kmp/bind/src/.../facade/FacadeSelfTest.kt` — PASTE/IOPS-NOTIFY 節追加
+- `Kmp/shell/src/.../shell/system/BatteryModule.kt` — startPowerNotifications/stop/isActive + selftest iops 実走節
+- `Kmp/shell/src/.../shell/system/UpdateModule.kt` — ManualCheckResult/manualCheck + `AlertCopy` 文面表 + golden
+
+## F. 届かなかった点（正直記録）
+
+1. **IOPS の実イベント発火**は結線（source+RunLoop+トランポリン）の実測まで。プラグ抜差しでの `FIRED` 実測はバッテリーのある実機待ち（この機は pump TimedOut=無イベントで正常）。
+2. **正の context=self パターンは K/N で再現不能**（StableRef 解決不可）→ スロット 1 個のファイルスコープ保持に変換。複数購読者が必要になったら表方式（HotKeys の entries 型）へ広げる必要あり。
+3. 27.3 の設定ペイン再編（§A 注記）は正も同じ URL のため**正と同等の欠点**として残る。実機見た目確認は司会/C。
+4. `openPastePermissionSettings` の実 open は dev で**未実行**（無許可時に設定窓を勝手に開かないため。`--open-paste-settings` で司会環境実行可）。
+5. `:shell:build` は他エージェントの :ui WIP で到達不可（§D）。
