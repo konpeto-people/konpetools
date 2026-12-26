@@ -357,3 +357,86 @@ val historyPanel = HistoryPanel(source = <B/A の実データ HistoryRowSource>,
 `shell:compileKotlinMacosArm64` がタスク依存で実行できない。uimods 単体は
 **既存 core/ui klib に対する隔離コンパイル成功 + 往復自己検証の実行 PASS** で担保済み。
 core が緑になり次第 `:shell:build` の再実行だけ残作業。
+
+## 11. 実機反馈ラウンド 4 / P2-R2（2026-12-26・履歴窓が半透明オーバーレイでない）
+
+### 症状 → Swift との差分 → 修正
+
+ユーザー反馈「常駐結線 ①〜④ OK。**履歴ウインドウが移行前の半透明のウインドウになっていない**」。
+本番 `Sources/HistoryPanel.swift`（D-3 オーバーレイ）が `borderless + nonactivatingPanel` の
+`NSPanel` + `NSVisualEffectView(.hudWindow)` ガラスなのに対し、K/N 部品は
+**titled 通常窓 + 不透明背景 + level normal** のままだった。
+
+`components/HistoryPanel.kt` を Swift と同じ構成に修正（生値 before→after 実測）:
+
+| 項目 | 修正前（K/N 旧） | Swift 正 / 修正後（実測） |
+|---|---|---|
+| クラス | NSWindow | **NSPanel**（`OverlayPanel` サブクラス）`isNSPanel=true` |
+| styleMask | 7（titled+closable+miniaturizable） | **128**（borderless+nonactivatingPanel）`titled=false nonactivating=true` |
+| isOpaque / backgroundColor | true / windowBackgroundColor(alpha 1.0) | **false / clear**（`opaque=false bgAlpha=0.0`） |
+| level | 0（normal） | **3 = NSFloatingWindowLevel**（`一致=true`） |
+| contentView | 素の NSView | **NSVisualEffectView** `material=13(hudWindow 一致=true)` `blendingMode=behindWindow` `state=active` 角丸 14（レイヤー切り抜き） |
+| 寸法 / rowHeight | 520x240 / 24 | **520x380 / 26**（Swift と同じ） |
+| table/scroll 背景 | デフォルト | **clear / drawsBackground=false**（ガラスを透過） |
+| 開閉 | makeKey+activate 有り | **center→makeKeyAndOrderFront（activate 無し）/ 閉じ orderOut**（Swift と同じ。非活性オーバーレイの意味を維持） |
+
+他に `hidesOnDeactivate=false`・`collectionBehavior=canJoinAllSpaces|fullScreenAuxiliary`・
+ヘッダ見出し行（左: タイトル+件数注記、右: 操作ヒント）を Swift 構成から移植。
+空状態ラベル「履歴はまだありません」は中央配置のまま維持。
+
+### canBecomeKey override の可否（タスク検証項目）
+
+- **Kotlin override だけでは不可**。Swift `override var canBecomeKey` に対応する selector
+  `canBecomeKey` は platform klib に**存在しない**（`fun canBecomeKey()` / `override val
+  canBecomeKey` はどちらも "overrides nothing"。klib に生えているのは legacy 名
+  `canBecomeKeyWindow` のみ）
+- runtime を実測調査（method list ダンプ + class_respondsToSelector）:
+  `class_respondsToSelector(NSPanel, "canBecomeKey") = false`。実クラス階層の *BecomeKey* 実体は
+  **NSWindow の `canBecomeKeyWindow` / `swizzledCanBecomeKeyWindow` / `becomeKeyWindow`**
+  （AppKit が実際に引くのは `canBecomeKeyWindow` と判明）
+- **sel register 方式は必要 → Yes**。実装は二重がけ:
+  1. Kotlin `override fun canBecomeKeyWindow(): Boolean = true`（klib 実在 → 正しい导出）
+  2. `class_addMethod(実クラス, sel_registerName("canBecomeKey"), IMP(→YES), "B@:")`
+     （P1 §5-1 と同じ runtime 口。`canBecomeKey` を名乗る要求にも将来応える）
+  実クラス method list に両方が生えていることをダンプで確認済み
+- **key 化の最終可否は開発シェルコンテキストでは測定不能**: gui-selftest では
+  `isKey=false` だが、これは **keyWindow が通常窓（設定窓）でも null** —
+  開発シェルからの `open` 起動はアプリ activate が OS に拒否される（`appActive=false`）
+  ためオーバーレイ以前にどの窓も key を取れない。canBecomeKey 経路とは無関係。
+  **実機（ユーザー起動・本番ホットキー経由）でのみ確定可能** → §「ユーザー再確認」
+
+### デモ検査追加（`--gui-selftest`）
+
+`HistoryPanel.selfTestReport()` を public 化し、`gui-selftest historyOverlay:` 行として生値記録:
+```
+isNSPanel=true styleMask=128 titled=false nonactivating=true opaque=false bgAlpha=0.0
+level=3（floating=3 一致=true） glassInContentView=true material=13（hud=13 一致=true）
+cornerRadius=14 isKey=false（開発シェルは activate 拒否のため実機でのみ true を期待）
+```
+
+### 副産物: K/N 陷阱 2 件 + 司会向け修正 1 行
+
+- **陷阱: NSObject サブクラスに純 Kotlin interface を mix できない**（`Mixing Kotlin and
+  Objective-C supertypes is not supported`）。司会 WIP の `ClipboardModule.kt:32`
+  （`NSObject(), HistoryRowSource`）がこれで赤く、`:shell:build` が通らない（**私の変更とは
+  無関係**、当該 1 行のみがエラー）。修正提案（components 側にアダプタ追加済み）:
+  ```kotlin
+  class ClipboardModule(...) : NSObject()            // HistoryRowSource を外す
+  // ShellApplication 側の窓構築:
+  source = HistoryRowSourceFn(rows = { store.items.size }, text = { store.items[it].text })
+  ```
+- 陷阱: `isOpaque`/`isFloatingPanel`/`isVisible` 等は getter `isX`+setter `setX:` 組でも
+  **K/N はプロパティ合成しない**（`isOpaque()` 関数 + `setOpaque(..)`）。`blendingMode`/`state` の
+  定数は enum メンバ形式 `NSVisualEffectBlendingMode.NSVisualEffectBlendingModeBehindWindow` で参照
+- 追加 API: `HistoryPanel.showFront()`（開いたまま前面化・再ホットキー結線用）、
+  `HistoryRowSourceFn`（クロージャ供給アダプタ）
+
+### 検証連鎖（ラウンド 4）
+
+`:ui:build` 緑 → `--selftest` PASS(exit 0・既存検査すべて維持) → `kn-bundle.sh Debug adhoc`
+codesign OK → `open --args --gui-selftest` で `gui-selftest historyOverlay:` 全項目一致 →
+sentinel 終了 OK。`:shell:build` は上記司会 WIP 1 行のみが障害（部品差し替え起因エラーはゼロ、
+`:core` は緑復帰済み）。
+
+**ユーザー再確認（1 行）**: konpeShell 常駐で **⌥⌘V**（デモなら菜单栏から履歴開閉）→
+**画面中央に半透明 HUD ガラス（角丸・タイトルバー無し）の履歴オーバーレイ**が見えていれば OK。

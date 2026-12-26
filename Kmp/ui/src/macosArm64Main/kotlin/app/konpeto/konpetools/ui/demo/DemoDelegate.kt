@@ -114,6 +114,9 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
             // tabView がタイトルバー下に余白を持って収まるか + 録音ボタンの表示（⌥⌘U）が
             // 不変か。座標と codepoint を実測してログへ出す（components 側の検証面）。
             DemoLog.line("gui-selftest layout: ${settingsWindow.selfTestReport()}")
+            // P2 R2 検査: 履歴窓が Swift 版と同じオーバーレイ（borderless+nonactivating の
+            // NSPanel / 透明 / floating / hudWindow ガラス）になっているかの実値ログ。
+            DemoLog.line("gui-selftest historyOverlay: ${historyWindow.selfTestReport()}")
         }
     }
 
