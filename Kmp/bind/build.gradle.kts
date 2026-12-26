@@ -54,6 +54,10 @@ kotlin {
             executable("bindTilingTarget") {
                 entryPoint = "app.konpeto.konpetools.bind.tilingdemo.targetMain"
             }
+            // P2-R3 自己アップデート機構検証（フェイクサーバー+使い捨て dir・本番バンドル非接触）
+            executable("bindUpdateDemo") {
+                entryPoint = "app.konpeto.konpetools.bind.updatedemo.main"
+            }
         }
     }
 }
