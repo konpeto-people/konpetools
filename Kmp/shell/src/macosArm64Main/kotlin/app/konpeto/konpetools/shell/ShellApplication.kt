@@ -14,6 +14,8 @@ import app.konpeto.konpetools.bind.facade.HotKeyRegisterResult
 import app.konpeto.konpetools.core.api.AppSettings
 import app.konpeto.konpetools.core.api.HistoryStore
 import app.konpeto.konpetools.core.api.Tile
+import app.konpeto.konpetools.shell.presentation.PresentationMenuSpec
+import app.konpeto.konpetools.shell.presentation.PresentationToolModule
 import app.konpeto.konpetools.shell.system.AlertCopy
 import app.konpeto.konpetools.shell.system.BatteryModule
 import app.konpeto.konpetools.shell.system.TilingModule
@@ -86,6 +88,27 @@ class ShellApplication(
     // 同期 checkOnce をメイン RunLoop で呼ぶのは dev で no-op のため当面可（UI ストールしうる
     // 本番運用時はスレッド境界を R4/本番結線で分離 — B report §F の推奨どおり）。
     private val update = UpdateModule()
+
+    // プレゼンツール常駐操作盤（A の PresentationToolModule・正 PresentationModule 対応）。
+    // アラート口は司会が NSAlert に差し替え（既定 println のまま据置かない）
+    private val presentation = PresentationToolModule(settings).also { m ->
+        m.onNotice = { message, informative ->
+            val a = NSAlert()
+            a.messageText = message
+            a.informativeText = informative
+            a.addButtonWithTitle(AlertCopy.BUTTON_OK)
+            a.runModal()
+        }
+        m.onStartDialog = { d ->
+            // 正「起動のしおり」NSAlert。司会 URL は出さない運用（A の KDoc 準拠）
+            val a = NSAlert()
+            a.messageText = "プレゼンツール 起動（port ${d.port}）"
+            a.informativeText = d.lines.joinToString("\n")
+            a.addButtonWithTitle("参加者 URL をコピー")
+            a.addButtonWithTitle(AlertCopy.BUTTON_OK)
+            if (a.runModal() == NSAlertFirstButtonReturn) d.copyParticipantURL()
+        }
+    }
     private var updateFirstTimer: NSTimer? = null
     private var updateDailyTimer: NSTimer? = null
 
@@ -165,6 +188,7 @@ class ShellApplication(
             clipboard.start()
             startUpdateChecks()
             configureBatteryStatusItem()
+            checkPresentationFunnelLeak() // 正 launch 同名（funnel を開いたまま死亡した痕跡の警告）
         } catch (t: Throwable) {
             launchError = t.message ?: t.toString()
             println("$TAG FAIL: 結線に失敗: $launchError")
@@ -252,7 +276,9 @@ class ShellApplication(
      *  司会が別コミットで結線（宣言口 image を待つ）。 */
     private fun buildMenuAndStatusItem() {
         val optCmd = NSEventModifierFlagOption or NSEventModifierFlagCommand
-        val nodes = buildList<MenuNode> {
+        // 開く直前の組み替え（正 menuNeedsUpdate→presentation.refresh 相当）で同じ宣言を
+        // 使い回すため、ノード生成はローカル関数にまとめてある
+        fun menuNodes(): List<MenuNode> = buildList<MenuNode> {
             // タイル（Swift と同じ構成: 1/3・2/3 系は既定キー無しで行き着けるよう最上位、
             // 残り 7 個は「その他…」submenu=D-15・親にアイコンなし）。間取りミニ図は
             // C の TileIcons（正 tileIcon の 1:1 移植・KVC visible 焼込みは MenuKit 側）
@@ -306,14 +332,18 @@ class ShellApplication(
                 ) { BindAccessibility.pastePermissionMenuTitle() },
             )
             add(MenuEntry("アップデートを確認…", "update.check") { runManualUpdateCheck() })
-            // プレゼンツール… submenu は A の PresentationToolModule 着地後に司会結線（P2-V V5）
+            // プレゼンツール… submenu（正: 開く直前に実態で組み替え=上の onMenuNeedsUpdate フック）
+            add(MenuSubmenu(title = "プレゼンツール…", items = presentationMenuNodes()))
             add(MenuDivider)
             add(
                 MenuEntry("終了", "quit", { quit() },
                     keyEquivalent = "q"),
             )
         }
-        menuController.rebuild(nodes)
+        // プレゼンツール項目はメニューを開く直前に実態へ組み替える（onMenuNeedsUpdate は
+        // MenuKit のライブ行再評価「後」に走る・P2-V 司会結線）
+        menuController.onMenuNeedsUpdate = { menuController.rebuild(menuNodes()) }
+        menuController.rebuild(menuNodes())
         statusItem = statusHost.install(
             // 正: wrench.and.screwdriver template の画像のみ（squareLength・title なし）。
             // StatusItemHost は variableLength のため title="" で画像のみに寄せる
@@ -429,6 +459,34 @@ class ShellApplication(
         editItem.submenu = edit
         mainMenu.addItem(editItem)
         NSApplication.sharedApplication.mainMenu = mainMenu
+    }
+
+    /** プレゼンツール submenu のノード生成（A の素データ→MenuKit 写像・正 refresh と同じ位置で再取得）。 */
+    private fun presentationMenuNodes(): List<MenuNode> =
+        presentation.menuItems().map { spec ->
+            when (spec) {
+                is PresentationMenuSpec.Item -> MenuEntry(spec.title, spec.id) { spec.action() }
+                PresentationMenuSpec.Separator -> MenuDivider
+            }
+        }
+
+    /**
+     * 起動時の funnel 死亡証跡チェック（正 checkFunnelLeak）。開いたまま終了した痕跡があれば
+     * 「reset する / あとで」NSAlert — reset は**閉じ確認が取れたときだけ**証跡を消す（A の口）。
+     */
+    private fun checkPresentationFunnelLeak() {
+        val leak = presentation.funnelLeakNotice() ?: return
+        val a = NSAlert()
+        a.messageText = leak.messageText
+        a.informativeText = leak.informativeText
+        a.addButtonWithTitle("reset する")
+        a.addButtonWithTitle("あとで")
+        if (a.runModal() == NSAlertFirstButtonReturn) leak.reset()
+    }
+
+    /** アプリ終了（終了メニュー/⌘Qterminate: 経路）。正 applicationWillTerminate と同じ shutdown。 */
+    override fun applicationWillTerminate(notification: NSNotification) {
+        presentation.shutdown() // 稼働中なら 保存→停止→funnel 閉じ確認（有界・A の契約）
     }
 
     /** メニューからのタイル適用（Swift makeTileItem→applyTile と同じ。「その他…」経由の実行口）。 */
@@ -600,6 +658,11 @@ class ShellApplication(
             check(
                 "batteryStatusItem", batteryStatusItem != null && batteryStatusItem!!.visible == st.visible,
                 "item=${batteryStatusItem != null} itemVisible=${batteryStatusItem?.visible} state=${st.visible}",
+            )
+            // プレゼンツール: 結線済み・selftest 中は停止状態（submenu は停止中の項目数）
+            check(
+                "presentationIdle", !presentation.isRunning && presentation.menuItems().isNotEmpty(),
+                "running=${presentation.isRunning} submenu=${presentation.menuItems().size} 項目",
             )
         }
         // ログイン時起動: 読み取りのみ（実体化はしない）。本番 label が混ざっていないこと +

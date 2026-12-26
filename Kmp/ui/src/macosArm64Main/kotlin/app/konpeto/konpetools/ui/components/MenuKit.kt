@@ -170,6 +170,10 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
     /// selector 連番（項目ごとに一意な trampoline selector を振る）。
     private var selectorSeq: Int = 0
 
+    /// `menuNeedsUpdate` 直後の追加フック（ライブ行再評価「後」に走る）。
+    /// メニューを開く直前の rebuild（プレゼンツールの項目組み替え等）に使う（P2-V・司会結線）。
+    var onMenuNeedsUpdate: (() -> Unit)? = null
+
     init {
         menu.delegate = this
     }
@@ -249,6 +253,10 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
             item.title = text ?: ""
             item.setHidden(text.isNullOrEmpty())
         }
+        // サブメニューの「開く直前の組み替え」用フック（正 AppDelegate.menuNeedsUpdate の
+        // presentation.refresh() 相当・P2-V 司会結線。rebuild(nodes) をここで呼ぶ形是可 —
+        // AppKit は表示直前に 1 回だけ呼ぶため、構築し直しは正と同じ手順）
+        onMenuNeedsUpdate?.invoke()
     }
 }
 

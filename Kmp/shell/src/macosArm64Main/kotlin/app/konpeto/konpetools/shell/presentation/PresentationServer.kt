@@ -8,14 +8,15 @@ import app.konpeto.konpetools.core.api.PresentationShareState
 import app.konpeto.konpetools.core.api.PresentationState
 import app.konpeto.konpetools.core.api.PresentationStaticProvider
 import app.konpeto.konpetools.core.api.PresentationURLs
+import kotlin.concurrent.AtomicReference
 
 /**
  * `--lt-serve` / メニュートグルの両方から叩くプレゼンサーバの結線 facade（Swift `PresentationServer` 対応）。
  *
  * 所有者契約（Swift の「PresentationState と sseClients は server.queue の単一所有者」の Kotlin 版）:
- * **起動中、[state] を触るのはサーバ内の周期タスクとリクエストハンドラ（= サーバスレッド）だけ**。
- * 起動前に resume/setSession を済ませ、停止後（[stop] は join 済みで同期的）に読み書きするのは安全。
- * 起動中に別スレッドから state を mutate してはいけない（Swift と同じ禁止）。
+ * **起動中、[state] を触るのはサーバ内の周期タスク・リクエストハンドラ・[post] で投げたタスク
+ * （= サーバスレッド）だけ**。起動前に resume/setSession を済ませ、停止後（[stop] は join 済みで同期的）に
+ * 読み書きするのは安全。起動中に別スレッドから state を mutate してはいけない（Swift と同じ禁止）。
  */
 class PresentationServer(
     val state: PresentationState,
@@ -32,6 +33,9 @@ class PresentationServer(
     private var engine: HttpServerEngine? = null
     private var frameSubscription: (() -> Unit)? = null
     private val pendingTimers = mutableListOf<Pair<Long, () -> Unit>>()
+
+    /** サーバスレッドへ投げるタスク列（[post]。CAS 交換なのでロック不要・投入側はどのスレッドからでも可）。 */
+    private val postQueue = AtomicReference<List<() -> Unit>>(emptyList())
 
     /** サーバスレッドが生きているか。 */
     val isRunning: Boolean get() = engine?.isRunning == true
@@ -60,6 +64,9 @@ class PresentationServer(
             if (state.shareStale()) state.setShare(PresentationSharePatch(state = PresentationShareState.ERROR))
         }
         for ((periodMs, task) in pendingTimers) e.addPeriodic(periodMs, task) // autosave 等の追加周期
+        // post キューの drain（常駐 funnel 開閉の setBaseUrl 等がここ経由でサーバスレッド実行になる）。
+        // 周期は engine の poll tick と同じ 100ms — 目覚まし追加ゼロで Swift の queue.async 相当の遅延に収まる
+        e.addPeriodic(POST_DRAIN_MS) { drainPosts() }
         // 状態の全 emit を SSE へ。delivers() の関門を通った購読者だけが届く（broadcastBytesFor）
         val unsubscribe = state.onFrame { frame ->
             e.broadcast { role -> api.broadcastBytesFor(role, frame) }
@@ -94,6 +101,29 @@ class PresentationServer(
         pendingTimers.add(periodMs to task)
     }
 
+    /**
+     * 稼働中に**サーバスレッドへタスクを投げる**（Swift `srv.queue.async {}` の Kotlin 形。
+     * 常駐 funnel 開閉の `setBaseUrl` はこれ経由のみ — 状態の単一所有者原則は動かさない）。
+     * 投入から [POST_DRAIN_MS] 内のサーバスレッド周期で一括実行される。
+     * 停止中（未 start / stop 済み）は false を返して積まない。
+     * 投直後に stop() と競合したタスクは実行されないまま落ちる — 停止済みサーバへの未達更新は
+     * 意味的に捨てて可（次回 start で作り直される。呼び出し側は main で isRunning を見てから投げる）。
+     */
+    fun post(task: () -> Unit): Boolean {
+        if (engine == null) return false
+        while (true) {
+            val current = postQueue.value
+            if (postQueue.compareAndSet(current, current + task)) return true
+        }
+    }
+
+    /** post キューの排出（サーバスレッドで実行。タスク例外でサーバループを止めない）。 */
+    private fun drainPosts() {
+        for (task in postQueue.getAndSet(emptyList())) {
+            runCatching(task)
+        }
+    }
+
     companion object {
         /** SSE heartbeat の周期（Swift startTimers と同じ）。 */
         const val HEARTBEAT_MS: Long = 20_000L
@@ -103,5 +133,8 @@ class PresentationServer(
 
         /** 共有 connecting 見張りの周期。 */
         const val SHARE_WATCH_MS: Long = 5_000L
+
+        /** [post] キューの drain 周期。engine の poll tick（100ms）と同順 — 追加の目覚ましを生まない。 */
+        const val POST_DRAIN_MS: Long = 100L
     }
 }
