@@ -139,6 +139,38 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
                     "確定受領='${received ?: "なし"}' 閉じた=${!historyWindow.isVisible()} " +
                     "=> ${if (noopOk && chosenOk) "PASS" else "FAIL"}",
             )
+            // P2 R4 検査: 検索欄（M16・Swift 1:1）。開き直しのフォーカス / ライブ絞り込み /
+            // 選択が**表示配列基準**になること。
+            // 正直注記: 検索欄への実打鍵・実 typeは gui-selftest でシミュレーションできないため、
+            // 絞り込みは controlTextDidChange と**同一経路（applyFilter）へ至る setQuery の direct
+            // call** で検証する。protocol override（controlTextDidChange）自体の実発火は
+            // 実機打鍵でのみ確認可能（ selcheck で selector 露出は確認済みの同じ方式）。
+            historyWindow.toggle() // 再オープン（= 検索クリア + 検索欄フォーカス・Swift open と同順）
+            val searchReport = historyWindow.selfTestSearchReport()
+            val focusOk = searchReport.contains("focusedOnSearch=true")
+            historyWindow.setQuery("2")
+            val qHit = historyWindow.displayedRowCount() == 1
+            historyWindow.setQuery("zzz")
+            val qMiss = historyWindow.displayedRowCount() == 0
+            val noMatchOk = historyWindow.selfTestEmptyText() == "該当なし"
+            historyWindow.choose(0L) // 0 件時の確定 = no-op（呼ばれず・閉じず。Swift guard）
+            val missNoop = historyWindow.isVisible() && selectCalls == 1
+            historyWindow.setQuery("")
+            val qClear = historyWindow.displayedRowCount() == 5
+            // 表示配列基準の選択: 「ダミー履歴 3」で 1 件にした状態の choose(0) は
+            // 元行 3 行目を返さなければならない（表示行→元行マッピングの実証）
+            historyWindow.setQuery("ダミー履歴 3")
+            historyWindow.choose(0L)
+            val mappedOk = received == "ダミー履歴 3 — Kotlin/Native × AppKit interop" &&
+                selectCalls == 2 && !historyWindow.isVisible()
+            val searchOk = focusOk && qHit && qMiss && noMatchOk && missNoop && qClear && mappedOk
+            DemoLog.line(
+                "gui-selftest historySearch: $searchReport 検索欄フォーカス=$focusOk " +
+                    "'2'で1件=$qHit 'zzz'で0件=$qMiss 該当なしラベル=$noMatchOk " +
+                    "0件確定no-op=$missNoop クリアで5件=$qClear " +
+                    "表示基準選択(3行目受領+閉じた)=${if (mappedOk) "true(受領='$received')" else "false(受領='${received ?: "なし"}' 呼び出し=$selectCalls)"} " +
+                    "=> ${if (searchOk) "PASS" else "FAIL"}",
+            )
         }
     }
 

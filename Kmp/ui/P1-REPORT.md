@@ -500,3 +500,70 @@ gui-selftest historyChoose: 空選択no-op=true(呼び出し=1 表示維持)
 
 **ユーザー実機確認（1 行）**: ⌥⌘V で履歴オーバーレイを開き、**行をダブルクリック / Enter**
 → パネルが閉じて**カーソル位置にそのテキストが貼られる**（権限無ければ貼付板に入る）こと。
+
+## 13. P2 ラウンド 4（2026-12-26・検索欄 M16 の 1:1 移植＋透明度点検）
+
+ユーザー実機反馈「ガラスUIの透明度とウインドウ幅が変わってる気がする」→ 司会確定の主因
+（本番 Swift の `NSSearchField`（M16）が K/N 部品に無くヘッダ構成が寂しい）を移植で解消。
+
+### 検索移植の実装状態（`components/HistoryPanel`・公開 API は `HistoryRowSource`/`HistoryRowSourceFn`/`onSelect` とも不変）
+
+| Swift（本番正） | K/N 部品 | 状態 |
+|---|---|---|
+| ヘッダ直下 左右±16 フル幅 / placeholder「検索」/ font 13 | 同一（constraints 定数一致: search.top=header.bottom+8・scroll.top=search.bottom+6） | ✅ |
+| open: `searchField.stringValue=""` → `applyFilter` → center → makeKeyAndOrderFront → `makeFirstResponder(searchField)` | `openPanel()` が同順（toggle/showFront 共用）。開いてすぐ打鍵=Spotlight 式 | ✅ |
+| `controlTextDidChange` → applyFilter | **`NSSearchFieldDelegateProtocol` の protocol override で実装・コンパイル/导出確認**。実打鍵での発火は実機のみ検証可（K/N protocol 導出は P1 以来の実績経路）。✕ クリアは `action`（installTargetAction `konpeHistorySearchAction:`）で applyFilter | ✅（発火=実機確認待ち） |
+| 絞り込み `localizedCaseInsensitiveContains` | klib に `NSLocalizedCaseInsensitiveSearch` 無く `rangeOfString:options:` も Kotlin 名で導出なし（selector は klib に存在するが呼べない・実測）→ Kotlin `contains(ignoreCase=true)` で近似。日本語＋ASCII では差なし（局所依存大小=トルコ語 i 等のみ別） | 近似（正直注記） |
+| **表示・選択・貼り出しは表示配列基準** | `displayed: List<Int>`（表示行→元行番号写像）。numberOfRows/viewFor/choose/数字選択/Enter/doubleAction 全部表示配列経由。`choose(row)` の門番も絞り込み後件数 | ✅ |
+| open 時 `allItems` スナップショット（開いている間の裏追加を映さない） | `allRows` スナップショット同意味。`refresh()` は**閉じているときのみ**再スナップショット（Swift 意味論。選択→store 追加→refresh が閉じる前に走っても一覧不変） | ✅ |
+| ↑↓・^J^K（ctrl のみ）・数字1-9（クエリ空のみ）・Enter・Esc を**ローカル監視が先に握る**。握らなかった文字だけ検索欄へ | `installKeyMonitor` に 1:1 ポート（keyWindow 時のみ。数字は選択に使えなければ素通し） | ✅ |
+| IME 変換中（hasMarkedText）は全キー素通し | `(searchField.currentEditor() as? NSTextInputClientProtocol)?.hasMarkedText()`（klib に protocol 実在・cast 可） | ✅ |
+| 0 件「履歴はまだありません」/ 検索 0 件「該当なし」 | `applyFilter` で同じ出し分け（`noMatchText` 追加・既定「該当なし」） | ✅ |
+| セル「N. 最初の行だけ」+ 全文 toolTip・`HistoryRowView`（centerY・左右 16pt） | `HistoryRowCell`（NSTableCellView サブクラス・reuse 付き）で同構造。ヒント文言も Swift と同一化 | ✅ |
+| 選択行の文字色反転（backgroundStyle didSet→alternateSelectedControlTextColor） | **未移植**（K/N の ObjC property override 回避。選択ハイライト自体は NSTableView が描画するので差は文字色のみ） | 差（軽微・記載済み） |
+
+**フォーカス実測の陷阱（新）**: `makeFirstResponder(searchField)` 後も `window.firstResponder` は
+検索欄でなく **field editor（NSTextView）** に変わる（AppKit 制御系フォーカスの正常挙動）。
+検査は `firstResponder == searchField or == currentEditor()` で判定 → 実測
+`focusedOnSearch=true editor=true firstResponder=NSTextView`。
+
+### 透明度点検結果（glass/label の alpha 系・Swift 全行対照）
+
+`Sources/HistoryPanel.swift` の色/不透明度系は **全 7 行**（panel.backgroundColor=.clear /
+hint・emptyLabel=.secondaryLabelColor / tableView・scrollView=.clear /
+selection 時の label 色）— うち 6 行は K/N 側と**同一パラメータ済み**、残る 1 行は上の
+「選択行文字色反転」のみ。**glass.layer.opacity・controlTint 等は Swift 側にも元々無し**
+→ 「透明度」の数値差なし。体感差は検索欄不在によるヘッダ密度・セル左インセット（0→16pt 修正）
+が主因と見てよい。
+
+### selftest 追加分
+
+headless（`--selftest`・窓なしでも applyFilter 経路が壊れない証明兼ねて）:
+```
+datacheck search filter '2'→1=true 'zzz'→0=true 'KOTLIN'→5=true クリア→5=true
+```
+GUI（`--gui-selftest`・`historySearch:`）:
+```
+focusedOnSearch=true editor=true firstResponder=NSTextView query='' displayed=5
+検索欄フォーカス=true '2'で1件=true 'zzz'で0件=true 該当なしラベル=true
+0件確定no-op=true クリアで5件=true 表示基準選択(3行目受領+閉じた)=true(受領='ダミー履歴 3 …') => PASS
+```
+- **表示配列基準の実証**: 「ダミー履歴 3」で 1 件にした状態の `choose(0)` が元行 3 行目の
+  テキストを返して閉じる（表示行→元行マッピング通過证明）
+- **正直注記**: 検索欄への実打鍵はシミュレーション不能のため、絞り込み検証は
+  `controlTextDidChange` と同一経路（applyFilter）へ至る `setQuery` の direct call。
+  protocol override 自体の実発火は実機打鍵でのみ確認可能
+
+### 検証連鎖（ラウンド 4）
+
+`:ui:build` 緑 → `--selftest` PASS(exit 0・検索検査含む) → bundle codesign OK →
+`gui-selftest historyOverlay/historyChoose/historySearch すべて PASS` → sentinel 終了 OK。
+**:shell:build は赤（bind 起因のみ）** — エラーは全て B の WIP
+`bind/.../tilingdemo/TilingWriteDemo.kt`（untracked・Java 風コードの未解決参照）で、
+`shell/`・`uimods/` のエラーはゼロ。shell 側の HistoryPanel 利用（named args の
+source/windowTitle/titleSuffix + `toggle/isVisible/refresh/onSelect`）はすべて非変更 API で
+互換維持（`noMatchText` は末尾前插入だが既定値付き named 呼び出しのため影響なし）。
+
+**ユーザー実機確認（1 行）**: ⌥⌘V → ヘッダ直下に**検索欄（placeholder「検索」）**が出て、
+開いた直そのまま打鍵で絞り込め（↑↓/Enter/数字はそのまま選択系が優先）、
+行の左に「1. 2. …」の番号が付いていれば OK（幅・透明度の違和感が消えていることも）。

@@ -116,6 +116,23 @@ internal fun runSelfTest(): Boolean {
     DemoLog.line("datacheck choose(window未構築)=no-op = $chooseNoopOk")
     ok = ok && chooseNoopOk
 
+    // 4e) 検索フィルタ（表示配列基準・Swift applyFilter と同じ期待値）:
+    //     ダミー5件 → "2" で 1 件 → "zzz" で 0 件 → 大文字小文字無視で全件 → クリアで 5 件。
+    //     窓なし（headless）でも setQuery→applyFilter 経路が壊れないことの検査を兼ねる。
+    val hs = HistoryPanel(DummyHistorySource())
+    hs.setQuery("2")
+    val fHit = hs.displayedRowCount() == 1
+    hs.setQuery("zzz")
+    val fMiss = hs.displayedRowCount() == 0
+    hs.setQuery("KOTLIN") // 小文字混在データの大文字検索 = 大小無視の実証
+    val fCase = hs.displayedRowCount() == 5
+    hs.setQuery("")
+    val fClear = hs.displayedRowCount() == 5
+    DemoLog.line(
+        "datacheck search filter '2'→1=$fHit 'zzz'→0=$fMiss 'KOTLIN'→5=$fCase クリア→5=$fClear",
+    )
+    ok = ok && fHit && fMiss && fCase && fClear
+
     // 6) 表示文字列の符号化往復（実機反馈ラウンド 2・「⌥⌘U」→「で発U」の mojibake 再発検査）
     ok = checkStringEncoding() && ok
 
