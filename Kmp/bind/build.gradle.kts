@@ -46,6 +46,14 @@ kotlin {
             executable("bindFacadeSelfTest") {
                 entryPoint = "app.konpeto.konpetools.bind.facade.main"
             }
+            // P2-R2 タイル書き込み実検証（コントローラ: 的プロセスの窓を AX で read→write→restore）
+            executable("bindTilingDemo") {
+                entryPoint = "app.konpeto.konpetools.bind.tilingdemo.main"
+            }
+            // P2-R2 タイルの的アプリ（NSWindow 1 枚・AX は呼ばない・frame 変化を Cocoa ログ）
+            executable("bindTilingTarget") {
+                entryPoint = "app.konpeto.konpetools.bind.tilingdemo.targetMain"
+            }
         }
     }
 }

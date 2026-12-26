@@ -15,6 +15,8 @@ import platform.ApplicationServices.AXIsProcessTrustedWithOptions
 import platform.ApplicationServices.AXUIElementCopyAttributeValue
 import platform.ApplicationServices.AXUIElementCreateApplication
 import platform.ApplicationServices.AXUIElementRef
+import platform.ApplicationServices.AXUIElementSetAttributeValue
+import platform.ApplicationServices.AXValueCreate
 import platform.ApplicationServices.AXValueGetValue
 import platform.ApplicationServices.AXValueRef
 import platform.ApplicationServices.kAXFocusedAttribute
@@ -216,6 +218,49 @@ object BindAccessibility {
         return out
     }
 
+    /** アプリのウィンドウ要素ハンドル一覧（読み書き可）。権限なしなら空 list。 */
+    @OptIn(ExperimentalForeignApi::class)
+    fun windowHandles(pid: Int): List<AxWindowHandle> {
+        val app = AXUIElementCreateApplication(pid) ?: return emptyList()
+        val arrayRef = copyAttributeValue(app, kAXWindowsAttribute) ?: return emptyList()
+        @Suppress("UNCHECKED_CAST")
+        val windowsArray = arrayRef as platform.CoreFoundation.CFArrayRef? ?: return emptyList()
+        val out = mutableListOf<AxWindowHandle>()
+        val count = CFArrayGetCount(windowsArray)
+        for (i in 0 until count) {
+            val element = CFArrayGetValueAtIndex(windowsArray, i) ?: continue
+            @Suppress("UNCHECKED_CAST")
+            val win = element as AXUIElementRef? ?: continue
+            out += AxWindowHandle(win)
+        }
+        return out
+    }
+
+    /**
+     * フォーカスウィンドウの**ハンドル**（読み書き可・P2-R2 追加）。
+     * Swift TilingCenter.focusedWindow と同じく、取れないとき（シートフォーカス等）は
+     * windows 先頭で代用。失敗（権限なし/窓なし）は null（理由を知りたいときは [lastReadStatus]）。
+     */
+    @OptIn(ExperimentalForeignApi::class)
+    fun focusedWindowHandle(pid: Int): AxWindowHandle? {
+        val app = AXUIElementCreateApplication(pid) ?: return null
+        copyAttributeValue(app, kAXFocusedWindowAttribute)?.let {
+            @Suppress("UNCHECKED_CAST")
+            val win = it as AXUIElementRef?
+            if (win != null) return AxWindowHandle(win)
+        }
+        // 代用: windows 先頭（Swift と同じフォールバック）。
+        return windowHandles(pid).firstOrNull()
+    }
+
+    /** 直近の AX 読み取り失敗コード（null=失敗なし）。デモ/自己検証の分岐用（P2-R2）。 */
+    fun lastReadStatus(): Int? = lastStatus
+
+    /** 内部用: 読み書きヘルパー（ファイルスコープ関数）から状態を記録する口（P2-R2）。 */
+    internal fun markStatus(code: Int) {
+        lastStatus = code
+    }
+
     // ---- 内部 ----
 
     private fun NSRunningApplication.toTarget(): AxTarget =
@@ -288,4 +333,187 @@ object BindAccessibility {
 internal fun cfToKString(ref: CFStringRef?): String? {
     ref ?: return null
     return CFStringGetCStringPtr(ref, kCFStringEncodingUTF8)?.toKString()
+}
+
+// ================================================================================================
+// P2-R2 追加: 書き込み口（ウィンドウ整列用・Swift TilingCenter の AX set 部の対応物）
+// ================================================================================================
+
+/// AX 属性書き込みの結果。失敗型は読み取り側と同じ思想で分岐可能にする。
+sealed interface AxWriteResult {
+    /** 成功（status=0）。 */
+    data object Ok : AxWriteResult
+    /** アクセシビリティ権限なし（-25211）。27.3 では Override ペインで許可すること。 */
+    data class PermissionDenied(val status: Int) : AxWriteResult
+    /** 権限以外の失敗（kAXErrorAttributeUnsupported / CannotComplete 等）。 */
+    data class Error(val status: Int, val reason: String) : AxWriteResult
+}
+
+/** [AxWindowHandle.setFrame] の一括適用結果（試行回数と最終読み戻し実枠付き・M18 の読戻しリトライ対応）。 */
+data class AxFrameApply(
+    val result: AxWriteResult,
+    /** 適用試行回数（1 = 一発成功）。 */
+    val attempts: Int,
+    /** 最終読み戻しで観測した実枠（読めないとき null）。目标と ≤1pt の収束を狙う。 */
+    val landed: AxRect?,
+)
+
+/**
+ * ウィンドウ 1 枚の AX 要素ハンドル（読み書き可・P2-R2）。
+ *
+ * Swift `TilingCenter` が `AXUIElement` を保持するのと同じ理由: プロキシの同一性（CFEqual）が
+ * 要素の作り直しで安定しないため、**読んだときの手応えのある要素を持ち回す**（ドラッグ監視・
+ * 読み戻しで必須・kb-window-tiling）。
+ *
+ * 座標系: frame は **AX グローバル空間（左上原点・y 下向き）**。NSScreen からの受け渡しは
+ * 呼び出し側（shell）で `flippedY` 相当の変換後であること（Swift と同じ約束・反転は 1 箇所だけ）。
+ *
+ * スレッド: メインスレッド推奨（Swift 版と同じ。`setFrame` の読み戻しは同期 usleep 版 —
+ * run loop を回す常駐アプリでは非同期連鎖への差し替え余地あり・R3 検討）。
+ */
+@OptIn(ExperimentalForeignApi::class)
+class AxWindowHandle internal constructor(private val element: AXUIElementRef) {
+
+    /** 現在枠（position+size、AX 空間）。どちらか読めなければ null（[BindAccessibility.lastReadStatus] 参照可）。 */
+    fun frame(): AxRect? {
+        val pos = readAxValuePoint(element, ATTR_POSITION_NAME) ?: return null
+        val size = readAxValueSize(element, ATTR_SIZE_NAME) ?: return null
+        return AxRect(pos.first, pos.second, size.first, size.second)
+    }
+
+    /** ネイティブ・フルスクリーン（別 Space・AX 移動不可）か。読めなければ false（触らずに引く判断に使う）。 */
+    fun isFullScreen(): Boolean {
+        val v = copyAttr(element, FULLSCREEN_ATTR) ?: return false
+        @Suppress("UNCHECKED_CAST")
+        return CFBooleanGetValue(v as platform.CoreFoundation.CFBooleanRef?)
+    }
+
+    /** position のみ AX set（ドラッグ中サイズ戻し等、位置だけ触らない場面の逆用あり）。 */
+    fun setPosition(x: Double, y: Double): AxWriteResult =
+        writeAxValue(element, ATTR_POSITION_NAME, platform.ApplicationServices.kAXValueTypeCGPoint, x, y)
+
+    /** size のみ AX set。 */
+    fun setSize(w: Double, h: Double): AxWriteResult =
+        writeAxValue(element, ATTR_SIZE_NAME, platform.ApplicationServices.kAXValueTypeCGSize, w, h)
+
+    /**
+     * 一括適用: **位置→サイズの順**（Swift setFrame の教訓 — サイズ先だと「今の位置から画面に
+     * 収まる」clamp が入り縦が足りない枠で確定する実測バグ）。50ms 読み戻して ≤1pt 収束まで
+     * 再適用（既定 3 回まで）。**同期 usleep 版**（R2。連打時の非同期连锁化は R3 検討）。
+     */
+    fun setFrame(target: AxRect, maxAttempts: Int = 3, retryDelayMs: Int = 50): AxFrameApply {
+        var attempts = 0
+        var last: AxWriteResult = AxWriteResult.Ok
+        while (true) {
+            attempts += 1
+            val posResult = setPosition(target.x, target.y)
+            if (posResult is AxWriteResult.PermissionDenied) return AxFrameApply(posResult, attempts, null)
+            val sizeResult = setSize(target.width, target.height)
+            last = if (sizeResult != AxWriteResult.Ok) sizeResult else posResult
+            if (last != AxWriteResult.Ok) return AxFrameApply(last, attempts, frame())
+            if (attempts > maxAttempts) break
+            val now = frame() ?: break
+            val converged = now != null &&
+                kotlin.math.abs(now.x - target.x) <= 1 && kotlin.math.abs(now.y - target.y) <= 1 &&
+                kotlin.math.abs(now.width - target.width) <= 1 && kotlin.math.abs(now.height - target.height) <= 1
+            if (converged) break
+            platform.posix.usleep((retryDelayMs * 1000).toUInt())
+        }
+        val landed = frame()
+        val finalOk = landed != null &&
+            kotlin.math.abs(landed.x - target.x) <= 1 && kotlin.math.abs(landed.y - target.y) <= 1 &&
+            kotlin.math.abs(landed.width - target.width) <= 1 && kotlin.math.abs(landed.height - target.height) <= 1
+        return AxFrameApply(
+            result = if (finalOk) AxWriteResult.Ok else AxWriteResult.Error(Int.MIN_VALUE, "読み戻し収束らず（サイズ制約窓の clamp は仕様）"),
+            attempts = attempts,
+            landed = landed,
+        )
+    }
+}
+
+// ---- 内部ヘルパー（handle と object 共有・ファイルスコープ） ----
+
+// kAX*Attribute は CFSTR マクロで Kotlin String に畳まれている（R1 陷阱）— const にはできないため val。
+private val ATTR_POSITION_NAME = platform.ApplicationServices.kAXPositionAttribute
+private val ATTR_SIZE_NAME = platform.ApplicationServices.kAXSizeAttribute
+
+/** Swift が属性名リテラルで読んでいたフルスクリーン属性（kAXFullScreenAttribute は导出されない）。 */
+private const val FULLSCREEN_ATTR = "AXFullScreen"
+
+@OptIn(ExperimentalForeignApi::class)
+private fun copyAttr(element: AXUIElementRef, attrName: String): platform.CoreFoundation.CFTypeRef? {
+    return memScoped {
+        val attr = CFStringCreateWithCString(null, attrName, kCFStringEncodingUTF8) ?: return@memScoped null
+        val out = alloc<CFTypeRefVar>()
+        val st = AXUIElementCopyAttributeValue(element, attr, out.ptr)
+        BindAccessibility.markStatus(st)
+        if (st == 0) out.value else null
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun readAxValuePoint(element: AXUIElementRef, attrName: String): Pair<Double, Double>? {
+    val v = copyAttr(element, attrName) ?: return null
+    @Suppress("UNCHECKED_CAST")
+    val axv = v as AXValueRef? ?: return null
+    return memScoped {
+        val p = alloc<CGPoint>()
+        if (AXValueGetValue(axv, platform.ApplicationServices.kAXValueTypeCGPoint, p.ptr)) p.x to p.y else null
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun readAxValueSize(element: AXUIElementRef, attrName: String): Pair<Double, Double>? {
+    val v = copyAttr(element, attrName) ?: return null
+    @Suppress("UNCHECKED_CAST")
+    val axv = v as AXValueRef? ?: return null
+    return memScoped {
+        val s = alloc<CGSize>()
+        if (AXValueGetValue(axv, platform.ApplicationServices.kAXValueTypeCGSize, s.ptr)) s.width to s.height else null
+    }
+}
+
+/** 一時的書込経路デバッグフラグ（P2-R2 陷阱調査用・デモが true にして使う。既定 false）。 */
+internal var axWriteDebug = false
+
+/**
+ * AXValue 作って set（Swift `AXValueCreate(.cgPoint/.cgSize, &v)` の対応物）。
+ * 座標/サイズは Double 2 成分共通の签名にまとめた（point/size 両対応）。
+ * 生成された AXValueRef の解放は K/N 自動 RC（`CFRelease` 生成されず・AXValueCreate は
+ * GetRule 系でないが K/N が CFTypeRef として管理 — リーク検査 loops=200 で実測）。
+ */
+@OptIn(ExperimentalForeignApi::class)
+private fun writeAxValue(
+    element: AXUIElementRef,
+    attrName: String,
+    axValueType: UInt,
+    a: Double,
+    b: Double,
+): AxWriteResult {
+    val isPoint = axValueType == platform.ApplicationServices.kAXValueTypeCGPoint
+    val value: platform.ApplicationServices.AXValueRef? = memScoped {
+        if (isPoint) {
+            val p = alloc<CGPoint>()
+            p.x = a; p.y = b
+            AXValueCreate(axValueType, p.ptr)
+        } else {
+            val s = alloc<CGSize>()
+            s.width = a; s.height = b
+            AXValueCreate(axValueType, s.ptr)
+        }
+    } ?: return AxWriteResult.Error(Int.MIN_VALUE, "AXValueCreate -> null")
+    return memScoped {
+        val attr = CFStringCreateWithCString(null, attrName, kCFStringEncodingUTF8)
+            ?: return@memScoped AxWriteResult.Error(Int.MIN_VALUE, "attr CFString 生成失敗")
+        if (axWriteDebug) println("axdbg calling SetAttributeValue")
+        @Suppress("UNCHECKED_CAST")
+        val st = AXUIElementSetAttributeValue(element, attr, value as platform.CoreFoundation.CFTypeRef)
+        if (axWriteDebug) println("axdbg SetAttributeValue returned st=$st")
+        BindAccessibility.markStatus(st)
+        when {
+            st == 0 -> AxWriteResult.Ok
+            st == -25211 -> AxWriteResult.PermissionDenied(st)
+            else -> AxWriteResult.Error(st, axErrorReason(st))
+        }
+    }
 }
