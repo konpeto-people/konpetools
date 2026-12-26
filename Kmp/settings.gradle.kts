@@ -21,4 +21,5 @@ include(
     ":core",
     ":bind",
     ":ui",
+    ":shell",
 )

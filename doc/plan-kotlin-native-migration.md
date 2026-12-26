@@ -69,6 +69,22 @@ R2/R8 の Swift 側残クローズは本 series と独立に進めてよい
 
 ### P2 結合・機能移植（約 3〜4 週・司会統合 + 3 体を機能単位で再投入）
 
+**P2 開始時追加取り決め（2026-12-26・司会）**:
+- **shell 内の path 排他はパッケージ単位**: `shell/` 直下（main・結線シーム・登録センター）と
+  `settings.gradle.kts` / `shell/build.gradle.kts` は司会専用。参加領域は
+  `shell/presentation/`=A・`shell/system/`=B・`shell/uimods/`=C。互いのパッケージに手を入れない
+- **足場実績（2026-12-26 司会）**: `:shell` 新設・`konpeShell` 1 実行ファイルに
+  :core+:bind+:ui を結線して link 緑。`:core` の純関数を実呼び出しでクロスモジュール解決確認
+- **検査台向け替え設計（司会並行・`BASE`/`LOG` 口は流用）**:
+  ① `check-api.sh` 180 本 → `konpeShell --lt-serve`（kexe 直接起動・stdout を LOG ファイルへ、
+  `--port`/`--state` 等の引数口は Swift 版と同一に寄せる）② `check-start.ts` 52 本 → 起動対象を
+  konpeShell に。偽 tailscale/pmset 差し替えと fake HOME/UserDefaults 分離は踏襲
+  ③ `measure-load.sh` → konpeShell 常駐で Footprint ≤35MB・CPU avg ≤0.2%
+  ④ `check-web-artifact.sh` → フロント成果物（`Resources/PresentationWeb`）はそのまま同梱、差分ゼロ
+- **R8 の教訓を Kotlin 側に先行移植**: listen 失敗は `start()` の同期 throw に寄せる
+  （NWListener の非同期 `.failed` 握りつぶし競合は BSD socket 起点なら起きにくいが、
+  「bind 失敗=即エラー・競合解消後に再投入 OK」の契約は check-start 52 本が要求する）
+
 - `shell/main` が core+bind+ui を結線。**移植順は現行の機能依存と同じ**:
   クリップボード記録 → ホットキー → 履歴パネル+⌘V → タイル → バッテリー → 設定 → LaunchAgent/Updater → プレゼンサーバ
 - 再分担: A=プレゼンロジック/SSE/funnel・B=システム機能（AX タイル・IOKit・LaunchAgent）・C=設定窓/履歴パネル UI
