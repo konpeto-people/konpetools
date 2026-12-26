@@ -1,42 +1,52 @@
 #!/usr/bin/env bash
-# デモ ②（AX focused window・ラウンド2）検証: ビルド → TextEdit 起動 → frontmost / TextEdit
-# 宛て読み取り → ログ。
+# デモ ②（AX・ラウンド3）検証: **.app バンドル経由（既定）** / kexe 直実行（フォールバック）。
 #
 # 使い方:
-#   bash Kmp/bind/scripts/demo-ax.sh              # 通常検証（権限があれば座標、無ければ -25211 の正常経路）
-#   bash Kmp/bind/scripts/demo-ax.sh --grant-help # 許可の出し方を表示 + 設定ペインを開く（実行はしない）
+#   bash Kmp/bind/scripts/demo-ax.sh              # 既定: KonpeAxDemo.app を open して --prompt+読み取り
+#   bash Kmp/bind/scripts/demo-ax.sh --grant-help # 許可出し手順表示 + 設定ペインを開く（実行しない）
+#   bash Kmp/bind/scripts/demo-ax.sh --kexe       # kexe 直実行フォールバック（ラウンド2までの形）
 #
-# ★必ず **Terminal.app などの GUI ターミナルから実行**すること。
-#   TCC のエントリは「実行主体（ターミナルアプリ）の bundle ID + 署名」に紐付く
-#   （kb-signing-tcc と同じ壁）。開発シェル直実行は責任親が不定で許可が出ない。
+# ★必ず **Terminal.app などの GUI ターミナルから実行**すること（kb-signing-tcc と同じ壁）。
+#
+# ラウンド3の要点: kexe 直実行では TCC が要求主体を登録できない（実機反馈の最有力）。
+# KonpeAxDemo.app（bundle ID app.konpeto.konpetools.axdemo・LSUIElement・ad-hoc 署名）を
+# `open --args --prompt` で起動し、要求を TCC に出す。open 起動は stdout が取れないため、
+# アプリは ~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log へ自己ログする（このスクリプトが検査）。
 set -euo pipefail
 
 BIND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KMP_DIR="$(cd "$BIND_DIR/.." && pwd)"
 KEXE="$BIND_DIR/build/bin/macosArm64/bindAxDemoDebugExecutable/bindAxDemo.kexe"
+APP="$BIND_DIR/build/bundle/KonpeAxDemo.app"
+APP_LOG="$HOME/Library/Logs/KonpeAxDemo/KonpeAxDemo.log"
 LOG_DIR="$BIND_DIR/build/p1-logs"
 LOG="$LOG_DIR/demo-ax.log"
 
-# ---- --grant-help: 許可出し手順（macOS 27 実機判明版）----
-# 現行 macOS のアクセシビリティ設定ペインには **「＋ボタンが無く」**、
-# 「アクセスを要求したアプリ」だけがリストに出る仕様。したがって
-# **まずアプリ側に要求（AXIsProcessTrustedWithOptions prompt=true）を出させて
-# エントリを生やす**のが正しい手順（既存 KonpeTools もこの経路で許可済み）。
-if [ "${1:-}" = "--grant-help" ]; then
-  echo "■ アクセシビリティ許可の出し方（macOS 27 実機判明・＋ボタン無し仕様）"
+MODE="app"
+if [ "${1:-}" = "--grant-help" ]; then MODE="help"; fi
+if [ "${1:-}" = "--kexe" ]; then MODE="kexe"; fi
+
+# ---- --grant-help: 許可出し手順（ラウンド3・.app 要求先出しフロー）----
+if [ "$MODE" = "help" ]; then
+  echo "■ アクセシビリティ許可の出し方（ラウンド3・.app 経由）"
   echo ""
-  echo "  1. **このスクリプトを実行しているのと同じ Terminal.app** で次を実行（要求プロンプトを出す）:"
-  echo "       (cd Kmp && ./gradlew :bind:linkBindAxDemoDebugExecutableMacosArm64 --no-daemon)  # 未ビルドなら"
-  echo "       Kmp/bind/build/bin/macosArm64/bindAxDemoDebugExecutable/bindAxDemo.kexe --prompt"
-  echo "     → TCC に「アクセスを要求したアプリ」としてエントリが生える（プロンプトに"
-  echo "       『システム設定を開く』が出ればそこから、出なければ下記の深いリンクへ）"
-  echo "  2. システム設定 → プライバシーとセキュリティ → アクセシビリティ →"
-  echo "     一覧に出た **Terminal.app（ターミナルアプリ）** のトグルを ON"
-  echo "  3. ターミナルアプリを**終了して再起動**（既存プロセスは古い判定を引きずる）"
-  echo "  4. 再実行: bash Kmp/bind/scripts/demo-ax.sh"
-  echo "     → 'focused window (AX 左上原点): ...' 行が出れば緑"
+  echo "  macOS 27 の設定ペインに＋ボタンは無い。「アクセスを要求したアプリ」だけが一覧に出る。"
+  echo "  kexe 直実行では TCC が要求主体を登録できないため、**.app として要求を出す**。"
   echo ""
-  echo "  ※ TCC は実行主体（ターミナル）の bundle ID + 署名に紐付く。開発シェル直実行は不可。"
+  echo "  1. **Terminal.app** でバンドル作成（未作成なら）:"
+  echo "       bash Kmp/bind/scripts/bundle-axdemo.sh"
+  echo "  2. 要求を出す（LSUIElement なので Dock にも出ず自動終了する）:"
+  echo "       open Kmp/bind/build/bundle/KonpeAxDemo.app --args --prompt"
+  echo "       tail -5 ~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log   # trusted=false と出れば要求は出た"
+  echo "  3. システム設定 → プライバシーとセキュリティ → アクセシビリティ →"
+  echo "     一覧に出た **KonpeAxDemo** のトグルを ON"
+  echo "     （※一覧に出るか自体が本次数の実機検証対象。出なければ下記ログと bundle ID/署名を確認）"
+  echo "  4. 再起動不要（アプリは毎回起動し直す形）。再実行:"
+  echo "       bash Kmp/bind/scripts/demo-ax.sh"
+  echo "     → ログに 'focused window (AX 左上原点): ...' 行が出れば緑"
+  echo ""
+  echo "  ※ TCC はアプリの bundle ID + 署名 ID に紐付く（app.konpeto.konpetools.axdemo・ad-hoc）。"
+  echo "    本番 ID app.konpeto.konpetools は流用禁止（許可が壊れる・kb-signing-tcc/D-2）。"
   echo "  ※ 設定ペインを開きます..."
   open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" || true
   exit 0
@@ -44,36 +54,61 @@ fi
 
 mkdir -p "$LOG_DIR"
 : >"$LOG"
-
 log() { echo "$@" | tee -a "$LOG"; }
 
 log "== build =="
 ( cd "$KMP_DIR" && ./gradlew :bind:linkBindAxDemoDebugExecutableMacosArm64 --no-daemon ) 2>&1 |
   tail -n 3 | tee -a "$LOG"
 
-# TextEdit を前面に出さず起動（既に起動済みならそのまま・-g で裏起動）。
-log ""
-log "== open -g -a TextEdit =="
-open -g -a TextEdit 2>&1 | tee -a "$LOG" || log "TextEdit 起動できず（この環境に無い？）— frontmost のみで続行"
+# TextEdit を裏起動（読み取り対象。起動済みならそのまま）。
+open -g -a TextEdit 2>/dev/null || log "TextEdit 起動できず — frontmost のみで続行"
 sleep 1
 
-log ""
-log "== 1) frontmost 宛て =="
-"$KEXE" leaks:200 2>&1 | tee -a "$LOG"
+# 判定関数: 指定ログテキストを見て GREEN / PERMISSION-PENDING / RED を出す。
+verdict() {
+  local src="$1"
+  if grep -q "focused window (AX 左上原点)" "$src"; then
+    log "demo-ax: GREEN（座標取得できた）"
+    return 0
+  elif grep -q "trusted=false" "$src" || grep -q "kAXErrorAPIDisabled" "$src"; then
+    log "demo-ax: PERMISSION-PENDING（要求はエラーなく出た／権限なしの正常経路）"
+    log "  → 一覧に **KonpeAxDemo** が出たかは**実機確認待ち**。出していれば 'bash Kmp/bind/scripts/demo-ax.sh --grant-help' の 3→4 へ"
+    return 0
+  else
+    log "demo-ax: RED（想定外の結果。ログを確認）"
+    return 1
+  fi
+}
 
-log ""
-log "== 2) TextEdit 宛て（bundle id 名指し） =="
-"$KEXE" app:com.apple.TextEdit leaks:200 2>&1 | tee -a "$LOG"
+if [ "$MODE" = "app" ]; then
+  # ---- .app 経由（既定）----
+  if [ ! -d "$APP" ]; then
+    log "-- KonpeAxDemo.app が無いので bundle-axdemo.sh で作成"
+    bash "$BIND_DIR/scripts/bundle-axdemo.sh" 2>&1 | tail -n 4 | tee -a "$LOG"
+  fi
 
-log ""
-if grep -q "focused window (AX 左上原点)" "$LOG"; then
-  log "demo-ax: GREEN（座標取得できた）"
-  exit 0
-elif grep -q "kAXErrorAPIDisabled" "$LOG"; then
-  log "demo-ax: PERMISSION-PENDING（-25211 = 権限なしの正常経路）"
-  log "  → 許可出しは 'bash Kmp/bind/scripts/demo-ax.sh --grant-help'（まず --prompt で要求 → トグル ON → ターミナル再起動）"
-  exit 0
+  # 今回の run だけを切り出すため、起動前の行数を覚えておく（ログは追記式・未作成時は 0）。
+  BEFORE=$( (wc -l <"$APP_LOG") 2>/dev/null || echo 0)
+  log ""
+  log "== open KonpeAxDemo.app --args --prompt app:com.apple.TextEdit leaks:200 =="
+  open "$APP" --args --prompt app:com.apple.TextEdit leaks:200
+
+  # アプリは自分でログを書いて終了する（LSUIElement・NSApp.run なし）。完了を最大 120s 待つ。
+  for _ in $(seq 1 60); do
+    sleep 2
+    if ! pgrep -x KonpeAxDemo >/dev/null 2>&1; then break; fi
+  done
+  tail -n +"$((BEFORE + 1))" "$APP_LOG" >>"$LOG" 2>/dev/null || log "アプリログが未作成（アプリが起動できていない？）"
+  log ""
+  verdict "$LOG"
 else
-  log "demo-ax: RED（想定外の結果。ログを確認）"
-  exit 1
+  # ---- kexe 直実行（フォールバック・ラウンド2まで形）----
+  log ""
+  log "== kexe 直実行 1) frontmost 宛て =="
+  "$KEXE" leaks:200 2>&1 | tee -a "$LOG"
+  log ""
+  log "== kexe 直実行 2) TextEdit 宛て（bundle id 名指し） =="
+  "$KEXE" app:com.apple.TextEdit leaks:200 2>&1 | tee -a "$LOG"
+  log ""
+  verdict "$LOG"
 fi

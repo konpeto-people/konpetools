@@ -4,9 +4,12 @@ import kotlin.native.runtime.GC
 import kotlin.native.runtime.NativeRuntimeApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.cstr
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
 import platform.AppKit.NSRunningApplication
 import platform.AppKit.NSWorkspace
@@ -17,7 +20,6 @@ import platform.ApplicationServices.AXUIElementCreateApplication
 import platform.ApplicationServices.AXUIElementRef
 import platform.ApplicationServices.AXValueGetValue
 import platform.ApplicationServices.AXValueRef
-import platform.ApplicationServices.kAXTrustedCheckOptionPrompt
 import platform.ApplicationServices.kAXErrorAPIDisabled
 import platform.ApplicationServices.kAXErrorAttributeUnsupported
 import platform.ApplicationServices.kAXErrorCannotComplete
@@ -26,6 +28,7 @@ import platform.ApplicationServices.kAXErrorNoValue
 import platform.ApplicationServices.kAXFocusedWindowAttribute
 import platform.ApplicationServices.kAXPositionAttribute
 import platform.ApplicationServices.kAXSizeAttribute
+import platform.ApplicationServices.kAXTrustedCheckOptionPrompt
 import platform.ApplicationServices.kAXValueTypeCGPoint
 import platform.ApplicationServices.kAXValueTypeCGSize
 import platform.CoreFoundation.CFDictionaryAddValue
@@ -38,39 +41,80 @@ import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
 import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.CoreGraphics.CGPoint
 import platform.CoreGraphics.CGSize
+import platform.Foundation.NSBundle
 import platform.osx.PROC_PIDTASKINFO
 import platform.osx.proc_pidinfo
 import platform.osx.proc_taskinfo
+import platform.posix.ctime
+import platform.posix.fclose
 import platform.posix.fflush
+import platform.posix.fopen
+import platform.posix.fputs
+import platform.posix.getenv
 import platform.posix.getpid
+import platform.posix.mkdir
+import platform.posix.sleep
+import platform.posix.time
+import platform.posix.time_tVar
 
-/// デモ ②（P1-B）: Accessibility API（AXUIElement）で frontmost アプリの
-/// focused window の position/size を読み取る。
+/// デモ ②（P1-B・ラウンド3）: Accessibility API（AXUIElement）で focused window の
+/// position/size を読み取る。**`.app` バンドル内で `open` 起動しても動く**ことと、
+/// `--prompt` で TCC の「アクセスを要求したアプリ」一覧に自分自身を登録することが追加目的。
 ///
-/// cinterop **不要** — AX 系は K/N 同梱の `platform.ApplicationServices` に生成済み
-/// （AXUIElementCopyAttributeValue / AXValueGetValue / kAX* 定数とも実測で存在確認）。
+/// ラウンド3の背景（実機判明の続き）: macOS 27 では＋ボタンが無いためアプリ側が要求を出す
+/// 必要があるが、**bundling されていない kexe だと TCC が要求主体を登録できない**（最有力）。
+/// 本番 KonpeTools も .app なので許可が取れている。→ `bundle-axdemo.sh` で
+/// `KonpeAxDemo.app`（bundle ID `app.konpeto.konpetools.axdemo`・LSUIElement）に収め、
+/// `open KonpeAxDemo.app --args --prompt` で要求を出す。これは **P3「K/N 産 .app で
+/// TCC 許可が取得できるか」の事前検証**を兼ねる。
 ///
-/// 読み取り手順は Swift 側 TilingCenter.focusedWindow / copyPoint / copySize の対応物:
-/// NSWorkspace.frontmostApplication → `AXUIElementCreateApplication(pid)` →
-/// `AXUIElementCopyAttributeValue(kAXFocusedWindowAttribute)` → position/size を
-/// `AXValueGetValue(kAXValueTypeCGPoint/CGSize)` で取り出す。
+/// open 起動は stdout が取れないため、全ログは **~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log**
+/// にも書く（C の KonpeUiDemo と同じ流儀。demo-ax.sh はこのファイルを検査する）。
 ///
-/// 座標系（kb-window-tiling の要点）: **AX の position は左上原点**の画面合成座標。
-/// NSScreen の左下原点とは y が逆なので、タイル計算では必ず左上基準で扱うこと。
-///
-/// TCC の壁（正直ログ）: AX の読み取りは「アクセシビリティ」権限（=AXIsProcessTrusted）が
-/// 要る。開発シェルの未署名 kexe は通常 trusted=false で、CopyAttributeValue は
-/// kAXErrorAPIDisabled(-25211) 等を返す。**権限が無いこと自体はこのデモの失敗にしない**
-/// （エラーコードと意味をログに残す）。座標が読めた場合はそれを logs に出す。
+/// 読み取り手順（従来）: NSWorkspace.frontmostApplication →
+/// `AXUIElementCreateApplication(pid)` → `AXUIElementCopyAttributeValue(kAXFocusedWindowAttribute)`
+/// → position/size を `AXValueGetValue(kAXValueTypeCGPoint/CGSize)` で取り出す。
+/// 座標系（kb-window-tiling）: **AX の position は左上原点**。
 ///
 /// K/N の陷阱（実測で確定・kb 行き）:
-/// - `kAX*Attribute` 定数は **Kotlin String に畳まれて**生える（CFSTR マクロ展開）。
-///   API の引数は CFStringRef なので `CFStringCreateWithCString` で明示変換する。
-/// - `NSWorkspace.runningApplications` は K/N の AppKit バインディングに**無い**。
-///   アプリ検索は `NSRunningApplication.runningApplicationsWithBundleIdentifier` を使う。
+/// - `kAX*Attribute`（CFSTR マクロ）は Kotlin String に畳まる → `CFStringCreateWithCString` で
+///   CFStringRef に明示変換。`kAXTrustedCheckOptionPrompt`（extern const CFStringRef）は
+///   CPointer のまま生える（畳み込みはマクロ限定）。
+/// - `CFDictionaryRef as? NSDictionary` は「cast can never succeed」（常に null）。
+///   辞書引数は `CFDictionaryCreateMutable` + `CFDictionaryAddValue(kCFBooleanTrue)` で組む。
+/// - `NSWorkspace.runningApplications` は AppKit バインディングに無い →
+///   `NSRunningApplication.runningApplicationsWithBundleIdentifier` を使う。
 /// - 返り値の CF/AX 参照は K/N の自動 RC が管理（CFRelease は生成されず不要）。
-///   リーク検査は leakLoop で resident size 増分として実測する。
 private const val TAG = "bind-ax-demo"
+
+/// ファイルログの置き場所（open 起動で stdout が消えるため。C の KonpeUiDemo と同流儀）。
+private const val LOG_DIR_REL = "Library/Logs/KonpeAxDemo"
+private const val LOG_FILE_REL = "$LOG_DIR_REL/KonpeAxDemo.log"
+
+/// 行ログ: stdout（kexe 直実行時）+ ファイル（open 起動時の検査口）の両方へ。
+/// ファイル行には ctime 形式のタイムスタンプを接頭する（run 単位の切り分け用）。
+@OptIn(ExperimentalForeignApi::class)
+private fun logLine(msg: String) {
+    println(msg)
+    fflush(null)
+    val home = getenv("HOME")?.toKString() ?: return
+    // ~/.config より標準的な ~/Library/Logs へ（mode 0700。既存なら EEXIST で失敗してよい・無視）。
+    mkdir("$home/$LOG_DIR_REL", 0x1C0u) // 0700u（platform.posix に ACCESS_DEFAULT は無い）
+    val file = fopen("$home/$LOG_FILE_REL", "a") ?: return
+    try {
+        memScoped { fputs("${stamp()} $msg\n".cstr, file) }
+    } finally {
+        fclose(file)
+    }
+}
+
+/// ctime 形式のタイムスタンプ `[EEE MMM  d HH:mm:ss yyyy]`（ctime は静的バッファだが本デモは単一スレッド）。
+@OptIn(ExperimentalForeignApi::class)
+private fun stamp(): String = memScoped {
+    val t = alloc<time_tVar>()
+    t.value = time(null)
+    "[" + (ctime(t.ptr.reinterpret())?.toKString()?.trim() ?: t.value.toString()) + "]"
+}
 
 /// AX 属性名の CFString（String 定数 → CFStringRef の変換は 1 回だけ作る。
 /// Create 系なので返り値の所有権は Kotlin 側 → GC が解放する）。
@@ -84,7 +128,7 @@ private val ATTR_POSITION = CFStringCreateWithCString(null, kAXPositionAttribute
 @OptIn(ExperimentalForeignApi::class)
 private val ATTR_SIZE = CFStringCreateWithCString(null, kAXSizeAttribute, kCFStringEncodingUTF8)
 
-/// AXError の代表値を人間可読に（TilingCenter が握りつぶした理由をここで見えるようにする）。
+/// AXError の代表値を人間可読に。
 private fun axErrorName(code: Int): String = when (code) {
     0 -> "kAXErrorSuccess"
     kAXErrorFailure -> "kAXErrorFailure"
@@ -95,19 +139,73 @@ private fun axErrorName(code: Int): String = when (code) {
     else -> "AXError($code)"
 }
 
-/// アクセシビリティ許可の**要求プロンプト**を出す（ラウンド 2 追加）。
+@OptIn(ExperimentalForeignApi::class, NativeRuntimeApi::class)
+fun main(args: Array<String>) {
+    // 起動文脈（.app 内か kexe か／TCC に見える bundle ID）を必ず残す — TCC 調査の生命線。
+    val bundlePath = NSBundle.mainBundle.bundlePath // open 起動なら .app のパスが現れる
+    val bundleId = NSBundle.mainBundle.bundleIdentifier ?: "(no bundle)"
+    logLine("$TAG run args=${args.joinToString(" ")} pid=${getpid()} bundleId=$bundleId bundle=$bundlePath")
+
+    if (args.contains("--prompt")) {
+        // 要求モード。trusted=true のときだけ読み取り本編へ進む。
+        val trusted = promptForAccessibility()
+        if (!trusted) {
+            // 挙動の選択: **即終了**（wait:<秒> を明示指定したときだけ待機）。根拠:
+            // 1) TCC への「要求したアプリ」登録は AXIsProcessTrustedWithOptions を呼んだ
+            //    時点で完了する — プロセス生存に依存しない。
+            // 2) 生存したままだと、許可 ON 後の再 `open` が LaunchServices に「起動済み」と
+            //        扱われて new args 渡し取り込み（=し直しフロー）を壊す。即終了が冪等。
+            // 3) 許可 ON はユーザーがシステム設定でやる作業で、この待ち時間は無意味。
+            val keepAlive = args.firstOrNull { it.startsWith("wait:") }
+                ?.removePrefix("wait:")?.toIntOrNull() ?: 0
+            if (keepAlive > 0) {
+                logLine("$TAG ${keepAlive}s 待機する（wait 指定。終了は kill かプロセス寿命待ち）")
+                repeat(keepAlive) { sleep(1u) }
+            } else {
+                logLine("$TAG 要求を出して終了。許可 ON 後に起動し直してください（即終了設計・理由はコード内コメント）")
+            }
+            return
+        }
+        // trusted なら本編（focused window 座標 + リーク再計測）へそのまま進む。
+        logLine("$TAG trusted=true — 読み取り本編へ")
+    }
+
+    readAndLeakCheck(args)
+}
+
+/// 従来本編: frontmost / app:<bundle id> の focused window 座標 + リーク再計測。
+@OptIn(ExperimentalForeignApi::class, NativeRuntimeApi::class)
+private fun readAndLeakCheck(args: Array<String>) {
+    logLine("$TAG AXIsProcessTrusted=${AXIsProcessTrusted()}")
+
+    val target = pickTarget(args)
+    if (target == null) {
+        logLine("$TAG 対象アプリが見つからない（frontmost も Finder も取れない）— この環境では検証不能")
+        return
+    }
+    val (name, pid) = target
+    logLine("$TAG target=\"$name\" pid=$pid")
+
+    val result = readFocusedWindow(pid)
+    if (result.frame != null) {
+        logLine("$TAG focused window (AX 左上原点): ${result.frame}")
+    }
+
+    leakLoop(args.firstOrNull { it.startsWith("leaks:") }?.removePrefix("leaks:")?.toIntOrNull() ?: 1000)
+}
+
+/// アクセシビリティ許可の**要求プロンプト**を出す（ラウンド 2 追加・ラウンド3で .app 経路の主役）。
 ///
-/// 実機判明（macOS 27）: アクセシビリティ設定ペインに **「＋ボタンが無く」**、リストには
-/// 「アクセスを要求したアプリ」だけが出る仕様。よって未登録アプリは、自分で
+/// macOS 27 のアクセシビリティ設定は「アクセスを要求したアプリ」しか一覧に出ない（＋ボタン無し）。
 /// `AXIsProcessTrustedWithOptions({ kAXTrustedCheckOptionPrompt: true })` を呼んで
-/// **TCC 一覧にエントリを生やす**必要がある（既存 KonpeTools もこの経路で許可を取っている）。
+/// 一覧にエントリを生やす。bundled な .app で呼ぶこと（kexe 直実行は TCC が主体を登録できない疑い）。
 ///
-/// 引数の CFDictionaryRef は K/N で Foundation 辞書から作れないので、素の
-/// `CFDictionaryCreateMutable` + `CFDictionaryAddValue` で組み立てる。値は `kCFBooleanTrue`
-/// （CFBoolean 実体。Boolean/NSNumber では渡せない — 生成バインディングは CFTypeRef 直取り）。
+/// 引数の CFDictionaryRef は Foundation 辞書から作れないので素の
+/// `CFDictionaryCreateMutable` + `CFDictionaryAddValue` で組む。値は `kCFBooleanTrue`
+/// （CFBoolean 実体。Kotlin Boolean/NSNumber では渡せない）。
 ///
-/// 注意（TCC）: エントリは**実行主体（ターミナル等）の bundle ID + 署名**に紐付く。
-/// 開発シェル直実行は責任親が不定になるので **Terminal.app から実行**すること（kb-signing-tcc）。
+/// 注意（TCC）: エントリは**この .app の bundle ID + 署名 ID**に紐付く
+/// （`app.konpeto.konpetools.axdemo`。本番 ID 流用禁止 — kb-signing-tcc / D-2）。
 @OptIn(ExperimentalForeignApi::class)
 private fun promptForAccessibility(): Boolean {
     val options = CFDictionaryCreateMutable(
@@ -117,44 +215,16 @@ private fun promptForAccessibility(): Boolean {
     )
     CFDictionaryAddValue(options, kAXTrustedCheckOptionPrompt, kCFBooleanTrue)
     val trusted = AXIsProcessTrustedWithOptions(options)
-    println("$TAG AXIsProcessTrustedWithOptions(prompt=true) trusted=$trusted")
+    logLine("$TAG AXIsProcessTrustedWithOptions(prompt=true) trusted=$trusted")
     if (trusted) {
-        println("$TAG すでに信頼済み。このまま通常モード（座標読み）へ進めます。")
+        logLine("$TAG すでに信頼済み。そのまま読み取り本編を実行します。")
     } else {
-        println("$TAG アクセシビリティ許可を要求しました。システム設定にこのアプリ（の実行主体ターミナル）が")
-        println("$TAG 一覧に出ます → トグル ON → ターミナル再起動 → 再実行、で通るようになります。")
-        println("$TAG 詳細は `bash Kmp/bind/scripts/demo-ax.sh --grant-help`")
+        logLine("$TAG アクセシビリティ許可を要求しました。システム設定 → プライバシーとセキュリティ →")
+        logLine("$TAG アクセシビリティ の一覧に **KonpeAxDemo**（のトグル）が出るはずです（実機確認待ち）。")
+        logLine("$TAG 出る → ON にして `open KonpeAxDemo.app --args --prompt` 再実行 / 出ない → bundle-axdemo.sh の署名と bundle ID を確認。")
+        logLine("$TAG 詳細は `bash Kmp/bind/scripts/demo-ax.sh --grant-help`")
     }
-    fflush(null)
     return trusted
-}
-
-@OptIn(ExperimentalForeignApi::class, NativeRuntimeApi::class)
-fun main(args: Array<String>) {
-    // --prompt: 許可要求だけ出して終了（一覧にエントリを生やすのが目的・座標読みはしない）。
-    if (args.contains("--prompt")) {
-        promptForAccessibility()
-        return
-    }
-
-    println("$TAG AXIsProcessTrusted=${AXIsProcessTrusted()}")
-
-    val target = pickTarget(args)
-    if (target == null) {
-        println("$TAG 対象アプリが見つからない（frontmost も Finder も取れない）— この環境では検証不能")
-        fflush(null)
-        return
-    }
-    val (name, pid) = target
-    println("$TAG target=\"$name\" pid=$pid")
-
-    val result = readFocusedWindow(pid)
-    if (result.frame != null) {
-        println("$TAG focused window (AX 左上原点): ${result.frame}")
-    }
-
-    leakLoop(args.firstOrNull { it.startsWith("leaks:") }?.removePrefix("leaks:")?.toIntOrNull() ?: 1000)
-    fflush(null)
 }
 
 /// 読み取り結果（frame が入れば座標文字列、失敗なら errorCode と意味をログ済み）。
@@ -170,7 +240,6 @@ private class AxResult(
 }
 
 /// 対象アプリ選定: `app:<bundle id>` 引数 > frontmost > Finder（bundle id 名指し）。
-/// （K/N に NSWorkspace.runningApplications が無いので、名指しは bundle id 経由。）
 private fun pickTarget(args: Array<String>): Pair<String, Int>? {
     fun appList(bundleId: String): List<NSRunningApplication> =
         NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleId)
@@ -179,10 +248,9 @@ private fun pickTarget(args: Array<String>): Pair<String, Int>? {
     val bundleArg = args.firstOrNull { it.startsWith("app:") }?.removePrefix("app:")
     if (bundleArg != null) {
         appList(bundleArg).firstOrNull()?.let { return it.toPair() }
-        println("$TAG app:$bundleArg が見つからない — frontmost にフォールバック")
+        logLine("$TAG app:$bundleArg が見つからない — frontmost にフォールバック")
     }
     NSWorkspace.sharedWorkspace.frontmostApplication?.let { return it.toPair() }
-    // frontmost が取れない環境（セッション種別依存）では Finder を名指しで掴む。
     return appList("com.apple.finder").firstOrNull()?.let { ("Finder" to it.processIdentifier) }
 }
 
@@ -202,7 +270,7 @@ private fun readFocusedWindow(pid: Int, quiet: Boolean = false): AxResult {
         val st = AXUIElementCopyAttributeValue(appElement, ATTR_FOCUSSED_WINDOW, winRef.ptr)
         if (st != 0) {
             out.errorCode = st
-            if (!quiet) println("$TAG copy focusedWindow status=$st (${axErrorName(st)})")
+            if (!quiet) logLine("$TAG copy focusedWindow status=$st (${axErrorName(st)})")
             return out
         }
         // CFTypeRef → AXUIElementRef（pointer 変換。スキーマ保証つきの unchecked）。
@@ -235,7 +303,7 @@ private fun readAxPoint(window: AXUIElementRef, attr: platform.CoreFoundation.CF
         val ref = alloc<CFTypeRefVar>()
         val st = AXUIElementCopyAttributeValue(window, attr, ref.ptr)
         if (st != 0) {
-            if (!quiet) println("$TAG copy position status=$st (${axErrorName(st)})")
+            if (!quiet) logLine("$TAG copy position status=$st (${axErrorName(st)})")
             null
         } else {
             @Suppress("UNCHECKED_CAST")
@@ -256,7 +324,7 @@ private fun readAxSize(window: AXUIElementRef, attr: platform.CoreFoundation.CFS
         val ref = alloc<CFTypeRefVar>()
         val st = AXUIElementCopyAttributeValue(window, attr, ref.ptr)
         if (st != 0) {
-            if (!quiet) println("$TAG copy size status=$st (${axErrorName(st)})")
+            if (!quiet) logLine("$TAG copy size status=$st (${axErrorName(st)})")
             null
         } else {
             @Suppress("UNCHECKED_CAST")
@@ -270,7 +338,7 @@ private fun readAxSize(window: AXUIElementRef, attr: platform.CoreFoundation.CFS
         }
     }
 
-/// resident size の実測（PS デモと同じ口: proc_pidinfo(PROC_PIDTASKINFO)）。
+/// resident size の実測（byte）。自分のプロセスを proc_pidinfo(PROC_PIDTASKINFO) で見る。
 @OptIn(ExperimentalForeignApi::class)
 private fun residentSize(): Long = memScoped {
     val info = alloc<proc_taskinfo>()
@@ -291,8 +359,8 @@ private fun leakLoop(loops: Int) {
     GC.collect()
     val after = residentSize()
     val diffKb = (after - before) / 1024.0
-    println("$TAG leakcheck loops=$loops resident ${before}B -> ${after}B diff=${fmtKb(diffKb)}")
-    println("$TAG leakcheck ${if (after - before < 4L * 1024 * 1024) "PASS" else "GROWTH-CHECK-REVIEW"}")
+    logLine("$TAG leakcheck loops=$loops resident ${before}B -> ${after}B diff=${fmtKb(diffKb)}")
+    logLine("$TAG leakcheck ${if (after - before < 4L * 1024 * 1024) "PASS" else "GROWTH-CHECK-REVIEW"}")
 }
 
 /// Double を小数 1 桁まで自前整形（String.format 非対応対策・PS デモと同様）。

@@ -112,6 +112,11 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
   （`kAXTrustedCheckOptionPrompt=true`・辞書は `CFDictionaryCreateMutable`+`kCFBooleanTrue`）で
   **アプリ側から要求を出すと一覧にエントリが出る**方式。要求は実行ターミナルの
   bundle ID+署名に紐付く（Terminal.app から実行すること）
+- **bundling されていない kexe からの AX 要求は一覧に出ない**（実機反馈: kexe `--prompt` では
+  何も出ず）。TCC は主体を .app（bundle ID+署名）として登録するため、`.app にバンドルして
+  open 起動`して要求を出すこと（`Kmp/bind/scripts/bundle-axdemo.sh`）。`open` 起動は stdout が
+ 取れないので**ログは必ずファイルへ**（~/Library/Logs/…）。`platform.posix` に `ACCESS_DEFAULT`
+  は無い（mkdir mode は `0x1C0u` 直書き）
 - `staticCFunction` はコールバック引数の `const void*` が `CPointer<out CPointed>?`（通常関数の out 側は `CValuesRef<*>?`）。
   シグネチャ 1 個のズレは `C function signature element mismatch` で黙殺される。キャプチャ不可 → 状態は file-scope `AtomicInt`
 - pass-by-value C 構造体は `cValue<T> {}`（`EventHotKeyID` 等）。alloc 実体をそのまま渡せない

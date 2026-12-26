@@ -364,3 +364,94 @@ AxDemo の `winRef.value as AXUIElementRef?`（CFTypeRef→AX 型）は CPointer
 
 `bash Kmp/bind/scripts/demo-{http,ps}.sh` 緑 / `demo-hotkey.sh` HEADLESS-GREEN /
 `demo-ax.sh` PERMISSION-PENDING / `demo-ax.sh --grant-help` 手順表示+ペイン open 確認済み。
+
+---
+
+# 実機反馈ラウンド 3（2026-12-26）— .app 化と TCC 検証の位置づけ
+
+**実機反馈**: ラウンド2の `--prompt`（kexe 直実行）では「やっぱり一覧に出ない」。
+**最有力原因: bundling されていない kexe では TCC がリクエスト主体を登録できない**
+（本番 KonpeTools は .app なので許可取れている／P1-C の KonpeUiDemo.app と同様に
+.app として要求を出す必要がある、という推定）。
+
+本ラウンドはこれを **P3「Kotlin 産 .app で TCC 権限が維持/取得できるか」の事前検証**として
+位置づける。成功すれば kb / PROGRESS に「K/N 産 .app でも TCC 許可取得可」の証拠になる。
+
+## A. .app バンドル化（`Kmp/bind/scripts/bundle-axdemo.sh` 新規）
+
+`kn-bundle.sh`（C 所有）の写しを bind ローカルに作成。`bindAxDemo.kexe` →
+**`Kmp/bind/build/bundle/KonpeAxDemo.app`**:
+
+- `Contents/MacOS/KonpeAxDemo` + Info.plist（**LSUIElement=true**・
+  bundle ID **`app.konpeto.konpetools.axdemo`**（本番 ID 流用禁止・TCC 破壊防止の
+  絶対ルールをヘッダに明記）・版数 `0.0.1-demo`・`NSPrincipalClass=NSApplication`）
+- 署名: `codesign --force --sign - --options runtime`（**ad-hoc + hardened runtime**。
+  開発シェルで通る。正式署名は GUI セッション限定なので不使用・kb-signing-tcc）
+
+**HEADLESS 検証結果**（開発シェルで確認済み）:
+
+```text
+Info.plist: OK（plutil -lint）
+codesign -dv: Identifier=app.konpeto.konpetools.axdemo
+            flags=0x10002(adhoc,runtime)  Signature=adhoc  TeamIdentifier=not set
+codesign --verify --strict: OK
+otool -L: システムフレームワークのみ（外部依存なし）
+```
+
+## B. `open` 起動でも動く AxDemo（ファイルログ + `--prompt` 挙動）
+
+open 起動は stdout が取れないため、全ログを **`~/Library/Logs/KonpeAxDemo/KonpeAxDemo.log`**
+にも書く（C の KonpeUiDemo と同流義。`demo-ax.sh` が行番号スライスで「今回の run だけ」を検査）。
+起動時に `bundleId=` / `bundle=` を必ず印字 — TCC に見える主体が何かの生命線。
+
+**`--prompt` 時の挙動 = 「即終了」を選んだ根拠**（wait:<秒> 明示時のみ待機）:
+1. TCC の「要求したアプリ」登録は `AXIsProcessTrustedWithOptions` を呼んだ時点で完了し、
+   プロセス生存に依存しない（待ち時間に意味がない）
+2. 生存したままだと許可 ON 後の再 `open` が LaunchServices の「起動済み」判定に当たり
+   new args の受け渡し/取り込みが不確実になる。**毎回起動し直す方が冪等**
+3. 許可 ON はシステム設定でのユーザー操作。デモアプリが待機しても状況は変わらない
+
+**HEADLESS 検証ログ**（`open KonpeAxDemo.app --args --prompt …`。開発シェルからでも起動できた）:
+
+```text
+[.. 11:21:43 2026] bind-ax-demo run args=--prompt app:com.apple.TextEdit leaks:200 pid=80059
+    bundleId=app.konpeto.konpetools.axdemo bundle=.../build/bundle/KonpeAxDemo.app
+[.. 11:21:43 2026] bind-ax-demo AXIsProcessTrustedWithOptions(prompt=true) trusted=false
+[.. 11:21:43 2026] bind-ax-demo アクセシビリティ許可を要求しました。…一覧に **KonpeAxDemo**（のトグル）が出るはずです（実機確認待ち）。
+[.. 11:21:43 2026] bind-ax-demo 要求を出して終了。許可 ON 後に起動し直してください（即終了設計・理由はコード内コメント）
+```
+
+→ `NSBundle.mainBundle.bundleIdentifier` が .app の ID を返しており、**バンドルコンテキスト
+での起動が確認できた**。API 要求はエラーなく发出、プロセスは自己終了。
+
+**K/N 追加陷阱（kb 行き）**: `platform.posix` に `ACCESS_DEFAULT` は無い（`mkdir` の mode は
+`0x1C0u`=0700u を直書き）。`ctime` は `time_tVar.ptr.reinterpret()` で取れる（静的バッファ・
+単一スレッド限定）。ファイルログは `fopen(,"a")` + `fputs("…\n".cstr)` + `fclose` で素直に書ける。
+
+## C. `demo-ax.sh` 更新（.app 既定 / kexe フォールバック）
+
+- **既定**: `open KonpeAxDemo.app --args --prompt app:com.apple.TextEdit leaks:200` →
+  ログファイルから今回の run だけをスライスして検査 → GREEN / PERMISSION-PENDING / RED。
+  .app 未作成なら `bundle-axdemo.sh` を自動実行して作成。
+- `--kexe`: ラウンド2までの kexe 直実行経路をフォールバックとして保持（緑確認済み:
+  -25211 正常経路 + leakcheck PASS diff=-304KB）。
+- `--grant-help`: 「**bundle-axdemo.sh → open --args --prompt → 一覧に出た KonpeAxDemo を ON
+  → 再 open**」フローに更新（＋ボタンで追加する手順は廃止。深いリンク open は維持）。
+
+## D. 合否と残る実機待ち（正直書き）
+
+| 項目 | 状態 |
+|---|---|
+| :bind:build / bundle 化（codesign・plutil・verify） | **緑** |
+| open 起動 → ファイルログ → 要求发出（trusted=false）→ 自己終了 | **緑** |
+| **一覧に KonpeAxDemo のトグルが出るか** | **実機待ち**（--prompt の要求が TCC 一覧に出るかの確認自体が本次数の検証対象。ad-hoc 署名の挙動も未確認） |
+| ON 後の focused window 座標 + リーク再計測 | **実機待ち**（出れば「K/N 産 .app で TCC 許可取得可」= P3 証拠） |
+
+**ユーザー実機手順（1 行・Terminal.app で）**:
+
+```bash
+bash Kmp/bind/scripts/bundle-axdemo.sh && bash Kmp/bind/scripts/demo-ax.sh
+```
+
+一覧に出たら `--grant-help` の 3→4（トグル ON → 再実行）へ。緑行
+`focused window (AX 左上原点): x=… y=… w=… h=…` が本ラウンドの最終ゴール。
