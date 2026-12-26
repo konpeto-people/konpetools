@@ -66,3 +66,15 @@ Kmp で AppKit（ステータスメニュー・窓・TableView 等）を書く�
   ad-hoc で通る（実測）。依存は `/usr/lib`・`/System/Library/Frameworks` のみ（同梱 dylib ゼロ）
 - 開発シェルからの `osascript`（System Events）と `screencapture` は TCC で弾かれる
   （-1712 / could not create image）。菜单栏の目視・スクショ提出はユーザー実機手順に回す
+
+## 5. レイアウト・ラウンド 2 実機反馈で確定したこと（2026-12-26）
+
+- **`addSubview` した NSGridView に frame（または制約）をやらないと 0 寸法**で、子 view が枠外へ零れる
+  （AppKit は子 view を既定でクリップしない）。Auto Layout で親（tabViewItem.view）にアンカーすること
+- **NSGridView は全行の列数を揃える**（空セル=スペーサ）。行ごとに列数が違うと列幅が最長セルに
+ 引きずられ truncation の山になる。全幅行（チェックボックス・状態行）は
+  `mergeCellsInHorizontalRange:verticalRange:` で結合する
+- 窓の開くと同時にフィールド全選択の青リングが出ることがある → `initialFirstResponder` を明示設定
+- 表示シンボル（⌥=U+2325・⌘=U+2318 等）はソースに直接置かず **`\uXXXX` エスケープ定数**に集約し、
+  `--selftest` に「リテラル→定数→NSString→部品（NSTextField/NSButton/NSMenuItem）往復で不変」の
+  strcheck を常設する（mojibake の再発検査。「⌥⌘」が「で発」に見えるのは MacRoman→SJIS 変換の指紋）

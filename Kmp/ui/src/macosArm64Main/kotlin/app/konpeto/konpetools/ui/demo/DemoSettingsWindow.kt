@@ -2,10 +2,12 @@
 
 package app.konpeto.konpetools.ui.demo
 
+import kotlinx.cinterop.cValue
+import kotlinx.cinterop.useContents
 import platform.AppKit.*
-import platform.CoreGraphics.CGPointMake
 import platform.CoreGraphics.CGRectMake
 import platform.darwin.NSObject
+import platform.Foundation.NSRange
 
 /// 設定ウィンドウのデモ（Swift 側 SettingsWindow の K/N 版・P1-C）。
 ///
@@ -16,6 +18,16 @@ import platform.darwin.NSObject
 ///
 /// 値は変更即反映・OK ボタンなし（Swift 側と同じ設計）。P1 は :core 非依存なので
 /// 保存先は [DemoSettings]（ダミーモデル）。
+///
+/// ## レイアウト再建（実機反馈ラウンド 2）
+/// 初版は「tab 見出しだけ上部に浮き、フォームが窓下部へ散らばる」崩れが出た。原因は
+/// 1. NSGridView を `addSubview` 後に **frame 尺寸を一度も与えなかった**（0 尺寸の grid の
+///    子 view は tab view の描画領域外へ零れ出る — AppKit は既定でクリップしない）
+/// 2. 行ごとに列数が違った（4,3,1,1）。NSGridView の列幅は列内最長セルに引きずられ、
+///    ラベル（「ログイン時に起動 (ダ…」）が truncation した
+/// 対策として **全行 4 列に統一**（空セルは NSView ス페이サ）し、長いラベル行は
+/// `mergeCellsInRow` で全列結合。grid 本体は **Auto Layout で tab 内左上に固定**する
+/// （NSGridView は intrinsic size を持つので manual frame 不要・リサイズにも追従する）。
 ///
 /// ## selector 注意（K/N interop の陷阱・P1-REPORT に記録）
 /// target-action で呼ばれるメソッドは ObjC 側へ出た **selector 文字列**で解決される。
@@ -34,6 +46,10 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
     private var autostartCheck: NSButton? = null
     private var statusLabel: NSTextField? = null
     private var recorder: LocalKeyRecorder? = null
+    // レイアウト検証（--gui-selftest）とタイトル読み戻し用保持
+    private var tabView: NSTabView? = null
+    private var formGrid: NSGridView? = null
+    private var recButton: NSButton? = null
 
     /// 現在表示中なら閉じる、無ければ開いて前面化（メニュー「設定窓を開閉」共用）。
     fun toggle() {
@@ -49,6 +65,37 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
 
     /// 検証用: 窓が今表示中か（`--gui-selftest` から）。未構築なら false。
     fun isVisible(): Boolean = window?.isVisible() == true
+
+    /// 検証用（`--gui-selftest`・ラウンド 2 崩れの機械検査）:
+    /// 強制レイアウト後に「フォーム（grid）が tab view のコンテンツ領域に収まっているか」
+    /// と「録音ボタン表示が設定値（⌥⌘U）から不変か」を数値で返す。
+    /// 崩れは「grid が tab 領域から脱出して窓下部へ零れる」症状だったので、
+    /// 座標系を窓（contentView）基準へ統一して包含判定する。
+    fun selfTestReport(): String {
+        val w = window ?: return "settings: window 未構築"
+        w.contentView?.layoutSubtreeIfNeeded() // 制約 → frame 反映を済ませてから読む
+        val tv = tabView ?: return "settings: tabView 未構築"
+        val grid = formGrid ?: return "settings: grid 未構築"
+        val g = grid.convertRect(grid.bounds, toView = null) // 窓基準
+        val c = tv.convertRect(tv.contentRect(), toView = null) // 同じく窓基準
+        val gx = g.useContents { origin.x }
+        val gy = g.useContents { origin.y }
+        val gw = g.useContents { size.width }
+        val gh = g.useContents { size.height }
+        val cx = c.useContents { origin.x }
+        val cy = c.useContents { origin.y }
+        val cw = c.useContents { size.width }
+        val ch = c.useContents { size.height }
+        val inside = gw > 200.0 && gh > 40.0 &&
+            gx >= cx - 1.0 && gy >= cy - 1.0 &&
+            gx + gw <= cx + cw + 1.0 && gy + gh <= cy + ch + 1.0
+        val title = recButton?.title ?: ""
+        val cps = title.map { it.code.toString(16) }.joinToString(" ")
+        val unchanged = title == settings.recordedShortcut
+        return "form ${gw.toInt()}x${gh.toInt()} at(${gx.toInt()},${gy.toInt()}) " +
+            "tabContent ${cw.toInt()}x${ch.toInt()} at(${cx.toInt()},${cy.toInt()}) " +
+            "formInsideTab=$inside 録音ボタン='$title' cps=[$cps] 表示不変=$unchanged"
+    }
 
     private fun show(w: NSWindow) {
         refreshFromSettings()
@@ -70,7 +117,7 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         // titled + closable の通常窓（設定はフォーカスして打ち込むもの。履歴窓と違う理由も
         // 手本 SettingsWindow.swift と同じ）。
         val w = NSWindow(
-            contentRect = CGRectMake(0.0, 0.0, 460.0, 340.0),
+            contentRect = CGRectMake(0.0, 0.0, 460.0, 300.0),
             styleMask = (NSWindowStyleMaskTitled.toULong() or NSWindowStyleMaskClosable.toULong()
                 or NSWindowStyleMaskMiniaturizable.toULong()),
             backing = NSBackingStoreBuffered,
@@ -83,9 +130,17 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         // --- タブ 1「一般」: NSGridView で列ぞろえ（行ぞろえフォーム） ---
         // 自前 action はすべて installTargetAction（runtime に class_addMethod して trampoline
         // 経由で Kotlin メソッドを呼ぶ・ObjCTargetAction.kt 参照）。selector 名はここだけに書く。
+
+        // 行ぞろえフォーム（4 列固定・ラウンド 2）。列の役割:
+        //   col0=ラベル / col1=主コントロール / col2=副コントロール / col3=余白（空セル）
+        // 件数: ラベル + 数値フィールド + stepper
         val countLabel = NSTextField.labelWithString("履歴の件数上限:")
         val field = NSTextField().apply {
             alignment = NSTextAlignmentRight
+            // grid 内は Auto Layout 管理。フィールドは intrinsic width を持たないので
+            // 幅制約を明示する（無いと 0 幅〜可変幅になりフォーカスリングが伸びて見えた）。
+            translatesAutoresizingMaskIntoConstraints = false
+            widthAnchor.constraintEqualToConstant(56.0).active = true
             target = this@DemoSettingsWindow
             action = installTargetAction(this@DemoSettingsWindow, "demoCountFieldChanged:") {
                 demoCountFieldChanged(it)
@@ -100,7 +155,8 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
                 demoStepperChanged(it)
             }
         }
-        val shortcutLabel = NSTextField.labelWithString("履歴のショートカット:")
+        // ショートカット: ラベル + 録音ボタン + 既定に戻すボタン
+        val shortcutLabel = NSTextField.labelWithString("ショートカット:")
         // 角丸 push ボタンは `+buttonWithTitle:target:action:`（K/N 名 `buttonWithTitle(...)`・
         // 先頭 selector 部が関数名になり残り部が引数名になる）。
         val recBtn = NSButton.buttonWithTitle(
@@ -121,10 +177,8 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         )
         resetBtn.bezelStyle = NSBezelStyleRounded
         resetBtn.identifier = RESET_ID
-
-        val recordLabel = NSTextField.labelWithString("録音（局所イベント監視）:")
         // チェックボックスは Swift 側と同じ `+buttonWithCheckboxWithTitle:target:action:`。
-        // K/N 名は `checkboxWithTitle(...)`。
+        // K/N 名は `checkboxWithTitle(...)`。全列マージ行に置くので文言は短縮しない。
         val check = NSButton.checkboxWithTitle(
             title = "ログイン時に起動（ダミー・ファイルは書きません）",
             target = this@DemoSettingsWindow,
@@ -132,24 +186,48 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
                 demoAutostartToggled(it)
             },
         )
+        // 状態行: 操作ごとに結果を書く情報行（同样全列マージで truncation させない）
         val status = NSTextField.labelWithString("")
         status.font = NSFont.systemFontOfSize(11.0)
         status.textColor = NSColor.secondaryLabelColor
 
+        // grid 本体: 全行きっちり 4 列（列数不一致が列幅の連動崩れを生む・ラウンド 2 の主因）。
+        // 空セルは 0 サイズ NSView のス페이サ。
         val grid = NSGridView()
-        grid.addRowWithViews(listOf(countLabel, field, step, resetBtn))
-        grid.addRowWithViews(listOf(shortcutLabel, recBtn, recordLabel))
-        grid.addRowWithViews(listOf(check))
-        grid.addRowWithViews(listOf(status))
+        grid.addRowWithViews(listOf(countLabel, field, step, NSView()))
+        grid.addRowWithViews(listOf(shortcutLabel, recBtn, resetBtn, NSView()))
+        grid.addRowWithViews(listOf(check, NSView(), NSView(), NSView()))
+        grid.addRowWithViews(listOf(status, NSView(), NSView(), NSView()))
+        // 長いラベルの行（checkbox=2 行目・状態=3 行目）は全列結合 → ラベル列幅に縛られず
+        // 「ダ…」の truncation が出ない。
+        // 実 API は `mergeCellsInHorizontalRange:verticalRange:`（NSGridView.h 実測。
+        // 巷の mergeCellsInRow:fromColumnIndex: はこの SDK に存在しない）。
+        // hRange=列の範囲・vRange=行の範囲（location/length）。
+        grid.mergeCellsInHorizontalRange(
+            cValue<NSRange> { location = 0uL; length = 4uL }, // 全 4 列
+            cValue<NSRange> { location = 2uL; length = 1uL }, // 2 行目（checkbox）
+        )
+        grid.mergeCellsInHorizontalRange(
+            cValue<NSRange> { location = 0uL; length = 4uL },
+            cValue<NSRange> { location = 3uL; length = 1uL }, // 3 行目（状態行）
+        )
         grid.rowSpacing = 10.0
         grid.columnSpacing = 8.0
-        // ラベル列の幅を揃えて「行ぞろえ」に見えるようにする（Swift 側 column(at:).width と同じ意図）。
-        grid.columnAtIndex(0L).width = 160.0
-        grid.columnAtIndex(1L).width = 170.0
+        // ラベル列（col0）だけ幅を揃えて「行ぞろえ」に見えるようにする
+        // （Swift 側 column(at: 0).width と同じ意図）。コントロール列は自動幅。
+        grid.columnAtIndex(0L).width = 150.0
 
         val generalTab = NSView(frame = CGRectMake(0.0, 0.0, 420.0, 240.0))
         generalTab.addSubview(grid)
-        grid.setFrameOrigin(CGPointMake(16.0, 130.0))
+        // grid は Auto Layout で tab 内左上に固定。NSGridView は intrinsic size を持つので
+        // 幅・高さは自動計算される — manual frame（0 尺寸で addSubview）が崩れの直接原因だった。
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activateConstraints(
+            listOf(
+                grid.leadingAnchor.constraintEqualToAnchor(generalTab.leadingAnchor, constant = 20.0),
+                grid.topAnchor.constraintEqualToAnchor(generalTab.topAnchor, constant = 16.0),
+            ),
+        )
 
         // --- タブ 2「情報」: デモ識別 + 終了ボタン ---
         // 複数行は `+wrappingLabelWithString:`（labelWithString は折返ししない）
@@ -169,11 +247,24 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         val aboutTab = NSView(frame = CGRectMake(0.0, 0.0, 420.0, 240.0))
         aboutTab.addSubview(aboutLabel)
         aboutTab.addSubview(quitButton)
-        aboutLabel.setFrameOrigin(CGPointMake(16.0, 160.0))
-        quitButton.setFrameOrigin(CGPointMake(16.0, 110.0))
+        // 情報タブも同じく Auto Layout（ラベル左上・その下に終了ボタン）。
+        // manual frame だと tab コンテンツ高と無関係に置かれて位置がズレる。
+        aboutLabel.translatesAutoresizingMaskIntoConstraints = false
+        quitButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activateConstraints(
+            listOf(
+                aboutLabel.leadingAnchor.constraintEqualToAnchor(aboutTab.leadingAnchor, constant = 20.0),
+                aboutLabel.topAnchor.constraintEqualToAnchor(aboutTab.topAnchor, constant = 16.0),
+                quitButton.leadingAnchor.constraintEqualToAnchor(aboutTab.leadingAnchor, constant = 20.0),
+                quitButton.topAnchor.constraintEqualToAnchor(aboutLabel.bottomAnchor, constant = 14.0),
+            ),
+        )
 
-        // --- NSTabView 本体（2 タブ） ---
-        val tabView = NSTabView(frame = CGRectMake(10.0, 10.0, 440.0, 292.0))
+        // --- NSTabView 本体（2 タブ）---
+        // tabView 自体は窓 contentView に対して Auto Layout で四周一致（frame 一致の自動化）。
+        // 従来は contentView に manual frame だけで載せており、tab 枠とフォーム位置の
+        // ズレの一因になっていた（ラウンド 2）。
+        val tabView = NSTabView()
         val generalItem = NSTabViewItem(identifier = "general")
         generalItem.label = "一般"
         generalItem.view = generalTab
@@ -182,17 +273,33 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
         aboutItem.view = aboutTab
         tabView.addTabViewItem(generalItem)
         tabView.addTabViewItem(aboutItem)
-        tabView.autoresizingMask = (NSViewWidthSizable.toULong() or NSViewHeightSizable.toULong())
 
-        val content = NSView(frame = CGRectMake(0.0, 0.0, 460.0, 340.0))
+        val content = NSView(frame = CGRectMake(0.0, 0.0, 460.0, 300.0))
         content.addSubview(tabView)
+        tabView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activateConstraints(
+            listOf(
+                tabView.leadingAnchor.constraintEqualToAnchor(content.leadingAnchor, constant = 10.0),
+                tabView.trailingAnchor.constraintEqualToAnchor(content.trailingAnchor, constant = -10.0),
+                tabView.topAnchor.constraintEqualToAnchor(content.topAnchor, constant = -10.0),
+                tabView.bottomAnchor.constraintEqualToAnchor(content.bottomAnchor, constant = 10.0),
+            ),
+        )
         w.contentView = content
 
-        // 部品参照の保持（refresh と録音部品結線用）
+        // 初期フォーカス: 既定だと件数フィールドが選択状態で開き、青いフォーカスリングが
+        // 全選択で伸びて「列が崩れた」ように見えた（ラウンド 2 指摘）。
+        // 録音ボタンを initialFirstResponder にしてフィールドの自動フォーカスを止める。
+        w.initialFirstResponder = recBtn
+
+        // 部品参照の保持（refresh・録音部品結線・検証用）
         countField = field
         stepper = step
         autostartCheck = check
         statusLabel = status
+        this.tabView = tabView
+        formGrid = grid
+        recButton = recBtn
         // 録音部品: ボタンの target-action（demoRecorderClicked…）から起動する。
         // 単一スロット = この窓に 1 台（kb-hotkey-recorder「録音は同時 1 本」）。
         recorder = LocalKeyRecorder(
@@ -243,9 +350,10 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
     fun demoResetShortcut(sender: Any?) {
         val id = (sender as? NSButton)?.identifier?.toString()
         if (id != RESET_ID) return
-        settings.recordedShortcut = "⌥⌘U"
+        settings.recordedShortcut = DEFAULT_SHORTCUT_DISPLAY
         recorder?.display = settings.recordedShortcut
-        statusLabel?.stringValue = "ショートカットを既定（⌥⌘U）に戻しました"
+        statusLabel?.stringValue =
+            "ショートカットを既定（${SYMBOL_OPTION}${SYMBOL_COMMAND}U）に戻しました"
     }
 
     /// ログイン時起動チェック。selector: `demoAutostartToggled…`
@@ -260,4 +368,3 @@ internal class DemoSettingsWindow(private val settings: DemoSettings) :
 /// 「既定に戻す」ボタンの identifier（representedObject 相当の照会キー）。
 /// NSObject サブクラスの companion はフィールドを持てないため topLevel 定数。
 private const val RESET_ID = "demo.reset.shortcut"
-

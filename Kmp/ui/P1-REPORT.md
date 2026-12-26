@@ -171,9 +171,101 @@ kb-signing-tcc の記述と完全に一致。正式署名・ notarize・ spctl �
 open Kmp/ui/build/bundle/KonpeUiDemo.app
 # 1) メニューバーに「KD」（レンチアイコン併用）が出る → クリックでメニュー
 #    （メニュー表示…/設定窓開閉…/履歴リスト開閉…/ダミー操作/表示モード…submenu/打鍵数…/終了）
-# 2) 「設定窓を開閉…」→ タブ 2 枚 + フォームの窓。⌥⌘S でも開閉。stepper/checkbox/録音ボタンが効く
+# 2) 「設定窓を開閉…」→ タブ 2 枚。フォームが「一般」タブ枠内の 4 行ぞろえ
+#    （件数+stepper / ショートカット+録音+既定に戻す / checkbox 全文 / 状態行）。
+#    ⌥⌘S でも開閉。stepper/checkbox/録音ボタンが効く。起動時に青い全選択リングが出ない
 # 3) 「履歴リストを開閉…」→ 5 行ダミー
 # 4) 情報タブ「デモを終了」またはメニュー「終了」→ プロセスが消える
 #    （菜单栏のアイコンが見えない場合: 本番 KonpeTools の KD と混同しないよう「KD」はデモ専用）
 # 終了確認: pgrep -f MacOS/KonpeUiDemo → 何も出ないこと
 ```
+
+## 8. 実機反馈ラウンド 2（2026-12-26 対処）
+
+### 8.1 症状 → 原因 → 修正
+
+**(1) 設定窓のレイアウト崩れ**（tab 見出しだけ上部に浮き、フォームが窓下部に散らばる・
+「ログイン時に起動 (ダ…」が truncation・件数フィールドの青リングが伸びる）
+
+- **根本原因は「グリッド列」と「タブ内配置」の両方**（推定ではなく構造確定）:
+  1. **タブ内配置**: NSGridView を `addSubview` 後に frame 寸法を一度も与えていなかった。
+     0 寸法の grid の子 view は配置座標の周りに置かれ、**AppKit は子 view を既定でクリップしない**
+     ため tab view の枠から外れて窓下部へ零れた（症状の正体）
+  2. **グリッド列**: 行の列数が 4,3,1,1 と不揃い。NSGridView の列幅は列内最長セルに
+     引きずられ、col0（ラベル列 160px）に置かれた checkbox / 状態ラベルが truncation した
+  3. 付随: 件数フィールドに intrinsic width が無く幅制約もなし（フォーカスリングが
+     伸びて見えた）、initialFirstResponder 未設定で起動時にフィールド全選択の青リング
+- **修正**（`DemoSettingsWindow.build()` 再建・手本 Sources/SettingsWindow.swift の
+  タブ+NSGridView 構成を踏襲）:
+  - 全行を**きっちり 4 列**に統一（空セルは NSView ス페이サ）
+  - checkbox 行・状態行は `mergeCellsInHorizontalRange:verticalRange:` で全列マージ
+    （→ truncation 解消・文言は短縮せず全文維持）
+  - grid は **Auto Layout（leading/top アンカー）で tab 内左上に固定**。NSGridView は
+    intrinsic size を持つので frame 直書き不要。tabView 自体も窓 contentView に対し
+    四周アンカー一致（リサイズ追従）
+  - 件数フィールドに `widthAnchor = 56` / `w.initialFirstResponder = 録音ボタン`
+  - 情報タブのラベル・終了ボタンも同じく Auto Layout 化
+
+**(2) ショートカット表示「で発U」（正: ⌥⌘U）**
+
+- **調査**: 全ソースを grep したが表示経路にバイト変換（cstr / toKString /
+  createWithCString / dataUsingEncoding 等）は**存在せず**（cstr はログ出力のみ）。
+  ソースバイトも正常（`⌥⌘U` = `e2 8c a5 e2 8c 98 55` を hexdump 確認）
+- **新規検査 `strcheck`**（`--selftest` に追加）で現行ビルドのパイプラインを全層実測:
+  ```
+  strcheck 定数埋め込み literal=[2325 2318 55] escaped=[2325 2318 55] 期待[2325 2318 55] = true
+  strcheck 実定数 recordedShortcut=[2325 2318 55]=true symbols=[2303 2325 21e7 2318]=true
+  strcheck NSString length=3 kotlinUtf8=[e2 8c a5 e2 8c 98 55] 期待[e2 8c a5 e2 8c 98 55] = true
+  strcheck 部品往復 label=2325 2318 55=true button=2325 2318 55=true menuItem=2325 2318 55=true recorder=2325 2318 55=true
+  ```
+  → **ソースリテラル→定数埋め込み→NSString→NSTextField/NSButton/NSMenuItem/録音ボタン
+  の全往復が不変**（Kotlin String→NSString は Unicode 保持、という見解どおり）
+- **原因箇所の断定**: スクショ時点のバイナリは未 commit・再ビルドで上書き済みで
+  鑑識不能。ただし上記 strcheck と、ラウンド 1 のログに `⌥⌘M` が正常出力されていた事実から、
+  **現行ソースが同じ壊れを再生産する経路は実在しない**。最有力はラウンド 1 時点の
+  ビルド成果物の汚染。確定的対策として **表示シンボル全量を `\u` エスケープ定数化**した
+  （`SYMBOL_CONTROL/OPTION/SHIFT/COMMAND`・`DEFAULT_SHORTCUT_DISPLAY`・矢印/⌫/↩/⇥ 表。
+  ソース→コンパイラ間の符号化チェーンから表示文字列を完全に切り離した）。
+  加えて `strcheck` が恒久検査として、将来同じ壊れが出たら層別で即検出する。
+
+### 8.2 検証結果（すべて実測・2026-12-26）
+
+- `:ui:build` 緑（Debug/Release link）/ `--selftest` **PASS**（strcheck 含む・exit 0）
+- `kn-bundle.sh Debug adhoc` → codesign 検証 OK → `open --args --gui-selftest`:
+  ```
+  gui-selftest layout: form 317x108 at(33,159) tabContent 434x290 at(13,-7) formInsideTab=true
+                         録音ボタン='⌥⌘U' cps=[2325 2318 55] 表示不変=true
+  ```
+  フォーム（grid 317x108）が tab view コンテンツ領域内に収まり、録音ボタンの表示が
+  codepoint レベルで ⌥⌘U 不変。sentinel → `terminate:` → 消滅まで確認
+
+### 8.3 ラウンド 2 追加陷阱（§5 の続き・kb 行き推奨）
+
+16. `NSGridView.mergeCellsInRow:fromColumnIndex:toColumnIndex:` は**この SDK に存在しない**
+    （巷の Swift 記事頻出）。実 API は `mergeCellsInHorizontalRange:verticalRange:`
+    （NSGridView.h 実測）。K/N では `cValue<NSRange> { location=…; length=… }` で渡す
+17. K/N の platform klib（2.4.21）で **`NSString.dataUsingEncoding` は NSString レシーバに
+    付いていない**（`length` は使える）。NSString 側のバイト検証は部品プロパティの
+    読み戻しで担保するのが現実解
+18. `NSTextField.labelWithString` 等は **パッケージスコープの拡張**として出るため、
+    個別 import だと未解決。`import platform.AppKit.*` が安全
+19. **AppKit は子 view をクリップしない** — 0 寸法 view に addSubview すると内容は
+    枠外へ零れる（「tab からフォームが脱出」の見え方の正体）。NSGridView/NSStackView など
+    intrinsic size を持つ部品は Auto Layout で載せる（frame 直書き禁止）
+20. `CValue<CGRect>` の成分読み出しは `useContents`（**kotlinx.cinterop.useContents の
+    import が必要**。無いと誤解解エラーの山になる）
+
+### 8.4 ユーザー再確認手順（1 分）
+
+```
+open /Users/konpeto/github/konpetools/Kmp/ui/build/bundle/KonpeUiDemo.app
+```
+1. **設定窓**（メニュー「設定窓を開閉…」または ⌥⌘S）: 「一般」タブの枠内に
+   フォームが収まること — 1 行目「履歴の件数上限: [50] ±」/ 2 行目「ショートカット:
+   [⌥⌘U] [既定に戻す]」/ 3 行目チェックボックス全文「ログイン時に起動（ダミー・
+   ファイルは書きません）」が省略なく表示 / 4 行目は状態行。青い全選択リングが出ないこと
+2. **ショートカット表示**: 録音ボタンが「**⌥⌘U**」（「で発U」でないこと）。
+   「既定に戻す」→ 状態行に「ショートカットを既定（⌥⌘U）に戻しました」。
+   録音ボタン → ⌥⌘U を実際に押す → 「⌥⌘U」がそのまま表示されること
+3. 「情報」タブ: 説明文と「デモを終了」ボタンがタブ枠内に収まる → 終了で消滅
+   （`pgrep -f MacOS/KonpeUiDemo` が空）

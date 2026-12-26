@@ -98,8 +98,20 @@ Kmp/ 足場で実測して確定した制約・はまり所。**Kmp/ のビル�
   `strings ~/.konan/kotlin-native-prebuilt-*/klib/platform/macos_arm64/org.jetbrains.kotlin.native.platform.<X>/default/linkdata/*/*.knm | grep <symbol>`
 - サブフレームワークヘッダ（`HIToolbox/...`）は cinterop に通らない。umbrella（`Carbon/Carbon.h`）起点で解決
 - **CFRelease/CFRetain/CFGetTypeID は生成されない**（CFTypeRef の RC はランタイム自動）。
-  CF 辞書読みは toll-free bridging cast（`CFDictionaryRef as? NSDictionary`）が最速安全。
-  `CFSTR` 系定数は Kotlin `String` に畳まれるので、CFStringRef 引数には `CFStringCreateWithCString` で明示変換
+  **`CFDictionaryRef as? NSDictionary` の toll-free bridging cast は "cast can never succeed" で常に null**
+  （ラウンド 2 訂正。バッテリー機で値読み全滅する潜伏バグになった）。CF 辞書読みは
+  `CFDictionaryGetValue` + unchecked pointer cast で。`CFSTR` 系定数は Kotlin `String` に畳まれるので、
+  CFStringRef 引数には `CFStringCreateWithCString` で明示変換
+- **Carbon ホットキーは NSApplication を起こさないと発火しない**: `RegisterEventHotKey` は
+  「登録チャネル」だけで成功するが、`kEventHotKeyPressed` の**投递には WindowServer への UI クライアント
+  セッション接続**が要る。純 CFRunLoop 待機の CLI は「登録 status=0・配信ゼロ」になる（傍証: AX の
+  frontmost が loginwindow になる）。解は `sharedApplication`+`.accessory`+delegate
+  `applicationDidFinishLaunching:` で登録+`NSApp.run()`（本番 Swift と同一形状）。
+  `terminate:` は `run()` に戻らないので終了ログは `dispatch_after` 側に置く
+- macOS 27 のアクセシビリティ設定は**＋ボタン廃止**。`AXIsProcessTrustedWithOptions`
+  （`kAXTrustedCheckOptionPrompt=true`・辞書は `CFDictionaryCreateMutable`+`kCFBooleanTrue`）で
+  **アプリ側から要求を出すと一覧にエントリが出る**方式。要求は実行ターミナルの
+  bundle ID+署名に紐付く（Terminal.app から実行すること）
 - `staticCFunction` はコールバック引数の `const void*` が `CPointer<out CPointed>?`（通常関数の out 側は `CValuesRef<*>?`）。
   シグネチャ 1 個のズレは `C function signature element mismatch` で黙殺される。キャプチャ不可 → 状態は file-scope `AtomicInt`
 - pass-by-value C 構造体は `cValue<T> {}`（`EventHotKeyID` 等）。alloc 実体をそのまま渡せない

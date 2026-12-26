@@ -84,8 +84,11 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol, NSMenuD
             DemoLog.line(
                 "gui-selftest: settingsVisible=${settingsWindow.isVisible()} " +
                     "historyVisible=${historyWindow.isVisible()} " +
-                    "（設定窓=タブ2+GridView5行 / 履歴窓=テーブル5行）",
+                    "（設定窓=タブ2+GridView4行 / 履歴窓=テーブル5行）",
             )
+            // ラウンド 2 指摘の機械検査: フォームが tab view 内に収まっているか +
+            // 録音ボタンの表示（⌥⌘U）が不変か。座標と codepoint を実測してログへ出す。
+            DemoLog.line("gui-selftest layout: ${settingsWindow.selfTestReport()}")
         }
     }
 
@@ -102,11 +105,15 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol, NSMenuD
         // 同一 selector への再登録はハンドラ表の差し替えだけなので buildStatusMenu 再入も安全。
         val menuAction = installTargetAction(this, "demoMenuAction:") { demoMenuAction(it) }
         val radioAction = installTargetAction(this, "demoRadioClicked:") { demoRadioClicked(it) }
-        val showMenuItem = makeItem("メニュー表示（⌥⌘M）", menuAction, rep = "show-menu")
-        val settingsItem = makeItem("設定窓を開閉（⌥⌘S）", menuAction, rep = "settings", key = ",")
+        // 表示用ショートカット記号は \u エスケープ定数（SYMBOL_*）で組み立てる
+        // （mojibake 対策・ラウンド 2。`--selftest` strcheck が往復不変を検証する）
+        val so = SYMBOL_OPTION
+        val sc = SYMBOL_COMMAND
+        val showMenuItem = makeItem("メニュー表示（${so}${sc}M）", menuAction, rep = "show-menu")
+        val settingsItem = makeItem("設定窓を開閉（${so}${sc}S）", menuAction, rep = "settings", key = ",")
         settingsItem.keyEquivalentModifierMask =
             NSEventModifierFlagOption.toULong() or NSEventModifierFlagCommand.toULong()
-        val historyItem = makeItem("履歴リストを開閉（⌥⌘H）", menuAction, rep = "history", key = "h")
+        val historyItem = makeItem("履歴リストを開閉（${so}${sc}H）", menuAction, rep = "history", key = "h")
         historyItem.keyEquivalentModifierMask =
             NSEventModifierFlagOption.toULong() or NSEventModifierFlagCommand.toULong()
         val tileItem = makeItem("ダミー操作: タイル風クリック（representedObject 参照）", menuAction, rep = "tile-dummy")

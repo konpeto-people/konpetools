@@ -7,9 +7,9 @@ import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.plus
 import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.value
-import platform.AppKit.NSApplication
-import platform.AppKit.NSMenuItem
+import platform.AppKit.*
 import platform.Foundation.NSStringFromSelector
 import platform.darwin.NSObject
 import platform.darwin.sel_registerName
@@ -86,7 +86,68 @@ internal fun runSelfTest(): Boolean {
     DemoLog.line("datacheck clampCount = $clampOk")
     ok = ok && clampOk
 
+    // 6) 表示文字列の符号化往復（実機反馈ラウンド 2・「⌥⌘U」→「で発U」の mojibake 切り分け）
+    ok = checkStringEncoding() && ok
+
     DemoLog.line("selftest: ${if (ok) "PASS" else "FAIL"}")
+    return ok
+}
+
+/// codepoint 一覧（16 進・空白区切り）。ログ上で mojibake を文字でなく数値で確定する。
+private fun codePoints(s: String): String = s.map { it.code.toString(16) }.joinToString(" ")
+
+/// 表示文字列（⌥⌘U・記号表）の **定数埋め込み → NSString → AppKit 実部品** の
+/// 全往復が不変であることを codepoint 付きで機械検証する（ラウンド 2 の再発検査）。
+/// 期待 codepoint: ⌥=2325 / ⌘=2318 / U=55。壊れる層がどこかをログで確定できる。
+private fun checkStringEncoding(): Boolean {
+    var ok = true
+
+    // a) ソースリテラル vs `\u` エスケープ。ここで不一致ならソース読み込み
+    //    （コンパイル時の定数埋め込み）段階で壊れている → 表示はエスケープ構築に統一済み。
+    val literal = "⌥⌘U" // ソース生リテラル（コンパイル時に UTF-8 バイトとして埋め込まれる経路）
+    val escaped = "\u2325\u2318U" // エスケープ表記（ソース符号化と無関係な基準値）
+    val expected = "2325 2318 55"
+    val literalOk = codePoints(literal) == expected && literal == escaped
+    DemoLog.line("strcheck 定数埋め込み literal=[${codePoints(literal)}] escaped=[${codePoints(escaped)}] 期待[$expected] = $literalOk")
+    ok = ok && literalOk
+
+    // 実表示に使う定数（設定モデルの初期値・記号表）の実体も同じ基準で見る
+    val display = DemoSettings().recordedShortcut
+    val symbols = DemoSettings.modifierSymbols.joinToString("") { it.first }
+    val displayOk = codePoints(display) == expected
+    val symbolsOk = codePoints(symbols) == "2303 2325 21e7 2318"
+    DemoLog.line("strcheck 実定数 recordedShortcut=[${codePoints(display)}]=$displayOk symbols=[${codePoints(symbols)}]=$symbolsOk")
+    ok = ok && displayOk && symbolsOk
+
+    // b) NSString 往復: K/N は String を `Any`（= ObjC の id）へ入れる瞬間に NSString 化する。
+    //    この明示 cast は title setter 等と同一のブリッジ経路。UTF-16 長（3 unit）を検証し、
+    //    バイト列は Kotlin stdlib の UTF-8 エンコードで確認する。
+    //    （NSString.dataUsingEncoding はこの platform klib でレシーバに付いていないため、
+    //    NSString 側のバイト検証は c) の部品往復＝NSString 読み戻しで担保する）
+    val ns = (display as Any) as platform.Foundation.NSString
+    val nsLenOk = ns.length.toLong() == 3L
+    val kotlinUtf8 = display.encodeToByteArray().joinToString(" ") { (it.toInt() and 0xff).toString(16) }
+    val utf8Ok = kotlinUtf8 == "e2 8c a5 e2 8c 98 55"
+    DemoLog.line("strcheck NSString length=${ns.length} kotlinUtf8=[$kotlinUtf8] 期待[e2 8c a5 e2 8c 98 55] = ${nsLenOk && utf8Ok}")
+    ok = ok && nsLenOk && utf8Ok
+
+    // c) 実部品往復（実機で壊れて見えたのは録音ボタンの title。同じ部品・同じ setter を通す）
+    val label = NSTextField.labelWithString(display)
+    val btn = NSButton.buttonWithTitle(title = display, target = null, action = null)
+    val mi = NSMenuItem(title = display, action = null, keyEquivalent = "")
+    val recButton = NSButton()
+    val rec = LocalKeyRecorder(recButton, onChange = { _, _, _ -> }, onCancel = {})
+    rec.display = display // 実際の表示経路（button.title への setter）を通す
+    val labelOk = label.stringValue == display
+    val btnOk = btn.title == display
+    val miOk = mi.title == display
+    val recOk = recButton.title == display
+    DemoLog.line(
+        "strcheck 部品往復 label=${codePoints(label.stringValue ?: "")}=$labelOk " +
+            "button=${codePoints(btn.title ?: "")}=$btnOk menuItem=${codePoints(mi.title ?: "")}=$miOk " +
+            "recorder=${codePoints(recButton.title ?: "")}=$recOk",
+    )
+    ok = ok && labelOk && btnOk && miOk && recOk
     return ok
 }
 

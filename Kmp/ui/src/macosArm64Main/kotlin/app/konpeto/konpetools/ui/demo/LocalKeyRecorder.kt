@@ -91,19 +91,20 @@ internal class LocalKeyRecorder(
         /// 「採る」に必要な修飾キー（⌃⌥⌘。⇧ 単独は不可・併用は上の表示側で通る）。
         private val MODIFIER_ACCEPT_MASK: ULong =
             DemoSettings.modifierSymbols
-                .filter { it.first != "⇧" }
+                .filter { it.first != SYMBOL_SHIFT }
                 .fold(0uL) { acc, entry -> acc or entry.second }
 
         /// 矢印キー等の charactersIgnoringModifiers は私的領域コード（0xF7xx）。
         /// そのまま表示するとグリフ無く「?」になる（kb-hotkey-recorder 実測）→ 記号マップ。
+        /// 記号は `\u` エスケープ（ソースバイト符号化に依存しない・ラウンド 2 対策）。
         private fun keySymbol(key: Char): String = when (key.code) {
-            0xF700 -> "↑"
-            0xF701 -> "↓"
-            0xF702 -> "←"
-            0xF703 -> "→"
-            0x7F -> "⌫"
-            0x0D, 0x03 -> "↩"
-            0x09 -> "⇥"
+            0xF700 -> "\u2191" // ↑
+            0xF701 -> "\u2193" // ↓
+            0xF702 -> "\u2190" // ←
+            0xF703 -> "\u2192" // →
+            0x7F -> "\u232B" // ⌫
+            0x0D, 0x03 -> "\u21A9" // ↩
+            0x09 -> "\u21E5" // ⇥
             else -> key.uppercase()
         }
     }
