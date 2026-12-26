@@ -7,6 +7,7 @@ package app.konpeto.konpetools.shell
 
 import app.konpeto.konpetools.shell.presentation.PresentationServe
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.toKString
@@ -30,17 +31,34 @@ private fun redirectStdoutToLogFileUnlessTty() {
     platform.posix.freopen("$dir/konpeShell.log", "a", platform.posix.stdout)
 }
 
-/// stdout がパイプかどうか（S_ISFIFO マクロは klib に生成されないため S_IFMT マスクで自己実装）。
-/// 意図: `open`/launchd 起動（stdout=/dev/null 等）はログへ逃がすが、**検査台（check-start.ts の
-/// Bun.spawn pipe など）が明示的にパイプで読んでいる場合は stdout を返す**。
-/// 親が `> file` にしたときは従来どおりログ freopen（自分の運用で確立済みなので変えない）。
+/// stdout を**行バッファ**に切り替える（pipe 時の C stdio full buffering 対策・実測陷阱）。
+/// 何もしないと pipe 相手は 4〜8KB 埋まる/プロセス終了するまで 1 文字も出ず、
+/// check-start.ts の banner 検査が「stdout 空」で全滅した（Swift の print は
+/// FileHandle 直書きでこれが起きない）。tty は元来行単位なので挙動不変、
+/// ログ freopen 後も行単位は運用上問題なし（ログは逐順に欲しい性分）。
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+private fun stdoutLineBuffered() {
+    // _IOLBF=行単位 flush。buf=null で libc 既定サイズに任せる（size=0）
+    platform.posix.setvbuf(platform.posix.stdout, null, platform.posix._IOLBF, 0uL.convert())
+}
+
+/// stdout がパイプ系（FIFO **または socketpair**）かどうか（S_ISFIFO/S_ISSOCK マクロは klib に
+/// 生成されないため S_IFMT マスクで自己実装）。意図: `open`/launchd 起動（stdout=/dev/null 等）は
+/// ログへ逃がすが、**検査台が stdout を明示的に取っている場合は stdout を返す**。
+/// 実測陷阱: Bun.spawn の stdout:"pipe" は POSIX パイプでなく **socketpair**（S_IFSOCK）を渡す
+/// — FIFO だけ見ると check-start の banner が全滅した（0 バイト、ログ行きのまま）。
+/// 亲が `> file` にしたときは従来どおりログ freopen（自分の運用で確立済みなので変えない）。
 @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 private fun stdoutIsPipe(): Boolean = memScoped {
     val st = alloc<platform.posix.stat>()
     if (platform.posix.fstat(1, st.ptr) != 0) return@memScoped false
     val S_IFMT = platform.posix.S_IFMT.toInt()
     val S_IFIFO = platform.posix.S_IFIFO.toInt()
-    (st.st_mode.toInt() and S_IFMT) == S_IFIFO
+    val S_IFSOCK = platform.posix.S_IFSOCK.toInt()
+    when (st.st_mode.toInt() and S_IFMT) {
+        S_IFIFO, S_IFSOCK -> true
+        else -> false
+    }
 }
 
 /// konpeShell 入口。モードは 4 つ:
@@ -55,6 +73,7 @@ fun main(args: Array<String>) {
     // 開発シェルは GUI のペーストボードセッションに繋がらないため、クリップ検査は
     // .app 化して `open` 起動で行うこと（bundling の教訓は AX デモと同じ・kb-kotlin-native §7）。
     redirectStdoutToLogFileUnlessTty()
+    stdoutLineBuffered() // pipe 検査（check-start）が banner を逐次読めるように（§上の注記）
 
     if ("--lt-serve" in args) {
         PresentationServe.run(args.toList()) // Nothing を返す（exitProcess で終わる）

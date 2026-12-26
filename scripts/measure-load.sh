@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# KonpeTools.app の常駐負荷（CPU% / RSS）を秒間隔でサンプリングする。
+# KonpeTools.app（または K/N の KonpeShell.app）の常駐負荷（CPU% / RSS）を秒間隔でサンプリングする。
 #
 # 使い方:
 #   ./scripts/measure-load.sh [秒数=30] [--copy] [ラベル]
@@ -25,10 +25,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-PID="$(pgrep -x KonpeTools || true)"
+# PID: 既定は Swift KonpeTools。K/N KonpeShell（P2 向け替え検査）も自動認識する
+#   （両方立っているときは Swift 優先 — 併走は history.json/⌥⌘V 衝突で禁止されているため通常起きない）。
+PID="$(pgrep -x KonpeTools || pgrep -x KonpeShell || true)"
 if [[ -z "$PID" ]]; then
-  echo "KonpeTools が起動していません。先に起動してください:" >&2
-  echo "  open build/Build/Products/Debug/KonpeTools.app" >&2
+  echo "KonpeTools / KonpeShell が起動していません。先に起動してください:" >&2
+  echo "  open build/Build/Products/Debug/KonpeTools.app                     # Swift" >&2
+  echo "  open Kmp/shell/build/bundle/KonpeShell.app                         # K/N" >&2
   exit 1
 fi
 
