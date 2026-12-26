@@ -7,10 +7,17 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.toKString
+import kotlinx.cinterop.value
 import platform.CoreFoundation.CFArrayGetCount
 import platform.CoreFoundation.CFArrayGetValueAtIndex
-import platform.Foundation.NSDictionary
-import platform.Foundation.NSNumber
+import platform.CoreFoundation.CFDictionaryGetValue
+import platform.CoreFoundation.CFNumberGetValue
+import platform.CoreFoundation.CFStringCreateWithCString
+import platform.CoreFoundation.CFStringGetCStringPtr
+import platform.CoreFoundation.CFStringRef
+import platform.CoreFoundation.kCFNumberSInt64Type
+import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.IOKit.IOPSCopyPowerSourcesInfo
 import platform.IOKit.IOPSCopyPowerSourcesList
 import platform.IOKit.IOPSGetPowerSourceDescription
@@ -31,10 +38,11 @@ import platform.posix.getpid
 /// 各要素を `IOPSGetPowerSourceDescription`（辞書）→ Name / PowerSourceState /
 /// CurrentCapacity / MaxCapacity / TimeRemaining。
 ///
-/// 辞書の値読みは toll-free bridging を使う: K/N では CF 型を対応 Foundation クラスへ
-/// `as?` で変換できる（CFDictionaryRef → NSDictionary）。素の CF アクセサ
-/// （CFDictionaryGetValue 等）は返りが CFTypeRef（CPointer<out CPointed>?）で、
-/// opaque 型（__CFString 等）は klib にエクスポートされておらず型変換が詰まる。
+/// 辞書の値読みは素の CF アクセサ（CFDictionaryGetValue → CFStringGetCStringPtr /
+/// CFNumberGetValue）で実装。K/N では `CFDictionaryRef as? NSDictionary` のような
+/// CPointer→ObjC クラスの toll-free bridging cast は**コンパイルは通るが常に null**
+/// （"cast can never succeed"）。返り CFTypeRef は値の型がスキーマ既知なので
+/// CFStringRef / CFNumberRef へ unchecked cast して読む（opaque 型名は書かなくて済む）。
 ///
 /// 本機（Apple Silicon デスクトップ）はバッテリー非搭載なので **list が空で正常**。
 /// 「バッテリー無し経路」（blob は取れる・list 空・TimeRemaining は kIOPSUnknownTime）が
@@ -79,7 +87,7 @@ private fun readOnce(quiet: Boolean): Boolean {
             estimate < 0.0 -> " (<0 = 不定の正常値)"
             else -> ""
         }
-        println("$TAG sources=${count.toLong()} timeRemainingEstimate=$estimate$estimateNote")
+        println("$TAG sources=$count timeRemainingEstimate=$estimate$estimateNote")
     }
     if (count == 0L) {
         if (!quiet) {
@@ -90,20 +98,44 @@ private fun readOnce(quiet: Boolean): Boolean {
     for (i in 0 until count) {
         val ps = CFArrayGetValueAtIndex(list, i) ?: continue
         val desc = IOPSGetPowerSourceDescription(blob, ps)
-        val dict = desc as? NSDictionary // toll-free bridging（CFDictionaryRef → NSDictionary）
-        if (dict == null) {
-            if (!quiet) println("$TAG source[$i] description -> null/not-dict")
+        if (desc == null) {
+            if (!quiet) println("$TAG source[$i] description -> null")
             continue
         }
         if (quiet) continue
-        val name = dict.objectForKey("Name") as? String
-        val state = dict.objectForKey("PowerSourceState") as? String
-        val current = (dict.objectForKey("CurrentCapacity") as? NSNumber)?.longLongValue()
-        val max = (dict.objectForKey("MaxCapacity") as? NSNumber)?.longLongValue()
-        val remaining = (dict.objectForKey("TimeRemaining") as? NSNumber)?.longLongValue()
-        println("$TAG source[$i] name=$name state=$state current=$current max=$max remaining=$remaining")
+        // 辞書値は素の CF アクセサで読む（K/N では CFDictionaryRef を `as? NSDictionary`
+        // できない — コンパイルは通るが「cast can never succeed」で常に null。陷阱として kb 行き）。
+        memScoped {
+            val name = cfDictString(desc, "Name")
+            val state = cfDictString(desc, "PowerSourceState")
+            val current = cfDictNumber(desc, "CurrentCapacity")
+            val max = cfDictNumber(desc, "MaxCapacity")
+            val remaining = cfDictNumber(desc, "TimeRemaining")
+            println("$TAG source[$i] name=$name state=$state current=$current max=$max remaining=$remaining")
+        }
     }
     return true
+}
+
+/// IOPS 辞書から CFString 値を読む（Name / PowerSourceState 用）。
+/// CFDictionaryGetValue の返り CFTypeRef はスキーマ既知なので CFStringRef へ unchecked cast。
+@OptIn(ExperimentalForeignApi::class)
+private fun cfDictString(desc: platform.CoreFoundation.CFDictionaryRef?, key: String): String? = memScoped {
+    val cfKey = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8) ?: return@memScoped null
+    val v = CFDictionaryGetValue(desc, cfKey) ?: return@memScoped null
+    @Suppress("UNCHECKED_CAST")
+    CFStringGetCStringPtr(v as CFStringRef?, kCFStringEncodingUTF8)?.toKString()
+}
+
+/// IOPS 辞書から CFNumber 値を読む（CurrentCapacity / MaxCapacity / TimeRemaining 用）。
+@OptIn(ExperimentalForeignApi::class)
+private fun cfDictNumber(desc: platform.CoreFoundation.CFDictionaryRef?, key: String): Long? = memScoped {
+    val cfKey = CFStringCreateWithCString(null, key, kCFStringEncodingUTF8) ?: return@memScoped null
+    val v = CFDictionaryGetValue(desc, cfKey) ?: return@memScoped null
+    @Suppress("UNCHECKED_CAST")
+    val num = v as platform.CoreFoundation.CFNumberRef? ?: return@memScoped null
+    val out = alloc<kotlinx.cinterop.LongVar>()
+    if (CFNumberGetValue(num, kCFNumberSInt64Type, out.ptr)) out.value else null
 }
 
 /// resident size の実測（byte）。自分のプロセスを proc_pidinfo(PROC_PIDTASKINFO) で見る。

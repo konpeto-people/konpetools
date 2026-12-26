@@ -179,11 +179,13 @@ K/N は CoreFoundation オブジェクトの参照カウントを自動管理す
 3. **CFRelease/CFRetain/CFGetTypeID は K/N バインディングに生成されない**: CFTypeRef の
    RC はランタイム自動管理。手動解放は不要かつ不可能。型の動的判定もできないので
    スキーマ既知の値は直接アクセサへ流す。CF Dictionary 読みは
-   **toll-free bridging cast（`CFDictionaryRef as? NSDictionary` / NSNumber）が最速で安全**。
+   ~~toll-free bridging cast（`CFDictionaryRef as? NSDictionary`）~~ **→ ラウンド2で訂正: この cast は常に失敗（"cast can never succeed" 警告。ビルドは通るが実行時 null）。素の CFDictionaryGetValue + unchecked pointer cast で読むこと（ラウンド2 §D 参照）**。
    opaque 型（`__CFString` 等）はエクスポートされないので素の CF accessor の型変換は詰まる。
 4. **CFSTR 定数は Kotlin String に畳まれる**: `kAXFocusedWindowAttribute` 等が `String` として
    生える。API の CFStringRef 引数には `CFStringCreateWithCString(null, 定数, kCFStringEncodingUTF8)`
    で明示変換する（Create 系なので返り値の所有権は Kotlin → GC が解放）。
+   ※ ラウンド2実測: 畳まれるのは **CFSTR マクロ定義**の定数だけ。`extern const CFStringRef`
+   宣言（`kAXTrustedCheckOptionPrompt` 等）は `CPointer<__CFString>?` のまま生える。定数ごとに型を確認すること。
 5. **`<void*>`/`<const void*>` の写像は文脈で違う**: 通常関数の out 側は
    `CValuesRef<*>?` なのに、コールバック引数の `const void*` は `CPointer<out CPointed>?`。
    `staticCFunction` は型が 1 個ずれると `C function signature element mismatch` で黙殺される。
@@ -210,8 +212,8 @@ K/N は CoreFoundation オブジェクトの参照カウントを自動管理す
 
 | 項目 | 待ち内容 | 手順の場所 |
 |---|---|---|
-| ① HOTKEY FIRED ログ | 実機キー入力（⌘⌥⇧H） | 本レポート「ユーザー実機手順（①）」 |
-| ② AX 座標ログ（Finder/TextEdit） | ターミナルへのアクセシビリティ許可（TCC） | 本レポート「ユーザー実機手順（②）」/ demo-ax.sh ヘッダ |
+| ① HOTKEY FIRED ログ | 実機キー入力（⌥⌘⇧H）**※手順はラウンド2 §A の 1 行コマンドで更新済み** | 本レポート「ユーザー実機手順（①）」 |
+| ② AX 座標ログ（Finder/TextEdit） | ターミナルへのアクセシビリティ許可（TCC）**※手順はラウンド2 §B（`--prompt` 先出し）で更新済み** | 本レポート「ユーザー実機手順（②）」/ demo-ax.sh ヘッダ |
 | ② の権限通過後リーク再計測 | ②許可後にもう一度 demo-ax.sh を回す | 同上 |
 
 未署名 kexe への単体許可は不可（TCC は bundle ID+署名 ID 紐付け、kb-signing-tcc と同じ壁）。
@@ -226,3 +228,139 @@ K/N は CoreFoundation オブジェクトの参照カウントを自動管理す
   司会の kb 追記時に転記可）。
 - 補足: ④ の `bindHttpDemo serve` は P2 プレゼンサーバの土台としてそのまま流用可
   （`Connection: close` 準拠・単一スレッド event loop への拡張余地あり）。
+
+---
+
+# 実機反馈ラウンド 2（2026-12-26）
+
+対象: ① ホットキー発火失敗への対処 + macOS 27 実機判明事項（AX 許可の＋ボタン無し）の反映。
+変更ファイル: `HotKeyDemo.kt` / `AxDemo.kt` / `PsDemo.kt`（潜伏バグ修正）/
+`scripts/demo-hotkey.sh` / `scripts/demo-ax.sh`。`cd Kmp && ./gradlew :bind:build --no-daemon` 緑。
+
+## A. ホットキー発火失敗 — 原因分析と修正方針（方案 A 採用）
+
+**症状**: ラウンド1形状（CLI → RegisterEventHotKey 成功 status=0 → 素の `CFRunLoopRunInMode`
+待機）で、実機で ⌥⌘⇧H を押しても `kEventHotKeyPressed` が届かず「発火なし」。
+
+**原因分析**: Carbon ホットキーの配送は WindowServer がシステムキー入力フックでキーを検知し、
+そのプロセスのイベント経路に `kEventHotKeyPressed` を投递する形で実現される。
+`RegisterEventHotKey` の登録自体は WindowServer との「登録用チャネル」が通れば成功するが、
+**イベント投递には UI クライアントとしてのセッション接続**が要る。NSApplication を
+起こしていない CLI プロセスはその接続を張らないため「登録は効くが配信が来ない」状態になる。
+傍証: 同一環境の AX デモで `frontmostApplication` が `loginwindow` を返していた
+（＝このプロセスは GUI クライアントとして最前面セッションに参加できていない）。
+本番 Swift は LSUIElement の NSApplication アプリ内で登録しており発火する。
+
+**方案比較と選定理由**:
+- **方案 A（採用）**: `NSApplication.sharedApplication`（初アクセスで WindowServer と
+  セッション接続）+ `setActivationPolicy(.accessory)`（LSUIElement と同義）+ delegate の
+  `applicationDidFinishLaunching:` で登録 → `NSApp.run()` で待機 → `dispatch_after` で
+  wait 秒後 `terminate`。**発火実績のある本番と同一形状**であり、届く理屈が説明できる。
+- 方案 B（不採用）: `TransformProcessType(kProcessTransformToUIElementApplication)` は
+  carbon klib に**生成されていなかった**（Processes.h が umbrella 展開されない）ため
+  .def 拡張が必要。かつ A と違い「NSApp.run() イベントループで受ける」実績形状ではない。
+  実機キーを消費して両方を試せる状況ではないため、実績側の A を正とした。
+- ObjC delegate は **protocol override（`applicationDidFinishLaunching:`）のみ**で完結
+  （`class_addMethod` トランポリン不要・:ui に依存しない）。カスタムセレクタは使わない。
+
+**既定 wait を 5s → 30s**（ラウンド1は「5s 以内に押す」こと自体が実機で困難だった）。
+起動時に「⌥⌘⇧H を 30 秒以内に押してください」を明示ログ（fflush あり）。
+
+**実装中の追加陷阱 2 個**（kb 行き）:
+- `NSApplication.terminate(_:)` は **`run()` に戻さずプロセスを殺すことがある**。
+  終了時ログは `run()` 後続ではなく `dispatch_after` ブロック内（terminate 前）に印字する。
+- 検証スクリプトの発火マーカーは `HOTKEY FIRED count=` にすること。案内文に
+  "HOTKEY FIRED" という語を含めると grep 誤検出で偽 FIRED になる（実測で踏んだ）。
+
+**HEADLESS 検証ログ**（デモ実行。押下なしの正常系）:
+
+```text
+== NSApp（Accessory）起動 + 登録 + 発火待ち（wait:30） ==
+bind-hotkey-demo NSApplication を起動します（Accessory。既定 30s 待機）
+bind-hotkey-demo NSApp launched (activationPolicy=Accessory) — GUI セッション接続確立
+bind-hotkey-demo InstallEventHandler status=0 handlerRef=true
+bind-hotkey-demo REGISTERED ⌥⌘⇧H (keyCode=4) — WindowServer に登録反映済み
+bind-hotkey-demo ⌥⌘⇧H を 30 秒以内に押してください（押下直後に HOTKEY FIRED と出ます）
+bind-hotkey-demo wait 30s 経過 — NSApp を終了します
+bind-hotkey-demo 発火なし（30s 待機）— 実行中に ⌥⌘⇧H が押されなかった。
+bind-hotkey-demo 自己検証到達点: NSApp 起動 + 登録成功 + ハンドラ生存 = HEADLESS-GREEN
+
+demo-hotkey: HEADLESS-GREEN
+```
+
+**ユーザー実機再実行（1 行）**:
+
+```bash
+bash Kmp/bind/scripts/demo-hotkey.sh   # 起動後 30s 以内に ⌥⌘⇧H → "HOTKEY FIRED count=…" → demo-hotkey: GREEN/FIRED
+```
+
+## B. AX 許可 — macOS 27 実機判明「＋ボタン無し」への対応
+
+**実機判明**: 現行 macOS（27）のアクセシビリティ設定ペインには＋ボタンが無く、リストには
+「アクセスを要求したアプリ」のみが表示される（説明文: 「…アクセシビリティ用として指定された
+アプリのみがここに表示されます」）。既存 KonpeTools が許可取れているのも
+**アプリ側が要求プロンプトを出したから**と考えるのが自然。
+
+**対応**: `AxDemo.kt` に `--prompt` モード追加。
+`AXIsProcessTrustedWithOptions(kAXTrustedCheckOptionPrompt=true)` を呼び、TCC 一覧に
+エントリを生やす。実装上のポイント（kb 行き）:
+- 引数は `CFDictionaryRef`（**Foundation 辞書からは作れない** — §D の bridging 失敗と同根）。
+  `CFDictionaryCreateMutable(null, 0, kCFTypeDictionaryKeyCallBacks.ptr, …)` +
+  `CFDictionaryAddValue` で素の CF 辞書を組み立てる。
+- 値は **`kCFBooleanTrue`（CFBoolean 実体）**。Kotlin `Boolean` や NSNumber では渡せない。
+- `allocArray<CFTypeRefVar>` の添字代入はオーバーロード解決が壊れて通らなかった
+  （`[0].value=` でも不可）→ 可変辞書経路が唯一の現実解。
+- `kAXTrustedCheckOptionPrompt` は `extern const CFStringRef` なので **CPointer のまま**生える
+  （ラウンド1 §4「CFSTR 定数は String 畳み込み」はマクロ定義限定。混同注意）。
+
+**HEADLESS 検証ログ**（`--prompt`。プロンプト表示自体は TCC が行うため「API がエラーなく
+呼べて trusted が取れる」まで）:
+
+```text
+bind-ax-demo AXIsProcessTrustedWithOptions(prompt=true) trusted=false
+bind-ax-demo アクセシビリティ許可を要求しました。システム設定にこのアプリ（の実行主体ターミナル）が
+bind-ax-demo 一覧に出ます → トグル ON → ターミナル再起動 → 再実行、で通るようになります。
+```
+
+**`demo-ax.sh --grant-help` 更新**（＋追加 → 要求先出しフローへ）。手順サマリ:
+1. **Terminal.app** で `bindAxDemo --prompt` を 1 回実行（要求を出す。TCC は実行主体の
+   bundle ID+署名に紐付く — kb-signing-tcc と同じ壁。開発シェル直実行は責任親が怪しい）
+2. 設定ペイン（`--grant-help` が深いリンクで開く）→ 一覧に出たターミナルアプリのトグル ON
+3. ターミナル再起動 → `bash Kmp/bind/scripts/demo-ax.sh` 再実行 → 座標行が出れば緑
+
+**ユーザー実機再実行（1 行）**:
+
+```bash
+bash Kmp/bind/scripts/demo-ax.sh --grant-help   # 手順表示+設定ペイン open（許可出し）→ 許可後は bash Kmp/bind/scripts/demo-ax.sh
+```
+
+## C. TCC エントリの性質（grant-help に明記済み）
+
+TCC の許可は**実行主体の bundle ID + 署名 ID**に紐付く（kb-signing-tcc と同一の壁）。
+未署名 kexe を単体でリストに出すことはできず、実機運用では「要求を出したターミナルアプリ」
+が許可対象になる。開発シェル（launchd System domain）からの直実行は責任親が不定のため
+**Terminal.app からの実行を必須**として grant-help・レポートともに明記。
+
+## D. 潜伏バグ修正（③ PsDemo・② にも波及しえた陷阱）
+
+ラウンド2のビルド警告で判明: **`CFDictionaryRef as? NSDictionary` は「cast can never
+succeed」**（コンパイルは通るが実行時常に null）。バッテリー搭載機ではラウンド1の PsDemo は
+値が全部 null になっていたはず（本機は list 空なので偶然見えていなかった）。→ 素の
+`CFDictionaryGetValue` + 返り CFTypeRef の **unchecked pointer cast**
+（`v as CFStringRef?` / `v as CFNumberRef?` — CPointer 間の cast なので実行時は素通り）+
+`CFStringGetCStringPtr` / `CFNumberGetValue` で読む形に修正。`kCFTypeDictionaryKeyCallBacks`
+等のグローバル構造体は `.ptr` でそのまま渡せることも確認。
+AxDemo の `winRef.value as AXUIElementRef?`（CFTypeRef→AX 型）は CPointer 間なので無事。
+**「CF 型 → ObjC クラス」の `as?` だけ禁止**（P2 実装時の注意として kb 推奨）。
+
+## ラウンド2 合否サマリ
+
+| デモ | 状態 | 差分 |
+|---|---|---|
+| ① ホットキー | **緑-実機待ち**（HEADLESS-GREEN・NSApp 経路） | 方案 A 実装・既定 30s・FIRED 判定マーカー修正 |
+| ② AX | **緑-実機待ち**（PERMISSION-PENDING＋`--prompt` 追加） | macOS 27「＋無し」対応の要求先出しフロー |
+| ③ IOPS | **green**（回帰確認 + 辞書読み潜伏バグ修正） | CF 直接読みへ切替（搭載機で正しく読める形状に） |
+| ④ HTTP | **green**（回帰確認のみ） | 変更なし |
+
+`bash Kmp/bind/scripts/demo-{http,ps}.sh` 緑 / `demo-hotkey.sh` HEADLESS-GREEN /
+`demo-ax.sh` PERMISSION-PENDING / `demo-ax.sh --grant-help` 手順表示+ペイン open 確認済み。

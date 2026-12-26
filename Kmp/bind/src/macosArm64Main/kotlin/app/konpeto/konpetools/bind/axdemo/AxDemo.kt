@@ -11,11 +11,13 @@ import kotlinx.cinterop.value
 import platform.AppKit.NSRunningApplication
 import platform.AppKit.NSWorkspace
 import platform.ApplicationServices.AXIsProcessTrusted
+import platform.ApplicationServices.AXIsProcessTrustedWithOptions
 import platform.ApplicationServices.AXUIElementCopyAttributeValue
 import platform.ApplicationServices.AXUIElementCreateApplication
 import platform.ApplicationServices.AXUIElementRef
 import platform.ApplicationServices.AXValueGetValue
 import platform.ApplicationServices.AXValueRef
+import platform.ApplicationServices.kAXTrustedCheckOptionPrompt
 import platform.ApplicationServices.kAXErrorAPIDisabled
 import platform.ApplicationServices.kAXErrorAttributeUnsupported
 import platform.ApplicationServices.kAXErrorCannotComplete
@@ -26,9 +28,14 @@ import platform.ApplicationServices.kAXPositionAttribute
 import platform.ApplicationServices.kAXSizeAttribute
 import platform.ApplicationServices.kAXValueTypeCGPoint
 import platform.ApplicationServices.kAXValueTypeCGSize
+import platform.CoreFoundation.CFDictionaryAddValue
+import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFStringCreateWithCString
 import platform.CoreFoundation.CFTypeRefVar
+import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFStringEncodingUTF8
+import platform.CoreFoundation.kCFTypeDictionaryKeyCallBacks
+import platform.CoreFoundation.kCFTypeDictionaryValueCallBacks
 import platform.CoreGraphics.CGPoint
 import platform.CoreGraphics.CGSize
 import platform.osx.PROC_PIDTASKINFO
@@ -88,8 +95,48 @@ private fun axErrorName(code: Int): String = when (code) {
     else -> "AXError($code)"
 }
 
+/// アクセシビリティ許可の**要求プロンプト**を出す（ラウンド 2 追加）。
+///
+/// 実機判明（macOS 27）: アクセシビリティ設定ペインに **「＋ボタンが無く」**、リストには
+/// 「アクセスを要求したアプリ」だけが出る仕様。よって未登録アプリは、自分で
+/// `AXIsProcessTrustedWithOptions({ kAXTrustedCheckOptionPrompt: true })` を呼んで
+/// **TCC 一覧にエントリを生やす**必要がある（既存 KonpeTools もこの経路で許可を取っている）。
+///
+/// 引数の CFDictionaryRef は K/N で Foundation 辞書から作れないので、素の
+/// `CFDictionaryCreateMutable` + `CFDictionaryAddValue` で組み立てる。値は `kCFBooleanTrue`
+/// （CFBoolean 実体。Boolean/NSNumber では渡せない — 生成バインディングは CFTypeRef 直取り）。
+///
+/// 注意（TCC）: エントリは**実行主体（ターミナル等）の bundle ID + 署名**に紐付く。
+/// 開発シェル直実行は責任親が不定になるので **Terminal.app から実行**すること（kb-signing-tcc）。
+@OptIn(ExperimentalForeignApi::class)
+private fun promptForAccessibility(): Boolean {
+    val options = CFDictionaryCreateMutable(
+        null, 0L,
+        kCFTypeDictionaryKeyCallBacks.ptr,
+        kCFTypeDictionaryValueCallBacks.ptr,
+    )
+    CFDictionaryAddValue(options, kAXTrustedCheckOptionPrompt, kCFBooleanTrue)
+    val trusted = AXIsProcessTrustedWithOptions(options)
+    println("$TAG AXIsProcessTrustedWithOptions(prompt=true) trusted=$trusted")
+    if (trusted) {
+        println("$TAG すでに信頼済み。このまま通常モード（座標読み）へ進めます。")
+    } else {
+        println("$TAG アクセシビリティ許可を要求しました。システム設定にこのアプリ（の実行主体ターミナル）が")
+        println("$TAG 一覧に出ます → トグル ON → ターミナル再起動 → 再実行、で通るようになります。")
+        println("$TAG 詳細は `bash Kmp/bind/scripts/demo-ax.sh --grant-help`")
+    }
+    fflush(null)
+    return trusted
+}
+
 @OptIn(ExperimentalForeignApi::class, NativeRuntimeApi::class)
 fun main(args: Array<String>) {
+    // --prompt: 許可要求だけ出して終了（一覧にエントリを生やすのが目的・座標読みはしない）。
+    if (args.contains("--prompt")) {
+        promptForAccessibility()
+        return
+    }
+
     println("$TAG AXIsProcessTrusted=${AXIsProcessTrusted()}")
 
     val target = pickTarget(args)
