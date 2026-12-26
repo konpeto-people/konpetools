@@ -27,6 +27,7 @@ macOS 常駐の自前ユーティリティ・スイーツアプリ（メニュ�
 - `doc/kb-text-lang.md` — 文章への中国語混入の実態と修正技法（Unicode エスケープ置換・語彙スキャン）
 - `doc/plan-r2-pr-labels-versioning.md` — R2 PR ラベル採番と pbxproj 自動 bump（D-14・進行中）
 - `doc/plan-debug-log-toggle.md` — ヘルプ タブのデバッグログスイッチ diag.log（M11）
+- `doc/kb-swift-kotlin-divergence.md` — **Swift 正 ⇔ K/N 再実装の対比差分表**（F4・2026-12-26。基盤強制/意図的改善/理由なし の 3 区分 119 行・是正候補 D-1〜D-31。D-n は本 md 固有番号で DESIGN.md の D-* とは別物）
 - `doc/kb-battery-menubar.md` — バッテリー情報取得の落とし穴（**Apple Silicon で IOPS が空**・BatteryInstalled 判定）
 - `doc/plan-battery-menu-info.md` — バッテリークリックメニューの計画（最大容量・充電 W・M13）
 - `doc/feasibility-self-update.md` — GitHub Release zip 感知の自己アップデート調査（**可能・障害は repo private のみ**。PAT か public 化が分岐）
