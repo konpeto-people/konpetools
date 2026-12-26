@@ -664,6 +664,25 @@ class ShellApplication(
                 "presentationIdle", !presentation.isRunning && presentation.menuItems().isNotEmpty(),
                 "running=${presentation.isRunning} submenu=${presentation.menuItems().size} 項目",
             )
+            // F3 回帰検査: submenu の menuNeedsUpdate では onMenuNeedsUpdate（rebuild）を
+            // 発火しない = 開いた submenu が壊れない（main では発火する）。使い捨て
+            // コントローラで機構のみ検証（実メニューの項目数は機械依存を避ける）
+            run {
+                var fired = 0
+                val probe = MenuController()
+                probe.onMenuNeedsUpdate = { fired++ }
+                probe.rebuild(
+                    listOf(
+                        MenuEntry("a", "probe.a") {},
+                        MenuSubmenu("s", items = listOf(MenuEntry("b", "probe.b") {})),
+                    ),
+                )
+                val sub = probe.menu.itemAtIndex(1)?.submenu
+                probe.menuNeedsUpdate(sub ?: probe.menu)
+                val submenuSafe = fired == 0 && sub != null
+                probe.menuNeedsUpdate(probe.menu)
+                check("submenuNoRebuild", submenuSafe && fired == 1, "submenu発火=${!submenuSafe} main発火=${fired == 1}")
+            }
         }
         // ログイン時起動: 読み取りのみ（実体化はしない）。本番 label が混ざっていないこと +
         // .app 起動なら demo label が見えること（kexe 直実行は label=null = noop の証）

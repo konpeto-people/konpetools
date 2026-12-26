@@ -172,6 +172,7 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
 
     /// `menuNeedsUpdate` 直後の追加フック（ライブ行再評価「後」に走る）。
     /// メニューを開く直前の rebuild（プレゼンツールの項目組み替え等）に使う（P2-V・司会結線）。
+    /// **main メニューの menuNeedsUpdate でだけ発火**（submenu 開放時は呼ばない・F3 実機陷阱）。
     var onMenuNeedsUpdate: (() -> Unit)? = null
 
     init {
@@ -254,9 +255,11 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
             item.setHidden(text.isNullOrEmpty())
         }
         // サブメニューの「開く直前の組み替え」用フック（正 AppDelegate.menuNeedsUpdate の
-        // presentation.refresh() 相当・P2-V 司会結線。rebuild(nodes) をここで呼ぶ形是可 —
-        // AppKit は表示直前に 1 回だけ呼ぶため、構築し直しは正と同じ手順）
-        onMenuNeedsUpdate?.invoke()
+        // presentation.refresh() 相当・P2-V 司会結線）。
+        // **main メニューのときだけ**発火させる（実機陷阱 F3: submenu にも同じ delegate が
+        // 飛ぶため、submenu 開放時に rebuild すると開いた submenu が removeAllItems で
+        // 一瞬で壊れて選択不能になった。2026-12-26 ユーザー実機）
+        if (menu === this.menu) onMenuNeedsUpdate?.invoke()
     }
 }
 
