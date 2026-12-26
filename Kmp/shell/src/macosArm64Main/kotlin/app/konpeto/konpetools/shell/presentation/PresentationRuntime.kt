@@ -42,30 +42,30 @@ import platform.posix.fflush
 import kotlin.concurrent.AtomicInt
 import kotlin.concurrent.Volatile
 
-// GUI 運用のプレゼンサーバ実行時（Swift `PresentationRuntime.swift` の P2-V A 常駐移植）。
-// `--lt-serve`（PresentationServe）と同じ部品（PresentationServer / state / autosave / funnel）を使うが、
-// シグナルも exit も触らない。**メニューのトグル開始/停止**で、終了 1 経路の契約
-// （保存 → funnel 閉じ確認）は stop() が同じ順番で守る。
-//
-// スレッド境界（既存 HttpServerEngine のスレッド設計に従う — plan リスク欄）:
-//  - `server`/`state`/メニュー表示用ミラーは**メインスレッドからだけ触る**（Swift と同じ約束）。
-//  - state の読み書きは PresentationServer の**サーバスレッド**経由のみ（funnel の setBaseUrl は
-//    post、保存は post 内で autosaveJSON — Swift の `srv.queue.async`/`snapshotSync` 相当）。
-//    ただし K/N の契約は join 済み stop() 後なら呼び出しスレッドの単一所有（CLI 終了の stop→save と同形）。
-//  - tailscale 呼び出しは GCD グローバルキューで待つ（メインで待つとメニュー/ホットキーごと固まる
-//    — Swift 実測）。完了報告はメインキューへ返す。
-//
-// Swift との既知の差（正直記録）:
-//  1. listen の**異常停止 callback（onAbnormalStop）無し** — K/N engine は bind 失敗を start() で
-//     同期 throw する R8 契約で、「起動できた顔で死んでいる」非同期経路が存在しない。
-//  2. App Nap 防止（ProcessInfo.beginActivityWithOptions）は**本 K/N で結線不能**（Foundation klib の
-//     beginActivityWithOptions が unresolved・2026-12-26 実測）。素 kexe 直実行は App Nap 対象外なので
-//     実害は小。.app バンドル化（P2-P3 司会）時に cinterop で結線すること。
-//  3. stop の保存はサーバ停止**後**（join 済み・単一所有者契約）。Swift は停止前に snapshotSync で
-//     読んだが、同じファイルに同じ 1 個を書く保証は同じ（CLI 終了経路 stop→save と同順）。
-//  4. funnel **連打の意味論が違う**（D-28・詳細は funnelBusy のコメント）— 正の直列 opQueue では
-//     稼働中の 2 打目が**後でキュー実行される**（busy guard がタスク内にあり実質発火しない
-//     実測挙動）。K/N の CAS は稼働中の連打を**捨てる**。正のコメント意図（「操作中は無視」
+/// GUI 運用のプレゼンサーバ実行時（Swift `PresentationRuntime.swift` の P2-V A 常駐移植）。
+/// `--lt-serve`（PresentationServe）と同じ部品（PresentationServer / state / autosave / funnel）を使うが、
+/// シグナルも exit も触らない。**メニューのトグル開始/停止**で、終了 1 経路の契約
+/// （保存 → funnel 閉じ確認）は stop() が同じ順番で守る。
+///
+/// スレッド境界（既存 HttpServerEngine のスレッド設計に従う — plan リスク欄）:
+///  - `server`/`state`/メニュー表示用ミラーは**メインスレッドからだけ触る**（Swift と同じ約束）。
+///  - state の読み書きは PresentationServer の**サーバスレッド**経由のみ（funnel の setBaseUrl は
+///    post、保存は post 内で autosaveJSON — Swift の `srv.queue.async`/`snapshotSync` 相当）。
+///    ただし K/N の契約は join 済み stop() 後なら呼び出しスレッドの単一所有（CLI 終了の stop→save と同形）。
+///  - tailscale 呼び出しは GCD グローバルキューで待つ（メインで待つとメニュー/ホットキーごと固まる
+///    — Swift 実測）。完了報告はメインキューへ返す。
+///
+/// Swift との既知の差（正直記録）:
+///  1. listen の**異常停止 callback（onAbnormalStop）無し** — K/N engine は bind 失敗を start() で
+///     同期 throw する R8 契約で、「起動できた顔で死んでいる」非同期経路が存在しない。
+///  2. App Nap 防止（ProcessInfo.beginActivityWithOptions）は**本 K/N で結線不能**（Foundation klib の
+///     beginActivityWithOptions が unresolved・2026-12-26 実測）。素 kexe 直実行は App Nap 対象外なので
+///     実害は小。.app バンドル化（P2-P3 司会）時に cinterop で結線すること。
+///  3. stop の保存はサーバ停止**後**（join 済み・単一所有者契約）。Swift は停止前に snapshotSync で
+///     読んだが、同じファイルに同じ 1 個を書く保証は同じ（CLI 終了経路 stop→save と同順）。
+///  4. funnel **連打の意味論が違う**（D-28・詳細は funnelBusy のコメント）— 正の直列 opQueue では
+///     稼働中の 2 打目が**後でキュー実行される**（busy guard がタスク内にあり実質発火しない
+///     実測挙動）。K/N の CAS は稼働中の連打を**捨てる**。正のコメント意図（「操作中は無視」
 //     — S/PresentationRuntime.swift:204）には一致し、正の実挙動とは違う。
 
 /** 終了フックで funnel 閉じを待つ上限（Swift stopForTermination の 5 秒。+grace で有界）。 */

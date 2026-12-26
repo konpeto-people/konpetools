@@ -157,6 +157,15 @@ object MenuIconCapabilities {
 }
 
 /// 宣言（`MenuNode` ツリー）から NSMenu を組み立てるコントローラ。
+/// MenuController インスタンスへの tag 採番（S1・main スレッドのみで構築される前提）。
+/// selector 名 `konpeMenu<tag>_<seq>:` の名前空間をインスタンス単位に分けるため。
+/// （他コントローラと seq が衝突するとハンドラ表が互いを踏み抜くため tag は必須）
+private var menuControllerTagSeq: Int = 0
+private fun nextMenuControllerTag(): Int {
+    menuControllerTagSeq += 1
+    return menuControllerTagSeq
+}
+
 /// 自分が `NSMenuDelegate` になり、ライブ行の更新を肩代わりする。
 class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
 
@@ -168,7 +177,14 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
     private val liveEntries: MutableList<Pair<NSMenuItem, () -> String?>> = mutableListOf()
 
     /// selector 連番（項目ごとに一意な trampoline selector を振る）。
+    /// **rebuild ごとに 0 へ戻す**（回帰レビュー S1・2026-12-26: 戻さないとメニューを
+    /// 1 回開くたび ~17 個の selector/handler が恒久蓄積する—sel_registerName は解除
+    /// 不能・actionHandlers は名前キーで残り続ける。tag 付き名前にして seq を戻せば、
+    /// 名前は最大項目数分に収束し installTargetAction の冪等差し替えが効く）
     private var selectorSeq: Int = 0
+
+    /** インスタンス tag（ファイルスコープ採番）。他 MenuController との selector 名前衝突防止。 */
+    private val selectorTag: Int = nextMenuControllerTag()
 
     /// `menuNeedsUpdate` 直後の追加フック（ライブ行再評価「後」に走る）。
     /// メニューを開く直前の rebuild（プレゼンツールの項目組み替え等）に使う（P2-V・司会結線）。
@@ -184,6 +200,7 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
     fun rebuild(nodes: List<MenuNode>): Map<String, NSMenuItem> {
         menu.removeAllItems()
         liveEntries.clear()
+        selectorSeq = 0 // S1: rebuild ごとに連番を戻す（tag 付きで名前は最大項目数分に収束）
         val byId = LinkedHashMap<String, NSMenuItem>()
         for (node in nodes) addNode(node, menu, byId)
         return byId
@@ -195,7 +212,7 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
                 // selector は項目ごと一意（同一 name 再登録はハンドラ表の差し替えで冪等）。
                 selectorSeq += 1
                 val handler = node.effectiveOnClick // 末尾ラムダ形が優先（MenuEntry KDoc 参照）
-                val sel = installTargetAction(this, "konpeMenu$selectorSeq:") { sender ->
+                val sel = installTargetAction(this, "konpeMenu${selectorTag}_$selectorSeq:") { sender ->
                     (sender as? NSMenuItem)?.let { handler(it) }
                 }
                 val item = NSMenuItem(title = node.title, action = sel, keyEquivalent = node.keyEquivalent)
@@ -231,7 +248,7 @@ class MenuController : NSObject(), platform.AppKit.NSMenuDelegateProtocol {
                 if (onClick != null) {
                     selectorSeq += 1
                     val entry = onClick
-                    liveSel = installTargetAction(this, "konpeMenuLive$selectorSeq:") { sender ->
+                    liveSel = installTargetAction(this, "konpeMenuLive${selectorTag}_$selectorSeq:") { sender ->
                         (sender as? NSMenuItem)?.let { entry(it) }
                     }
                 }

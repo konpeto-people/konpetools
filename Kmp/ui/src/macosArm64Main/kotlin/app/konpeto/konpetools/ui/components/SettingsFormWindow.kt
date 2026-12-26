@@ -944,7 +944,11 @@ class SettingsFormWindow(
     internal fun applyCountLive(src: NSTextField?): Boolean {
         val field = src ?: return false
         val count = countField ?: return false
-        if (field !== count) return false // 正 `=== countField` guard 相当（ObjC ポインタ同一）
+        if (field != count) return false // 正 `=== countField` guard 相当。**`==` で書くこと**
+        // （回帰レビュー R1・2026-12-27: `!==` だと F5 と同型のブリッジラッパ罠で常に不発
+        // →controlTextDidChange の即時反映が黙って死ぬ。kb-kotlin-native-appkit.md §6、
+        // `==` は isEqual: 写像＝ポインタ同一。自己検査は保持ラッパ直行では見えないため、
+        // selfTestCountLive に「Getter 読み戻し新ラッパ」ケースを添设）
         val raw = field.integerValue
         // 正 1:1: 下限未満は「無視」して現在の設定を保つだけ。ここで **clamp もフィールド
         // 書き換えもしない**（打鍵中に自分の入力を書き換えるとキャレットが飛ぶため・
@@ -966,13 +970,25 @@ class SettingsFormWindow(
         val applied = applyCountLive(field)
         val mid = target.maxHistoryCount
         val untouched = field.stringValue == "33" // 打鍵中、本文はそのまま（正 1:1）
+        // R1 回帰ケース（実機と同型）: AppKit の controlTextDidChange は `object` に
+        // **新造ブリッジラッパ**を載せて返す。view 階層の Getter から同一 ObjC
+        // インスタンスを読み戻して新ラッパを作り、それが guard を通ることを検証する
+        // （保持ラッパ直行ケースだけでは `!==` 罠を検出できない—F5 の教訓・kb-appkit §6）
+        val fresh = field.superview?.subviews?.firstOrNull { it == field && it !== field }
+        val freshIsTrap = fresh !== field // 新ラッパであること（=== なら false）
+        field.stringValue = "44"
+        val appliedFresh = applyCountLive(fresh as? NSTextField)
+        val afterFresh = target.maxHistoryCount
+        val beforeLow = target.maxHistoryCount // 新ラッパ適用後の状態から下限テストへ入る
         field.stringValue = "0"
         val rejectedLow = !applyCountLive(field)
-        val kept = target.maxHistoryCount == mid
+        val kept = target.maxHistoryCount == beforeLow
         refreshFromTarget() // UI 書き込みを残さない
-        val pass = applied && mid == 33L && untouched && rejectedLow && kept
+        val pass = applied && mid == 33L && untouched && rejectedLow && kept &&
+            freshIsTrap && appliedFresh && afterFresh == 44L
         return "countLive before=$before '33'→applied=$applied after=$mid " +
-            "欄不変=$untouched '0'→無視=$rejectedLow 保持=$kept pass=$pass"
+            "欄不変=$untouched '0'→無視=$rejectedLow 保持=$kept " +
+            "新ラッパ=${fresh != null && freshIsTrap} 新ラッパ適用=$appliedFresh($afterFresh) pass=$pass"
     }
 
     /// 件数フィールド Enter / フォーカスアウト（clamp 結果をフィールドと stepper へ戻す）。

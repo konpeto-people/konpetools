@@ -566,14 +566,21 @@ class ShellApplication(
                 fflush(null)
             }
             if (updateDailyTimer == null) {
-                updateDailyTimer = NSTimer.scheduledTimerWithTimeInterval(
+                // S2（回帰レビュー 2026-12-27）: 正 Updater.swift:31-38 は first/daily とも
+                // `.common` 登録（メニュー開閉中・モーダル開期中も発火）。scheduledTimer は
+                // default mode なので ClipboardModule（D-1）と同じ明示登録形へ
+                val daily = NSTimer.timerWithTimeInterval(
                     UpdateModule.CHECK_INTERVAL_SEC.toDouble(), this, sel_registerName(name), null, true,
                 )
+                NSRunLoop.currentRunLoop.addTimer(daily, NSRunLoopCommonModes)
+                updateDailyTimer = daily
             }
         }
-        updateFirstTimer = NSTimer.scheduledTimerWithTimeInterval(
+        val first = NSTimer.timerWithTimeInterval(
             UpdateModule.STARTUP_DELAY_SEC.toDouble(), this, sel_registerName(name), null, false,
         )
+        NSRunLoop.currentRunLoop.addTimer(first, NSRunLoopCommonModes)
+        updateFirstTimer = first
         println("$TAG update checks scheduled（10s 後初回・以後 1 日。dev 版数は fetch 前に no-op）")
     }
 
@@ -714,6 +721,14 @@ class ShellApplication(
                     "submenuNoRebuild", submenuSafe && fired == 1,
                     "submenu発火=${!submenuSafe} main(新ラッパ=$freshWrapper)発火=${fired == 1}",
                 )
+                // S1 回帰検査（selector 蓄積）: rebuild を繰り返しても同一項目の action
+                // selector が**名前再利用で収束**すること（tag+seq リセット方式・2026-12-27）。
+                // sel_registerName は intern されるので、名前が同じなら SEL ポインタも一致
+                probe.rebuild(listOf(MenuEntry("a", "probe.s1") {}))
+                val sel1 = probe.menu.itemAtIndex(0)?.action
+                probe.rebuild(listOf(MenuEntry("a", "probe.s1") {}))
+                val sel2 = probe.menu.itemAtIndex(0)?.action
+                check("selectorReuse", sel1 != null && sel1 == sel2, "sel再利用=${sel1 != null && sel1 == sel2}")
             }
         }
         // ログイン時起動: 読み取りのみ（実体化はしない）。本番 label が混ざっていないこと +
