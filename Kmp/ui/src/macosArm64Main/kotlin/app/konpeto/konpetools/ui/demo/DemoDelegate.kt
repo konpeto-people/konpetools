@@ -171,6 +171,18 @@ internal class DemoDelegate : NSObject(), NSApplicationDelegateProtocol {
                     "表示基準選択(3行目受領+閉じた)=${if (mappedOk) "true(受領='$received')" else "false(受領='${received ?: "なし"}' 呼び出し=$selectCalls)"} " +
                     "=> ${if (searchOk) "PASS" else "FAIL"}",
             )
+            // P2 R5 検査: 選択行の文字色反転（backgroundStyle・Swift HistoryRowView の 1:1）。
+            // 正直注記: AppKit が emphasized を載せるのは「選択が active（key window あり）」
+            // のときだけで、開発シェルは activate 拒否でそこへ到達できない。よって here は
+            // **構造検査**（実クラス method list への `setBackgroundStyle:` 導出 + 同一 setter
+            // の direct call で色が変わり戻ることを isEqual: 判定）。実選択行の反転外観は実機目視。
+            val emphasisReport = historyWindow.selfTestCellEmphasis()
+            val emphasisOk = emphasisReport.contains("導出=true") &&
+                emphasisReport.contains("反転=true") && emphasisReport.contains("復帰=true")
+            DemoLog.line(
+                "gui-selftest historyCellEmphasis: $emphasisReport " +
+                    "=> ${if (emphasisOk) "PASS" else "FAIL"}",
+            )
         }
     }
 

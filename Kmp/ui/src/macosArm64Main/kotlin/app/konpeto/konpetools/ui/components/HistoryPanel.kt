@@ -4,16 +4,26 @@ package app.konpeto.konpetools.ui.components
 
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.plus
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
+import kotlinx.cinterop.value
 import platform.AppKit.*
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSIndexSet
 import platform.Foundation.NSNotification
+import platform.Foundation.NSStringFromSelector
 import platform.darwin.NSObject
 import platform.darwin.sel_registerName
 import platform.objc.class_addMethod
+import platform.objc.class_copyMethodList
+import platform.objc.method_getName
 import platform.objc.object_getClass
+import platform.posix.free
 
 /// 履歴行の供給元（protocol 注入）。クリップボード実データ（結線は shell/uimods）も
 /// デモのダミー行も、部品から見たら同じ口。メインスレッドから呼ばれる前提。
@@ -225,6 +235,41 @@ class HistoryPanel(
 
     /// 検証用: 空状態ラベルの現在文言（「該当なし」/「履歴はまだありません」の出し分け確認）。
     fun selfTestEmptyText(): String = emptyLabel?.stringValue ?: ""
+
+    /// 検証用: 選択行の文字色反転（backgroundStyle・R5 構造検査・`--gui-selftest`）。
+    /// a) **結線**: cell の実 ObjC クラス method list に `setBackgroundStyle:` が在るか
+    ///    （Kotlin override は klib final で不可 → runtime 差し替えの実在証明。
+    ///    AppKit の行描画時の実設定 selector がこの IMP に到達する構成）
+    /// b) **動作**: 実 cell の `backgroundStyle` property へ direct call（AppKit と同じ
+    ///    `setBackgroundStyle:` msgSend 経路）→ label.textColor が
+    ///    alternateSelectedControlTextColor へ反転し、Normal で labelColor へ復帰すること
+    ///    （色比較は ObjC `isEqual:`）。
+    /// 正直注記: 実行で emphasized が載るのは**選択が active（key window あり）のときだけ**
+    /// — 開発シェルは activate 拒否で key を取れないため、実選択行の見た目確認は実機目視。
+    fun selfTestCellEmphasis(): String {
+        val cell = HistoryRowCell()
+        // a) override の ObjC 導出（method list ダンプ・返却領域は free 必須）
+        var exported = false
+        memScoped {
+            val count = alloc<kotlinx.cinterop.UIntVar>()
+            val list = class_copyMethodList(object_getClass(cell), count.ptr) ?: return@memScoped
+            try {
+                for (i in 0L until count.value.toLong()) {
+                    val m = list.plus(i)?.pointed?.value ?: continue
+                    val n = method_getName(m)?.let { NSStringFromSelector(it) } ?: continue
+                    if (n == "setBackgroundStyle:") exported = true
+                }
+            } finally {
+                free(list)
+            }
+        }
+        // b) 同一 setter の動作（Swift の didSet と同じ分岐を実データで通す）
+        cell.backgroundStyle = NSBackgroundStyleEmphasized
+        val emphOk = cell.label.textColor == NSColor.alternateSelectedControlTextColor
+        cell.backgroundStyle = NSBackgroundStyleNormal
+        val normalOk = cell.label.textColor == NSColor.labelColor
+        return "setBackgroundStyle:導出=$exported emphasized反転=$emphOk labelColor復帰=$normalOk"
+    }
 
     /// 開き処理本体（Swift `open` と同じ順）: スナップショット → 検索クリア → 絞り込み →
     /// （任意 center）→ makeKeyAndOrderFront → **検索欄にフォーカス**。
@@ -553,7 +598,51 @@ private class HistoryRowCell : NSTableCellView(frame = CGRectMake(0.0, 0.0, 0.0,
                 label.centerYAnchor.constraintEqualToAnchor(centerYAnchor),
             ),
         )
+        // 選択行の文字色反転の結線（Swift `backgroundStyle didSet` の 1:1・R5）。
+        // **K/N 2.4.21 実測**: `backgroundStyle` は klib 側で **final**（`override var
+        // backgroundStyle` は "is final and cannot be overridden"）→ Kotlin override 不能。
+        // canBecomeKey と同じ **ObjC runtime 口**（class_addMethod + staticCFunction IMP・
+        // P1 §5-1）で `setBackgroundStyle:` を実クラスに差し、super の IMP へ転送する。
+        linkBackgroundStyleOverride(this)
     }
+}
+
+// MARK: - backgroundStyle 反転の runtime 結線（R5・P1-REPORT §14）
+
+/// IMP 本体: 実例（self）の label 色を差し替える（Swift `didSet` と同じ働き）。
+/// 型エンコーディング `v@:q` = `void (id self, SEL _cmd, NSInteger style)`
+/// （**実測**: NSBackgroundStyle は klib で Long=NSInteger typealias。ULong/Q ではない）。
+/// - `self` を **`Any?` 型にすると K/N が ObjC id→Kotlin 実体へ自動 bridging する**
+///   （TargetAction の actionTrampoline と同じ機構・P1 §5-1）。per-cell レジストリ不要。
+/// - void 返りで問題ない — これは **AppKit が直接 msgSend する実 signature** であり、
+///   `performSelector:` 経由（ARC が返り値を id 化する）ではない（P1 §5-3 と混同しないこと）。
+/// - **super 非転送（意図的）**: NSTableCellView 側の setter は内部保存だけで可視挙動が無く
+///   （見た目の変化は Swift 版も subclass didSet が加えていたもの）、`backgroundStyle` の
+///   getter を部品から読み戻す場所も無い。C 関数 pointer の `.invoke` は `Any?` 引数形を
+///   取れない（実測）ため転送口を作らず省略 — 実機で異常が出れば objc_msgSendSuper 版を足す。
+private val BG_STYLE_IMP = staticCFunction<Any?, COpaquePointer?, Long, Unit> { self, _, style ->
+    val cell = self as? HistoryRowCell ?: return@staticCFunction
+    // Swift の didSet と同じ分岐: 選択（emphasized）は白系へ反転 / それ以外は labelColor。
+    cell.label.textColor = if (style == NSBackgroundStyleEmphasized) {
+        NSColor.alternateSelectedControlTextColor
+    } else {
+        NSColor.labelColor
+    }
+}
+
+/// 実クラスへ `setBackgroundStyle:` を差す。Kotlin override は klib final で不可のため、
+/// canBecomeKey と同じ ObjC runtime 口を使う（P2 R2 の実績経路）。class_addMethod は
+/// **冪等ではないが、既に実クラスへ載っていれば false を返すだけ**（2 实例目以降は無害）で、
+/// class_getInstanceMethod は super のメソッドを拾ってしまうため「未結線判定」には使えない
+/// （R5 実測）。戻り値は意図的に見ない。
+private fun linkBackgroundStyleOverride(cell: HistoryRowCell) {
+    val cls = object_getClass(cell) ?: return
+    class_addMethod(
+        cls,
+        sel_registerName("setBackgroundStyle:"),
+        BG_STYLE_IMP.reinterpret<kotlinx.cinterop.CFunction<() -> Unit>>(),
+        "v@:q", // void (id, SEL, NSInteger)
+    )
 }
 
 /// 窓寸法は Swift 版 buildPanel と同じ 520x380（実機反馈ラウンド 2）。

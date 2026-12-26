@@ -567,3 +567,65 @@ source/windowTitle/titleSuffix + `toggle/isVisible/refresh/onSelect`）はすべ
 **ユーザー実機確認（1 行）**: ⌥⌘V → ヘッダ直下に**検索欄（placeholder「検索」）**が出て、
 開いた直そのまま打鍵で絞り込め（↑↓/Enter/数字はそのまま選択系が優先）、
 行の左に「1. 2. …」の番号が付いていれば OK（幅・透明度の違和感が消えていることも）。
+
+## 14. P2 ラウンド 5（2026-12-26・選択行の文字色反転 backgroundStyle）
+
+§13 の残件「選択行の文字色反転（`HistoryRowView.backgroundStyle didSet`）」を 1:1 移植。
+Swift 正は `didAddRowView`/`willDisplayCell` は**使っておらず**、`NSTableCellView`
+サブクラスのプロパティ override のみ（再確認済み）。
+
+### 実装（`components/HistoryPanel`・公開 API 不変）
+
+- **Kotlin override は不可（実測）**: `override var backgroundStyle` →
+  `'backgroundStyle' in 'NSTableCellView' is final and cannot be overridden`
+  （klib が final 扱い。canBecomeKey と同系列的な「klib が塞ぐ」陷阱）
+- → **ObjC runtime 口**（P1 §5-1 / P2 R2 の実績機構）で `setBackgroundStyle:` を
+  `HistoryRowCell` の実クラスに class_addMethod（encoding `v@:q` =
+  `void (id, SEL, NSInteger)`。**NSBackgroundStyle は klib で Long=NSInteger typealias**。
+  ULong/Q ではない・実測）。IMP 内で Swift `didSet` と同じ分岐:
+  `style == NSBackgroundStyleEmphasized → alternateSelectedControlTextColor : labelColor`
+- **新陷阱（有用）**: `staticCFunction` の `self` 引数を **`Any?` 型にすると ObjC id →
+  Kotlin 実体へ自動 bridging** される（actionTrampoline と同じ機構）。
+  `self as? HistoryRowCell` で实例に直接届くため **per-cell レジストリ不要**。
+  一方、C 関数 pointer の `.invoke` は `Any?` 引数形を解決できない（実測）ため
+  **super 転送は意図的に省略**（NSTableCellView 側 setter は内部保存のみで可視挙動なし・
+  getter を部品から読み戻す箇所なし。実機で異常が出れば objc_msgSendSuper 版を足す）
+- `class_getInstanceMethod` は **super のメソッドを拾う**ので「未結線判定」に使えない
+  （常に非 null → 初回から add をスキップしてしまう）。canBecomeKey と同じく
+  class_addMethod 無条件実行（2 实例目以降は false を返すだけ・無害）
+
+### 検査（`--gui-selftest`・構造検査＝Reachable まで・正直注記つき）
+
+```
+gui-selftest historyCellEmphasis: setBackgroundStyle:導出=true emphasized反転=true
+  labelColor復帰=true => PASS
+```
+- **導出=true**: 実 ObjC クラス method list に `setBackgroundStyle:` が在る
+  （AppKit の行描画時の実設定 selector がこの IMP に到達する構成の証明）
+- **反転/復帰=true**: Kotlin からの `cell.backgroundStyle = …` の property set が
+  **msgSend 経由で runtime 結線 IMP に到達**し、label.textColor が
+  alternateSelectedControlTextColor へ反転 → labelColor へ復帰（ObjC `isEqual:` 判定）。
+  = AppKit と同じ selector 経路が両方向に生きている実証
+- **正直注記**: AppKit が emphasized を載せるのは「選択が active（key window あり）」の
+  ときだけ。開発シェルは activate 拒否で key を取れないため、**実選択行の反転外観は
+  実機目視でのみ確定**（既存 isKey 検査と同じ制約）
+
+### 透明度点検で残っていた差分のクローズ
+
+§13 の「未移植（軽微）」は本項目のみで、**これで Swift との差分表の ❌ はゼロ**。
+（新規に洗い出した差分: Swift には `NSWindowDidResignKeyNotification` で
+「パネル外クリックで閉じる」があるが K/N 部品は未実装 — **本ラウンドの指示範囲外のため
+未実装のまま記録のみ**。結線側（shell）の Esc/再ホットキー閉じで実害は出ないが、
+1:1 を望むなら次ラウンドの候補）
+
+### 検証連鎖（ラウンド 5）
+
+`:ui:build` 緑 → `--selftest` PASS(exit 0) → bundle codesign OK →
+`gui-selftest`: overlay / choose / search（既存全検査維持）+ **historyCellEmphasis PASS**
+→ sentinel 終了 OK。
+**:shell:build は赤（bind 起因のみ・実測）** — エラーは全て `bind/facade/MiniJson.kt`・
+`bind/facade/Update.kt` 等の B-WIP で、`shell/`・`uimods/` のエラーはゼロ。
+ui の公開 API は本ラウンドも不変。
+
+**ユーザー実機確認（1 行）**: ⌥⌘V で履歴を開いて **↑↓ で行を動かすと、選択行の文字が
+白っぽく反転**（非選択行は標準色。ガラス背景で行が見分けやすい）こと。
