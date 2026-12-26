@@ -47,6 +47,12 @@ LT-System の `doc/kb-auth-url-token.md` / `kb-architecture-decisions.md` /
   引数ログで起動/閉じ/警告/証跡を確認）に限定し、「実 tailscale 疎通」を実機待ちに
   載せないこと。M22 Kotlin 移植の funnel 項目もこの方針（A へ伝達済み）。もし誤って
   開いていたら `tailscale funnel --reset` を手動で
+- **同: serve が本番稼働中であることがさらに重要**（2026-12-26 実測）。この機械には
+  serve プロキシ 5 本（443/:8443/:9300/:9301/:10000・全 tailnet only）に実サービスが
+  載っており、**funnel/serve の変更系コマンド（`--reset` 含む）が 1 発走ると設定が
+  上書きされて全サービスへのアクセスが失われる**。funnel 系の検証ハーネスは
+  「`command -v tailscale` が sandbox 内の偽バイナリを指していなければ即失敗」の
+  **アサート必須**。司会は読み取り専門で `serve status` の基準照合（drift 検知）を行う
 
 ## 3. 起動・終了・外部コマンドの嘘（kb-start-script）
 
